@@ -15,6 +15,10 @@ import type {
   WorkspaceKind,
   WorkspaceRecord,
 } from "../state/product-types";
+import {
+  pickHomeSuggestions,
+  type HomeSuggestionId,
+} from "./home-suggestions";
 import { OpenWorkspaceDialog, WorkspaceOpenForm } from "./OpenWorkspaceDialog";
 
 /**
@@ -32,6 +36,8 @@ export function HomeSurface({
   composer,
   sendBlocked,
   onboarding,
+  listRootFiles,
+  onSuggestion,
   onSelectWorkspace,
   onSelectSession,
   onOpenWorkspace,
@@ -64,6 +70,17 @@ export function HomeSurface({
     hasWorkspace: boolean;
     hasSession: boolean;
   } | null;
+  /**
+   * Root file listing for the suggestion heuristics, bound to the product
+   * client by the shell. `null` means the listing could not be read; without
+   * the prop the generic set is used and no fetch happens.
+   */
+  listRootFiles?: (workspaceId: string) => Promise<readonly string[] | null>;
+  /**
+   * A chip was clicked: the shell puts the prompt into the composer draft and
+   * focuses it. Never sends — sends stay explicit.
+   */
+  onSuggestion?: (prompt: string) => void;
   onSelectWorkspace: (workspaceId: string) => void;
   onSelectSession: (workspaceId: string, sessionId: string) => void;
   onOpenWorkspace: (path: string, kind: WorkspaceKind) => void;
@@ -71,6 +88,10 @@ export function HomeSurface({
 }) {
   const { t } = useCopy();
   const [dialogOpen, setDialogOpen] = useState(false);
+  const suggestionIds = useHomeSuggestionIds(
+    workspace?.id ?? null,
+    listRootFiles,
+  );
 
   return (
     <section className="home-surface">
@@ -103,6 +124,28 @@ export function HomeSurface({
         <p className="home-surface__demo" role="note">{t("home.demoNotice")}</p>
       ) : null}
       {composer}
+      {suggestionIds.length > 0 ? (
+        <div
+          className="home-surface__suggestions"
+          role="group"
+          aria-label={t("home.suggestionLabel")}
+        >
+          {suggestionIds.map((id) => {
+            const prompt = t(`home.suggestion.${id}`);
+            return (
+              <button
+                key={id}
+                type="button"
+                className="home-surface__suggestion"
+                title={prompt}
+                onClick={() => onSuggestion?.(prompt)}
+              >
+                {prompt}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
       {sendBlocked ? (
         <div
           className="home-surface__send-hint"
@@ -415,4 +458,43 @@ function OnboardingChecklist({
       </ol>
     </section>
   );
+}
+
+/**
+ * Resolve the suggestion ids once per workspace. `null` in state means
+ * unresolved-yet or failed — either way no chips render (fail closed): an
+ * unreadable listing never produces a half-informed prompt. With no workspace
+ * or no `listRootFiles` the generic set is resolved synchronously.
+ */
+function useHomeSuggestionIds(
+  workspaceId: string | null,
+  listRootFiles?: (workspaceId: string) => Promise<readonly string[] | null>,
+): readonly HomeSuggestionId[] {
+  const [resolved, setResolved] = useState<readonly HomeSuggestionId[]>([]);
+
+  useEffect(() => {
+    if (workspaceId === null || !listRootFiles) {
+      setResolved(pickHomeSuggestions([]));
+      return;
+    }
+    // Stale detections from the previous workspace must not linger while the
+    // new listing is in flight — a chip's text claims files that exist.
+    setResolved([]);
+    let cancelled = false;
+    listRootFiles(workspaceId)
+      .then((paths) => {
+        if (!cancelled && paths !== null) {
+          setResolved(pickHomeSuggestions(paths));
+        }
+      })
+      .catch(() => {
+        // The shell is expected to fail closed already; a thrown listing is
+        // the same signal and still renders no chips.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId, listRootFiles]);
+
+  return resolved;
 }

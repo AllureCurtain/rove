@@ -153,6 +153,9 @@ const HOME_COMPOSER_SESSION = "home";
 /** §9.1: how many sessions the home surface offers as its recent list. */
 const HOME_RECENT_SESSION_LIMIT = 5;
 
+/** §9.1: one shallow root listing is enough for the suggestion heuristics. */
+const HOME_SUGGESTION_SCAN_LIMIT = 50;
+
 /** Strip Windows long-path prefixes so roots read as ordinary paths. */
 function formatDisplayPath(path: string): string {
   if (path.startsWith("\\\\?\\")) {
@@ -949,6 +952,37 @@ function ServerProductApp({ draftStore }: {
     });
     routing.navigateSession(workspace.id, session.id);
     return true;
+  }
+
+  /**
+   * Suggestion chips (design §9.1): one root listing feeds the heuristic; the
+   * result goes into the home composer's draft and focuses it — never sends.
+   * Fails closed: an unreadable listing reports `null` and no chips render.
+   */
+  const listHomeRootFiles = useCallback(
+    async (workspaceId: string): Promise<readonly string[] | null> => {
+      try {
+        const response = await server.productClient.listWorkspaceFiles(
+          workspaceId,
+          { limit: HOME_SUGGESTION_SCAN_LIMIT },
+        );
+        return response.entries.map((entry) => entry.path);
+      } catch {
+        return null;
+      }
+    },
+    [server.productClient],
+  );
+
+  function handleHomeSuggestion(prompt: string) {
+    draftStore.setText(
+      {
+        workspaceId: displayWorkspace?.id ?? "",
+        productSessionId: HOME_COMPOSER_SESSION,
+      },
+      prompt,
+    );
+    composerRef.current?.focus();
   }
 
   // §9.2: the home send is blocked when there is nowhere to land it or no
@@ -2252,6 +2286,7 @@ function ServerProductApp({ draftStore }: {
                     profiles={server.profiles}
                     modelConfig={null}
                     modelConfigSaving={false}
+                    textareaRef={composerRef}
                     onSend={handleHomeSend}
                     onCancel={() => undefined}
                     onLoadProviderModels={
@@ -2263,6 +2298,8 @@ function ServerProductApp({ draftStore }: {
                   />
                 }
                 sendBlocked={homeSendBlock}
+                listRootFiles={listHomeRootFiles}
+                onSuggestion={handleHomeSuggestion}
                 onboarding={{
                   hasProvider: !homeModelBlocked && !homeDemoMode,
                   demoMode: homeDemoMode,

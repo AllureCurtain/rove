@@ -80,6 +80,8 @@ function renderSurface(options?: {
     action: "workspace" | "providers";
     alerted: boolean;
   } | null;
+  listRootFiles?: (workspaceId: string) => Promise<readonly string[] | null>;
+  onSuggestion?: (prompt: string) => void;
   onSelectWorkspace?: (workspaceId: string) => void;
   onSelectSession?: (workspaceId: string, sessionId: string) => void;
   onOpenWorkspace?: (path: string, kind: WorkspaceKind) => void;
@@ -95,6 +97,8 @@ function renderSurface(options?: {
         workspaceName={(id) => WORKSPACES.find((w) => w.id === id)?.displayName}
         composer={<div data-testid="home-composer" />}
         sendBlocked={options?.sendBlocked ?? null}
+        listRootFiles={options?.listRootFiles}
+        onSuggestion={options?.onSuggestion}
         onSelectWorkspace={options?.onSelectWorkspace ?? (() => {})}
         onSelectSession={options?.onSelectSession ?? (() => {})}
         onOpenWorkspace={options?.onOpenWorkspace ?? (() => {})}
@@ -316,5 +320,65 @@ describe("HomeSurface", () => {
     click(hint!.querySelector("button"));
     await flush();
     expect(container.querySelector("[role='dialog']")).not.toBeNull();
+  });
+
+  it("renders suggestion chips under the composer and reports clicks without sending", async () => {
+    const onSuggestion = vi.fn();
+    act(() => {
+      root.render(
+        renderSurface({
+          workspace: WORKSPACES[0],
+          workspaces: WORKSPACES,
+          listRootFiles: async () => ["README.md", "Cargo.toml", ".git"],
+          onSuggestion,
+        }),
+      );
+    });
+    await flush();
+
+    const row = container.querySelector(".home-surface__suggestions");
+    expect(row).not.toBeNull();
+    const chips = Array.from(row!.querySelectorAll("button"));
+    expect(chips.length).toBeGreaterThan(0);
+    expect(chips.length).toBeLessThanOrEqual(3);
+    // The README prompt is expected from the listing and must be the literal
+    // copy the click reports — the chip text is the whole contract.
+    const chip = chips.find((item) =>
+      item.textContent === "根据 README 总结这个项目是做什么的",
+    );
+    expect(chip).toBeDefined();
+
+    click(chip ?? null);
+    await flush();
+    expect(onSuggestion).toHaveBeenCalledWith("根据 README 总结这个项目是做什么的");
+    expect(onSuggestion).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders the generic suggestion set when no workspace is open", async () => {
+    const listRootFiles = vi.fn();
+    act(() => {
+      root.render(renderSurface({ listRootFiles }));
+    });
+    await flush();
+
+    expect(listRootFiles).not.toHaveBeenCalled();
+    const chips = container.querySelectorAll(".home-surface__suggestion");
+    expect(chips.length).toBe(3);
+  });
+
+  it("renders no suggestion section when the root listing fails", async () => {
+    act(() => {
+      root.render(
+        renderSurface({
+          workspace: WORKSPACES[0],
+          workspaces: WORKSPACES,
+          listRootFiles: async () => null,
+        }),
+      );
+    });
+    await flush();
+
+    expect(container.querySelector(".home-surface__suggestions")).toBeNull();
+    expect(container.querySelector(".home-surface__suggestion")).toBeNull();
   });
 });
