@@ -644,6 +644,38 @@ export interface paths {
         patch: operations["update_product_session"];
         trace?: never;
     };
+    "/product/sessions/{session_id}/annotations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_message_annotations"];
+        put?: never;
+        post: operations["create_message_annotation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/sessions/{session_id}/annotations/{annotation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_message_annotation"];
+        options?: never;
+        head?: never;
+        patch: operations["update_message_annotation"];
+        trace?: never;
+    };
     "/product/sessions/{session_id}/artifacts": {
         parameters: {
             query?: never;
@@ -1648,6 +1680,17 @@ export interface components {
             scope: components["schemas"]["ProductMemoryScope"];
             slug: string;
             title: string;
+        };
+        /**
+         * @description The fields a client writes to attach a note to a transcript span. `entry_id`
+         *     and `quote` are required and verbatim; `idempotency_key` makes a retried
+         *     create return the same row rather than a duplicate.
+         */
+        CreateProductMessageAnnotationRequest: {
+            entry_id: string;
+            idempotency_key?: string | null;
+            note: string;
+            quote: string;
         };
         CreateProductMessageRequest: {
             /**
@@ -2977,6 +3020,37 @@ export interface components {
             status: components["schemas"]["ProductMessageStatus"];
             /** Format: ulid */
             successor_run_id?: string | null;
+        };
+        /**
+         * @description One quote annotation: a span of transcript text plus the user's note, bound
+         *     to the session it was written against. `resolved_message_id` records the
+         *     successor message the quote was sent as when the user chose "send as
+         *     question" — display-only metadata; nothing keys off it.
+         */
+        ProductMessageAnnotation: {
+            created_at: string;
+            /**
+             * @description The transcript entry the quote came from, in the client's
+             *     presentation-stable identity (run/kind/seq/entity). Opaque to the
+             *     server; the client owns both the projection and the re-anchor.
+             */
+            entry_id: string;
+            id: components["schemas"]["ProductMessageAnnotationId"];
+            /** @description The user's question or note on the quote. */
+            note: string;
+            /** @description The session the annotated message belongs to. */
+            product_session_id: components["schemas"]["ProductSessionId"];
+            /** @description The user-selected span, verbatim. */
+            quote: string;
+            resolved_message_id?: null | components["schemas"]["ProductControlId"];
+        };
+        /**
+         * Format: ulid
+         * @description Server-owned identity for one transcript quote annotation bound to a product session.
+         */
+        ProductMessageAnnotationId: string;
+        ProductMessageAnnotationsResponse: {
+            annotations: components["schemas"]["ProductMessageAnnotation"][];
         };
         /**
          * @description One attachment reference on a durable message, projected for the client.
@@ -4955,6 +5029,15 @@ export interface components {
             memory_type: components["schemas"]["ProductMemoryType"];
             scope: components["schemas"]["ProductMemoryScope"];
             title: string;
+        };
+        /**
+         * @description An update carries only the fields it is changing. Annotations are
+         *     append-only notes with no CAS: the `note` is the editable body and
+         *     `resolved_message_id` is written once the quote was sent.
+         */
+        UpdateProductMessageAnnotationRequest: {
+            note?: string | null;
+            resolved_message_id?: null | components["schemas"]["ProductControlId"];
         };
         UpdateProductPreferencesRequest: {
             active_session_id?: null | components["schemas"]["ProductSessionId"];
@@ -8102,6 +8185,252 @@ export interface operations {
             };
             /** @description Session has an active turn */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product store operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    list_message_annotations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product session ULID */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Session quote annotations, oldest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductMessageAnnotationsResponse"];
+                };
+            };
+            /** @description Product session not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product store operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    create_message_annotation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product session ULID */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateProductMessageAnnotationRequest"];
+            };
+        };
+        responses: {
+            /** @description Idempotent replay */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductMessageAnnotation"];
+                };
+            };
+            /** @description Annotation recorded */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductMessageAnnotation"];
+                };
+            };
+            /** @description Invalid input */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product session not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Idempotency conflict or annotation list full */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product store operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_message_annotation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product session ULID */
+                session_id: string;
+                /** @description Message annotation ULID */
+                annotation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Annotation deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Product session or annotation not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product store operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    update_message_annotation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product session ULID */
+                session_id: string;
+                /** @description Message annotation ULID */
+                annotation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateProductMessageAnnotationRequest"];
+            };
+        };
+        responses: {
+            /** @description Annotation updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductMessageAnnotation"];
+                };
+            };
+            /** @description Invalid input */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product session or annotation not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

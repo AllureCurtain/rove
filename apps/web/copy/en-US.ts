@@ -470,6 +470,23 @@ const enUS: CopyDictionary = {
     attachmentAvailabilityExpired: "The attachment has expired",
     readingWidth: "Reading width (Left/Right arrows, double-click to reset)",
     readingWidthValue: "Reading width {{width}} pixels",
+    annotation: {
+      annotate: "Annotate",
+      formTitle: "Add a note to this quote",
+      notePlaceholder: "Ask or note something about this…",
+      save: "Save note",
+      cancel: "Cancel",
+      marker: "Annotation",
+      markerCount: "{{n}} annotations",
+      popoverTitle: "Quote annotations",
+      sendAsQuestion: "Send as question",
+      sendAsQuestionHint:
+        "Fills the composer with the quote and your note — review and send when ready.",
+      delete: "Delete annotation",
+      resolved: "Sent as a question",
+      failed: "The annotation could not be saved.",
+      deleteFailed: "The annotation could not be deleted.",
+    },
   },
   inspector: {
     title: "Details",

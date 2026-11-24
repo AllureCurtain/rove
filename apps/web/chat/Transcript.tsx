@@ -42,6 +42,17 @@ import {
 import { ConversationMinimap } from "./ConversationMinimap";
 import { RuntimeStatusLane } from "./RuntimeStatusLane";
 import { TurnChangeCard } from "./TurnChangeCard";
+import {
+  AnnotationMarker,
+  AnnotationNoteForm,
+  SelectionAnnotateButton,
+} from "./AnnotationLayer";
+import {
+  annotationsByEntryId,
+  selectionForAnnotation,
+  type QuoteAnnotation,
+  type QuoteSelection,
+} from "./annotations";
 import { activityPhaseForTranscript, IDLE_PHASE, type ActivityPhase } from "./activity-phase";
 import { ReadingWidthHandles } from "./ReadingWidthHandles";
 import { buildConversationMinimapMarkers } from "./conversation-minimap";
@@ -138,6 +149,11 @@ export function Transcript({
   onOpenFile,
   onStopSubagent,
   onRevertMutation,
+  annotations = [],
+  annotationBusy = false,
+  onCreateAnnotation,
+  onSendAnnotationAsQuestion,
+  onDeleteAnnotation,
 }: {
   timeline: TranscriptRunGroup[];
   messages?: ProductMessage[];
@@ -207,6 +223,17 @@ export function Transcript({
    * card offers the action; absent, it shows rollback as unavailable.
    */
   onRevertMutation?: (path: string) => Promise<unknown>;
+  /**
+   * U10: the session's quote annotations, anchored by `entry_id`. Absent keeps
+   * the transcript exactly as it was — no markers, no selection affordance.
+   */
+  annotations?: readonly QuoteAnnotation[];
+  annotationBusy?: boolean;
+  /** Persist a note on the captured selection. Absent hides the affordance. */
+  onCreateAnnotation?: (selection: QuoteSelection, note: string) => Promise<unknown>;
+  /** Fill the composer draft with `> ` quote lines + the note. Never sends. */
+  onSendAnnotationAsQuestion?: (annotation: QuoteAnnotation) => void;
+  onDeleteAnnotation?: (annotation: QuoteAnnotation) => void;
 }) {
   const { t } = useCopy();
   /**
@@ -316,6 +343,22 @@ export function Transcript({
       ),
     [visibleTimeline],
   );
+  // U10: annotations keyed by the entry they quote. The map is derived rather
+  // than stored so a new list from the server re-anchors without a second pass.
+  const annotationsByEntry = useMemo(
+    () => annotationsByEntryId(annotations),
+    [annotations],
+  );
+  // The selection the floating "Annotate" affordance currently covers. `rect`
+  // is the DOM position the button and note form anchor to; it is captured at
+  // mouseup time so a re-render while the note form is open never repositions
+  // the form mid-edit.
+  const [annotationSelection, setAnnotationSelection] = useState<{
+    selection: QuoteSelection;
+    rect: DOMRect;
+  } | null>(null);
+  // The note form opens on the same captured rect the affordance used.
+  const [noteFormOpen, setNoteFormOpen] = useState(false);
   const {
     scrollRef: transcriptRef,
     showJump,
@@ -384,6 +427,54 @@ export function Transcript({
   // captured and reinstated under the right key.
   const viewSessionId =
     restoreState.status === "idle" ? sessionId : restoreState.sessionId;
+  // U10: a text selection inside the transcript can become an annotation. The
+  // affordance is only meaningful while a create path exists, and it must track
+  // the *selection ending inside one entry* — the selection API reports the
+  // live range, so the capture happens on mouseup inside the scroller and on
+  // the selection settling, never eagerly mid-drag.
+  useEffect(() => {
+    if (!onCreateAnnotation) {
+      return;
+    }
+    const transcript = transcriptRef.current;
+    if (!transcript) {
+      return;
+    }
+    let cancelled = false;
+    const capture = () => {
+      if (cancelled) {
+        return;
+      }
+      const selection = selectionForAnnotation(window.getSelection());
+      if (!selection) {
+        setAnnotationSelection(null);
+        return;
+      }
+      const range = window.getSelection()!.getRangeAt(0);
+      setAnnotationSelection({ selection, rect: range.getBoundingClientRect() });
+      setNoteFormOpen(false);
+    };
+    // `selectionchange` on document fires through the whole drag, so the
+    // capture is deferred to pointer-up; keyboard selection settles without a
+    // pointer event, which `keyup` covers for the common Shift+arrows path.
+    const onPointerUp = () => {
+      // The selection object is already final at pointerup inside the
+      // transcript; deferring one task lets a click-outside collapse it first.
+      window.setTimeout(capture, 0);
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === "Shift" || event.key.startsWith("Arrow")) {
+        capture();
+      }
+    };
+    transcript.addEventListener("pointerup", onPointerUp);
+    transcript.addEventListener("keyup", onKeyUp);
+    return () => {
+      cancelled = true;
+      transcript.removeEventListener("pointerup", onPointerUp);
+      transcript.removeEventListener("keyup", onKeyUp);
+    };
+  }, [onCreateAnnotation, transcriptRef]);
   const currentViewSessionRef = useRef(viewSessionId);
   currentViewSessionRef.current = viewSessionId;
   const timelineFingerprint = useMemo(() => transcriptFingerprint(timeline), [timeline]);
@@ -893,7 +984,12 @@ export function Transcript({
               ) : (
                 <MessageBubble
                   key={entry.id}
+                  entryId={entry.id}
                   message={entry.message}
+                  annotations={annotationsByEntry.get(entry.id) ?? []}
+                  annotationBusy={annotationBusy}
+                  onSendAnnotationAsQuestion={onSendAnnotationAsQuestion}
+                  onDeleteAnnotation={onDeleteAnnotation}
                   attachments={
                     entry.message.role === "user" && group.runId
                       ? attachmentsByRun.get(group.runId) ?? []
@@ -965,6 +1061,33 @@ export function Transcript({
         hasEarlier={hiddenRunCount > 0}
         onJumpTo={jumpToMarker}
       />
+      {/* U10: the floating "Annotate" affordance over an active selection, and
+          the note form it opens. Both anchor to the captured selection rect,
+          so a re-render mid-edit never drags the form away from the quote. */}
+      {annotationSelection && !noteFormOpen && onCreateAnnotation ? (
+        <SelectionAnnotateButton
+          anchorRect={annotationSelection.rect}
+          containerRef={transcriptRef}
+          onAnnotate={() => setNoteFormOpen(true)}
+        />
+      ) : null}
+      {annotationSelection && noteFormOpen && onCreateAnnotation ? (
+        <AnnotationNoteForm
+          anchorRect={annotationSelection.rect}
+          containerRef={transcriptRef}
+          busy={annotationBusy}
+          onSubmit={(note) => {
+            const selection = annotationSelection.selection;
+            setNoteFormOpen(false);
+            setAnnotationSelection(null);
+            void onCreateAnnotation(selection, note);
+          }}
+          onCancel={() => {
+            setNoteFormOpen(false);
+            setAnnotationSelection(null);
+          }}
+        />
+      ) : null}
       {/* Dual edge handles for the centered reading band. */}
       <ReadingWidthHandles />
     </div>
@@ -1127,6 +1250,7 @@ function MessageAttachment({
 }
 
 function MessageBubble({
+  entryId,
   message,
   attachments = [],
   loadAttachment,
@@ -1134,7 +1258,12 @@ function MessageBubble({
   onRetry,
   onEdit,
   onFork,
+  annotations = [],
+  annotationBusy = false,
+  onSendAnnotationAsQuestion,
+  onDeleteAnnotation,
 }: {
+  entryId: string;
   message: ChatMessage;
   attachments?: readonly ProductMessageAttachmentRef[];
   loadAttachment?: (attachmentId: string) => Promise<Blob>;
@@ -1143,6 +1272,10 @@ function MessageBubble({
   onRetry?: (content: string) => void;
   onEdit?: (content: string) => void;
   onFork?: () => void;
+  annotations?: readonly QuoteAnnotation[];
+  annotationBusy?: boolean;
+  onSendAnnotationAsQuestion?: (annotation: QuoteAnnotation) => void;
+  onDeleteAnnotation?: (annotation: QuoteAnnotation) => void;
 }) {
   const { t } = useCopy();
   return (
@@ -1154,6 +1287,9 @@ function MessageBubble({
         data-status={message.status}
         // Anchor for the conversation minimap: one marker per turn message.
         data-message-id={message.id}
+        // U10: the annotation anchor — the stable entry identity, not the DOM
+        // node, because windowing releases rows and a restore rebuilds them.
+        data-entry-id={entryId}
       >
           {message.thinking ? (
             <ThinkingRegion
@@ -1184,6 +1320,12 @@ function MessageBubble({
           onRetry={onRetry}
           onEdit={message.role === "user" ? onEdit : undefined}
           onFork={message.role === "user" ? onFork : undefined}
+        />
+        <AnnotationMarker
+          annotations={annotations}
+          busy={annotationBusy}
+          onSendAsQuestion={onSendAnnotationAsQuestion ?? (() => {})}
+          onDelete={onDeleteAnnotation ?? (() => {})}
         />
       </div>
     </div>
