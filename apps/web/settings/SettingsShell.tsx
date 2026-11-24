@@ -56,6 +56,7 @@ import { describeProviderProbeFailure, providerDraftIssue } from "./provider-set
 import { FONT_SCALE_DEFAULT, FONT_SCALE_MAX, FONT_SCALE_MIN } from "./font-scale";
 import { useFontScalePreference } from "./use-font-scale";
 import { useCompletionNotifications } from "./use-completion-notifications";
+import { useSuggestFollowups } from "./use-suggest-followups";
 import type { SettingsSectionId } from "./sections";
 import { SETTINGS_SECTION_COPY_KEYS, SETTINGS_SECTIONS } from "./sections";
 import type { SettingsPlatformClient } from "./settings-platform-client";
@@ -371,6 +372,7 @@ function GeneralSettings({
   const { skin, setSkin } = useUiSkin();
   const { fontScale, stepFont, resetFont } = useFontScalePreference();
   const completionNotifications = useCompletionNotifications();
+  const suggestFollowups = useSuggestFollowups();
 
   function toggleCompletionNotifications(checked: boolean) {
     completionNotifications.setEnabled(checked);
@@ -505,6 +507,26 @@ function GeneralSettings({
             }
           />
           <span>{t("settings.general.completionNotifications")}</span>
+        </label>
+      </div>
+      <div className="settings-card">
+        <h2>{t("settings.general.suggestFollowups")}</h2>
+        <p className="settings-inline-note">
+          {t("settings.general.suggestFollowupsDesc")}
+        </p>
+        <label
+          className="settings-checkbox"
+          htmlFor="suggest-followups-enabled"
+        >
+          <input
+            id="suggest-followups-enabled"
+            type="checkbox"
+            checked={suggestFollowups.enabled}
+            onChange={(event) =>
+              suggestFollowups.setEnabled(event.target.checked)
+            }
+          />
+          <span>{t("settings.general.suggestFollowups")}</span>
         </label>
       </div>
       <DesktopCloseActionSettings />

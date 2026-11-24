@@ -34,6 +34,7 @@ import {
   type ProductQueueResponse,
   type ProductSearchResponse,
   type ProductSessionCompaction,
+  type ProductSessionFollowupSuggestions,
   type ProductForkResponse,
   type ProductForksResponse,
   type ProductProviderProfile,
@@ -310,6 +311,15 @@ export interface ProductApiClient {
   ): Promise<ProductQueueResponse>;
   /** R9: run the manual compaction the CLI's `/compact` runs. Idle sessions only. */
   compactSession(sessionId: string): Promise<ProductSessionCompaction>;
+  /**
+   * U15: model-predicted follow-up prompts for the session's last turn
+   * boundary. Always a 200 envelope — a provider that cannot answer reports an
+   * empty `suggestions` list rather than an error, so the caller never has an
+   * error path to hide.
+   */
+  suggestFollowups(
+    sessionId: string,
+  ): Promise<ProductSessionFollowupSuggestions>;
   revokeMessage(sessionId: string, messageId: string): Promise<ProductMessage>;
   enqueueSteer(
     sessionId: string,
@@ -1314,6 +1324,23 @@ export function createProductApiClient(
         );
       }
       return compaction;
+    },
+
+    async suggestFollowups(sessionId) {
+      const response = await requestJson<ProductSessionFollowupSuggestions>(
+        fetchImpl,
+        productUrl(
+          apiPrefix,
+          `/product/sessions/${encodeURIComponent(sessionId)}/suggest-followups`,
+        ),
+        jsonRequest("POST", "{}")
+      );
+      if (response.product_session_id !== sessionId) {
+        throw new ProductApiSchemaError(
+          "follow-up suggestions must answer the requested product session",
+        );
+      }
+      return response;
     },
 
     revokeMessage(sessionId, messageId) {

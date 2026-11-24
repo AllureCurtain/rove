@@ -2879,6 +2879,37 @@ html[data-reading-resizing="true"] * {
   margin: 0 0 14px;
 }
 
+/* U15: predicted follow-up bubbles directly above the composer — the same quiet
+   pill language as the home surface's suggestion chips: a hint row, never a
+   menu. Long prompts truncate so the row keeps one height. */
+.product-app-frame[data-ui-version="v2"] .session-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.product-app-frame[data-ui-version="v2"] .session-suggestion {
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 10px;
+  border: 1px solid var(--v2-border);
+  border-radius: var(--v2-radius-pill, 999px);
+  background: var(--v2-surface-sunken);
+  color: var(--v2-ink-2);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] .session-suggestion:hover,
+.product-app-frame[data-ui-version="v2"] .session-suggestion:focus-visible {
+  background: var(--v2-surface-hover);
+  color: var(--v2-ink);
+}
+
 /* §6.3: the server-persisted FIFO above the shell — compact rows, one line of
    text each; the queue head is the next-up row (elevated surface + accent
    edge). */

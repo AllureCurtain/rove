@@ -229,6 +229,7 @@ const enUS: CopyDictionary = {
     minimapMarker: "Marker {{n}} of {{total}}: {{role}}",
     deliveryThisTurn: "This turn",
     deliveryNextTurn: "Next turn",
+    suggestionLabel: "Suggested follow-ups",
     statusJoiningTurn: "Waiting to join this turn",
     statusJoinedTurn: "Joined this turn",
     statusNextTurn: "Starts next turn",
@@ -781,6 +782,9 @@ const enUS: CopyDictionary = {
       completionNotifications: "System notifications on completion",
       completionNotificationsDesc:
         "Send a system notification when a session finishes a turn or waits for input in the background. Your browser asks for notification permission the first time you turn this on.",
+      suggestFollowups: "Follow-up suggestions",
+      suggestFollowupsDesc:
+        "After a turn finishes, ask your model for a few follow-up prompts and show them as bubbles above the composer. Each prediction is a small provider call that spends tokens; turn it off to skip them.",
     },
     providers: {
       title: "Model providers",
