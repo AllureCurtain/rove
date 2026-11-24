@@ -4957,6 +4957,38 @@ html[data-work-panel-resizing] .product-app-frame[data-ui-version="v2"] .product
   width: min(640px, 100%);
 }
 
+/* Suggestion chips sit directly under the composer they fill — a quiet row of
+   prompt starters, never a menu. Long prompts truncate in CSS so the row keeps
+   one height and stays a hint. */
+.product-app-frame[data-ui-version="v2"] .home-surface__suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: min(640px, 100%);
+}
+
+.product-app-frame[data-ui-version="v2"] .home-surface__suggestion {
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 10px;
+  border: 1px solid var(--v2-border);
+  border-radius: var(--v2-radius-pill, 999px);
+  background: var(--v2-surface-sunken);
+  color: var(--v2-ink-2);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] .home-surface__suggestion:hover,
+.product-app-frame[data-ui-version="v2"] .home-surface__suggestion:focus-visible {
+  background: var(--v2-surface-hover);
+  color: var(--v2-ink);
+}
+
 .product-app-frame[data-ui-version="v2"] .home-surface__send-hint {
   display: flex;
   align-items: center;
