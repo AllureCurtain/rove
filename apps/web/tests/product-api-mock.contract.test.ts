@@ -54,6 +54,7 @@ const UNMOCKED_PRODUCT_PATHS = [
   "/product/workspaces/{workspace_id}/files",
   "/product/workspaces/{workspace_id}/files/content",
   "/product/workspaces/{workspace_id}/files/download",
+  "/product/workspaces/{workspace_id}/files/ops",
   "/product/workspaces/{workspace_id}/files/preview",
   "/product/workspaces/{workspace_id}/previews",
   "/product/workspaces/{workspace_id}/previews/{preview_id}",

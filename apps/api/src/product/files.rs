@@ -461,7 +461,7 @@ pub(crate) async fn apply_workspace_file_op(
                 ToolMutationOperation::Create,
                 None,
                 Some(version_bytes(b"")),
-                Some(rove_tools_text::localized_diff(&path, "", "")),
+                Some(file_op_delete_diff(&path, "")),
             )]
         }
         ProductFileOpKind::CreateDir => {
@@ -556,7 +556,7 @@ pub(crate) async fn apply_workspace_file_op(
                         .map_err(map_environment_op_error)?;
                     let diff = std::str::from_utf8(&versioned.bytes)
                         .ok()
-                        .map(|before| rove_tools_text::localized_diff(&path, before, ""));
+                        .map(|before| file_op_delete_diff(&path, before));
                     (Some(versioned.version), diff)
                 }
                 WorkspaceEntryKind::Directory => (None, None),
@@ -668,6 +668,47 @@ fn file_op_mutation(
 fn version_bytes(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("sha256:{:x}", Sha256::digest(bytes))
+}
+
+/// Delete-shaped unified diff for a file op mutation record.
+///
+/// The ops endpoint records the same `ToolMutation.diff` shape a tool write
+/// emits, but only ever needs the two terminal forms — a create (`""` before)
+/// or a delete (`""` after) — never the narrowed-hunk middle region a partial
+/// edit renders. `rove-tools-text`'s full renderer would serve, but pulling the
+/// crate in only for this would add `rove-api -> rove-tools-text`, an edge the
+/// dependency-direction test forbids, so the ~20 lines live here instead.
+/// The output matches the tool's `--- a/ +++ b/ @@` shape exactly.
+fn file_op_delete_diff(path: &str, before: &str) -> String {
+    if before.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<&str> = before.split_inclusive('\n').collect();
+    let mut diff = format!(
+        "--- a/{path}\n+++ b/{path}\n@@ -1,{} +0,0 @@\n",
+        lines.len()
+    );
+    for line in lines {
+        diff.push('-');
+        diff.push_str(line);
+        if !line.ends_with('\n') {
+            diff.push_str("\n\\ No newline at end of file\n");
+        }
+    }
+    // The tool's renderer truncates at MAX_DIFF_BYTES on a char boundary; the
+    // capture bound (MAX_FILE_OP_CAPTURE_BYTES) already keeps this under it,
+    // but cap defensively so a widened capture can never emit an unbounded
+    // diff.
+    const CAP: usize = 64 * 1024;
+    if diff.len() > CAP {
+        let mut end = CAP;
+        while end > 0 && !diff.is_char_boundary(end) {
+            end -= 1;
+        }
+        diff.truncate(end);
+        diff.push_str("\n... diff truncated\n");
+    }
+    diff
 }
 
 /// The bounded, secret-free directory fact: op kind and relative paths only.
