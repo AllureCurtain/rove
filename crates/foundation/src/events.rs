@@ -10,7 +10,7 @@ use crate::execution::{
 use crate::prompt_metadata::PromptBuildMetadata;
 use crate::types::{
     ApprovalPolicy, JobId, PlanStep, PromptCompactionState, RunId, SessionId, TaskPlan,
-    TerminationReason,
+    TerminationReason, UserInputOption,
 };
 use rove_core::{CallId, ToolArtifactRef, ToolError, ToolExecutionMetadata, ToolResult};
 use rove_models::{AssistantTurn, ToolCallRef, Usage};
@@ -251,6 +251,11 @@ pub enum StreamEvent {
         #[schema(value_type = String, format = "ulid")]
         input_id: CallId,
         prompt: String,
+        /// Optional single-choice options offered by the tool call. Additive:
+        /// older traces decode to `None` and an options-carrying event still
+        /// reads as a plain input request to a consumer that ignores the field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        options: Option<Vec<UserInputOption>>,
     },
 
     /// A drafted plan is waiting for interface approval before its first
@@ -762,6 +767,7 @@ impl StreamEvent {
             Self::InputNeeded { input_id, .. } => Self::InputNeeded {
                 input_id: *input_id,
                 prompt: "[review input request omitted]".to_string(),
+                options: None,
             },
             Self::PlanApprovalNeeded {
                 approval_id,

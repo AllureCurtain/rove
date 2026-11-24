@@ -61,6 +61,10 @@ pub struct PendingInputResponse {
     #[schema(value_type = String, format = "ulid")]
     pub input_id: CallId,
     pub prompt: String,
+    /// Optional single-choice options the tool offered. The answer stays a
+    /// plain string — a picked option submits its label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<rove_foundation::types::UserInputOption>>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

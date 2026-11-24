@@ -2113,6 +2113,11 @@ export interface components {
         PendingInputResponse: {
             /** Format: ulid */
             input_id: string;
+            /**
+             * @description Optional single-choice options the tool offered. The answer stays a
+             *     plain string — a picked option submits its label.
+             */
+            options?: components["schemas"]["UserInputOption"][] | null;
             prompt: string;
         };
         /** @description A pending plan gate projected to the interface. */
@@ -4166,6 +4171,12 @@ export interface components {
         } | {
             /** Format: ulid */
             input_id: string;
+            /**
+             * @description Optional single-choice options offered by the tool call. Additive:
+             *     older traces decode to `None` and an options-carrying event still
+             *     reads as a plain input request to a consumer that ignores the field.
+             */
+            options?: components["schemas"]["UserInputOption"][] | null;
             prompt: string;
             /** @enum {string} */
             type: "input_needed";
@@ -4668,6 +4679,20 @@ export interface components {
             prompt_tokens: number;
             /** Format: int32 */
             total_tokens: number;
+        };
+        /**
+         * @description One selectable answer offered alongside a user-input prompt.
+         *
+         *     Carried from the `request_input` tool args through the pending-input
+         *     contract so an interface can render a choice list instead of a bare text
+         *     field. `id` is the stable machine handle; `label` is what the interface
+         *     shows (and what a pick sends back as the answer string); `description`
+         *     adds optional per-option detail.
+         */
+        UserInputOption: {
+            description?: string | null;
+            id: string;
+            label: string;
         };
         /**
          * @description Provider/protocol-bound call identity.  It is never used as a Runtime

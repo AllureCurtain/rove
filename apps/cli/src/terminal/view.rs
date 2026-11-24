@@ -1297,7 +1297,9 @@ impl From<&StreamEvent> for RunViewUpdate {
                 call_id: *call_id,
                 error: error.clone(),
             },
-            StreamEvent::InputNeeded { input_id, prompt } => Self::InputNeeded {
+            StreamEvent::InputNeeded {
+                input_id, prompt, ..
+            } => Self::InputNeeded {
                 input_id: *input_id,
                 prompt: prompt.clone(),
             },
@@ -1566,6 +1568,7 @@ mod tests {
             StreamEvent::InputNeeded {
                 input_id,
                 prompt: "Which branch?".to_string(),
+                options: None,
             },
             StreamEvent::PlanCreated {
                 plan: plan.clone(),

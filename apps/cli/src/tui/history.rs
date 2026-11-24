@@ -342,6 +342,7 @@ mod tests {
             StreamEvent::InputNeeded {
                 input_id: CallId::new(),
                 prompt: "pick a value".into(),
+                options: None,
             },
         ] {
             run.trace_writer.append(&event).unwrap();

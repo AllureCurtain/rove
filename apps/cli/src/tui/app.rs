@@ -2580,6 +2580,7 @@ mod tests {
                         CallId::new(),
                         UserInputRequest {
                             prompt: "capacity probe".to_string(),
+                            options: None,
                         },
                     )
                     .await
@@ -2628,6 +2629,7 @@ mod tests {
                 input_id,
                 request: UserInputRequest {
                     prompt: "Which branch?".to_string(),
+                    options: None,
                 },
                 respond_to,
             },
@@ -3350,6 +3352,7 @@ mod tests {
                 input_id,
                 UserInputRequest {
                     prompt: INPUT_MODAL_PROMPT.to_string(),
+                    options: None,
                 },
             )
             .await
@@ -3476,6 +3479,7 @@ mod tests {
                 input_id,
                 UserInputRequest {
                     prompt: "Unsafe terminal?".to_string(),
+                    options: None,
                 },
             )
             .await
@@ -3952,6 +3956,7 @@ mod tests {
                 CallId::new(),
                 UserInputRequest {
                     prompt: "must be released".to_string(),
+                    options: None,
                 },
             )
             .await

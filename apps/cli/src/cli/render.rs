@@ -878,6 +878,7 @@ mod tests {
             StreamEvent::InputNeeded {
                 input_id: CallId::new(),
                 prompt: "Which branch?".to_string(),
+                options: None,
             },
             StreamEvent::PromptCompacted {
                 summary: Some("short summary".to_string()),

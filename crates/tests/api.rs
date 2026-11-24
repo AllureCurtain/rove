@@ -10961,7 +10961,9 @@ async fn api_state_includes_input_needed_event_for_snapshot_recovery() {
         .events
         .iter()
         .filter_map(|stored| match &stored.event {
-            StreamEvent::InputNeeded { input_id, prompt } => Some((*input_id, prompt.as_str())),
+            StreamEvent::InputNeeded {
+                input_id, prompt, ..
+            } => Some((*input_id, prompt.as_str())),
             _ => None,
         })
         .collect();
@@ -14623,6 +14625,89 @@ async fn api_answers_pending_request_input_tool_call() {
     let text = String::from_utf8(body.to_vec()).unwrap();
     assert!(text.contains("event: tool_call_completed"));
     assert!(text.contains("Use main."));
+}
+
+#[tokio::test]
+async fn api_pending_input_carries_tool_options_end_to_end() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let workspace = Workspace::detect(tmp.path()).unwrap();
+    let app = router(ApiState::new(workspace, test_config()).unwrap());
+    let message = serde_json::json!({
+        "tool": "request_input",
+        "args": {
+            "prompt": "Which mode?",
+            "options": [
+                {"id": "fast", "label": "Fast"},
+                {"id": "safe", "label": "Safe", "description": "Review each step"}
+            ]
+        }
+    })
+    .to_string();
+    let body = serde_json::json!({
+        "message": message,
+        "model": "fake-raw",
+        "max_steps": 1
+    });
+
+    let create = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/jobs")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(create.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let created: CreateJobResponse = serde_json::from_slice(&body).unwrap();
+
+    let pending = wait_for_pending_input(app.clone(), created.job_id.to_string()).await;
+    let input = pending.pending_inputs.first().unwrap();
+    assert_eq!(input.prompt, "Which mode?");
+    let options = input.options.as_ref().expect("options must round-trip");
+    assert_eq!(options.len(), 2);
+    assert_eq!(options[0].id, "fast");
+    assert_eq!(options[0].label, "Fast");
+    assert_eq!(options[1].id, "safe");
+    assert_eq!(options[1].description.as_deref(), Some("Review each step"));
+
+    // The stream event carries the same options so a live projection and a
+    // replayed trace both rebuild the choice card, not just the state route.
+    assert!(pending.events.iter().any(|stored| {
+        matches!(
+            &stored.event,
+            StreamEvent::InputNeeded { input_id, options, .. }
+                if *input_id == input.input_id
+                    && options.as_ref().map(|list| list.len()) == Some(2)
+        )
+    }));
+
+    // The resolve contract is unchanged: the answer is still a plain string —
+    // here the label of the picked option.
+    let submit = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/jobs/{}/inputs/{}",
+                    created.job_id, input.input_id
+                ))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"answer":"Fast"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(submit.status(), StatusCode::OK);
+    let state = wait_for_done(app.clone(), created.job_id.to_string()).await;
+    assert_eq!(state.status, RunStatus::Done);
 }
 
 #[tokio::test]
