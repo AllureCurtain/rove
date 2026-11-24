@@ -712,6 +712,9 @@ const enUS: CopyDictionary = {
         "Choose what happens when you close the Rove window. Quitting stops the app through the normal shutdown.",
       closeActionTray: "Keep running in the tray",
       closeActionQuit: "Quit",
+      completionNotifications: "System notifications on completion",
+      completionNotificationsDesc:
+        "Send a system notification when a session finishes a turn or waits for input in the background. Your browser asks for notification permission the first time you turn this on.",
     },
     providers: {
       title: "Model providers",
@@ -942,6 +945,10 @@ const enUS: CopyDictionary = {
     openSession: "Open session",
     openSettings: "Open settings",
     bounded: "Keeps the most recent {{limit}} in memory; reloading the page clears it.",
+  },
+  attention: {
+    completedBody: "\"{{title}}\" finished its turn.",
+    needsInputBody: "\"{{title}}\" needs your input to continue.",
   },
   boot: {
     loading: "Starting the product shell…",

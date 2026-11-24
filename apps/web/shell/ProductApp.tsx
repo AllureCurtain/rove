@@ -53,6 +53,7 @@ import {
   type WorkPanelLayout,
 } from "../inspector/work-panel-layout";
 import { useSessionUsage } from "../state/use-session-usage";
+import { useAttentionSignal } from "../state/use-attention-signal";
 import {
   createComposerDraftStore,
   type ComposerDraftStore,
@@ -131,6 +132,7 @@ import { UiSkinProvider, useUiSkin, type UiSkin } from "./ui-skin";
 import { SidebarResizeHandle } from "./SidebarResizeHandle";
 import { useSidebarWidth } from "./use-sidebar-width";
 import { useFontScalePreference } from "../settings/use-font-scale";
+import { useCompletionNotifications } from "../settings/use-completion-notifications";
 
 export type { UiSkin };
 
@@ -461,6 +463,18 @@ function ServerProductApp({ draftStore }: {
   useBackgroundFailureToasts({
     sessions: server.catalog.sessions,
     activeSessionId: activeSession?.id ?? null,
+  });
+  // U2: a turn finishing while the tab is hidden marks the title; the opt-in
+  // below upgrades that to an OS notification that opens the session on click.
+  const completionNotifications = useCompletionNotifications();
+  useAttentionSignal({
+    sessions: server.catalog.sessions,
+    notifyEnabled: completionNotifications.enabled,
+    onOpenSession: (_workspaceId, sessionId) => {
+      // The inbox's session-target path already resolves the workspace through
+      // the catalog and moves focus to the session heading — same gesture.
+      openInboxTarget({ kind: "session", sessionId });
+    },
   });
   // §7.2 queue-count slot: only the open session's queue is in memory, so the
   // rail's slot is real for that row and empty elsewhere until the catalog

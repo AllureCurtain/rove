@@ -54,6 +54,7 @@ import {
 import { describeProviderProbeFailure, providerDraftIssue } from "./provider-settings-model";
 import { FONT_SCALE_DEFAULT, FONT_SCALE_MAX, FONT_SCALE_MIN } from "./font-scale";
 import { useFontScalePreference } from "./use-font-scale";
+import { useCompletionNotifications } from "./use-completion-notifications";
 import type { SettingsSectionId } from "./sections";
 import { SETTINGS_SECTION_COPY_KEYS, SETTINGS_SECTIONS } from "./sections";
 import type { SettingsPlatformClient } from "./settings-platform-client";
@@ -367,6 +368,21 @@ function GeneralSettings({
   const { t, locale, setLocale } = useCopy();
   const { skin, setSkin } = useUiSkin();
   const { fontScale, stepFont, resetFont } = useFontScalePreference();
+  const completionNotifications = useCompletionNotifications();
+
+  function toggleCompletionNotifications(checked: boolean) {
+    completionNotifications.setEnabled(checked);
+    // Tier 2 needs the OS grant; ask in the same gesture that turns it on so
+    // the browser treats the request as user-initiated.
+    if (
+      checked &&
+      typeof Notification !== "undefined" &&
+      Notification.permission === "default"
+    ) {
+      void Notification.requestPermission().catch(() => undefined);
+    }
+  }
+
   return (
     <section className="settings-panel" aria-labelledby="general-settings-title">
       <h1 id="general-settings-title">{t("settings.sectionGeneral")}</h1>
@@ -468,6 +484,26 @@ function GeneralSettings({
             {t("locale.enUS")}
           </button>
         </div>
+      </div>
+      <div className="settings-card">
+        <h2>{t("settings.general.completionNotifications")}</h2>
+        <p className="settings-inline-note">
+          {t("settings.general.completionNotificationsDesc")}
+        </p>
+        <label
+          className="settings-checkbox"
+          htmlFor="completion-notifications-enabled"
+        >
+          <input
+            id="completion-notifications-enabled"
+            type="checkbox"
+            checked={completionNotifications.enabled}
+            onChange={(event) =>
+              toggleCompletionNotifications(event.target.checked)
+            }
+          />
+          <span>{t("settings.general.completionNotifications")}</span>
+        </label>
       </div>
       <DesktopCloseActionSettings />
     </section>
