@@ -83,6 +83,12 @@ import { SessionMessageSearchPanel } from "../search/SessionMessageSearchPanel";
 import { routePrefetchTargets } from "./route-prefetch";
 import { useIdleRoutePrefetch } from "./use-idle-route-prefetch";
 import { useSessionCompaction } from "../chat/CompactionPanel";
+import { useMessageAnnotations } from "../state/use-message-annotations";
+import {
+  annotationDraftText,
+  type QuoteAnnotation,
+  type QuoteSelection,
+} from "../chat/annotations";
 import { SettingsShell, selectedProfileIsRemote } from "../settings/SettingsShell";
 import { ProviderTrustPrompt } from "../settings/ProviderTrustPrompt";
 import { NotificationInbox } from "./toast/NotificationInbox";
@@ -545,6 +551,24 @@ function ServerProductApp({ draftStore }: {
     client: server.productClient,
   });
   const sessionUsage = useSessionUsage(activeSession?.id ?? null, busy);
+  // U10: the visible session's quote annotations, loaded with it and refreshed
+  // on writes. Anchored by entry_id so a restore re-anchors without the shell
+  // tracking the transcript's window.
+  const messageAnnotations = useMessageAnnotations(
+    server.productClient,
+    activeSession?.id ?? null,
+  );
+  /**
+   * The annotation "send as question" armed for the next send. It carries the
+   * draft text so a send whose composer contents are still that text — the
+   * user may edit before sending, which disarms it — resolves the marker; any
+   * other send leaves the annotation unresolved.
+   */
+  const armedAnnotationRef = useRef<{
+    annotationId: string;
+    sessionId: string;
+    draft: string;
+  } | null>(null);
   // Context window for the composer usage ring: the latest run's model view
   // publishes it; an unknown window means the ring degrades to a bare count.
   const [contextWindow, setContextWindow] = useState<number | null>(null);
@@ -1223,6 +1247,43 @@ function ServerProductApp({ draftStore }: {
   }
 
   /**
+   * U10: persist a note on the captured transcript selection. The selection
+   * arrived already scoped to one entry, so this is one create call plus a
+   * list refresh inside the hook — no client-side patch that could drift.
+   */
+  async function handleCreateAnnotation(
+    selection: QuoteSelection,
+    note: string,
+  ) {
+    const ok = await messageAnnotations.create(selection, note);
+    if (!ok) {
+      setStopNotice(t("chat.annotation.failed"));
+    }
+  }
+
+  async function handleDeleteAnnotation(annotation: QuoteAnnotation) {
+    const ok = await messageAnnotations.remove(annotation);
+    if (!ok) {
+      setStopNotice(t("chat.annotation.deleteFailed"));
+    }
+  }
+
+  /**
+   * "Send as question" fills the composer with the `> ` quote lines + the note
+   * and focuses it — never sends. The armed ref records the exact text so the
+   * send path can resolve the annotation only when this exact draft is what
+   * actually left.
+   */
+  function handleSendAnnotationAsQuestion(annotation: QuoteAnnotation) {
+    const draft = annotationDraftText(annotation);
+    writeComposerDraft(draft);
+    armedAnnotationRef.current = activeSession
+      ? { annotationId: annotation.id, sessionId: activeSession.id, draft }
+      : null;
+    composerRef.current?.focus();
+  }
+
+  /**
    * R4: one atomic reorder per adjacent move.
    *
    * The endpoint takes the session's *whole* successor queue and refuses a stale
@@ -1274,7 +1335,35 @@ function ServerProductApp({ draftStore }: {
       }
       setEditingQueuedMessageId(null);
     }
-    return continuity.send(message, attachments, delivery);
+    const accepted = await continuity.send(message, attachments, delivery);
+    // U10: a send whose text is still the armed annotation draft marks that
+    // annotation resolved with the durable message the send produced. The
+    // marker is display metadata — a lookup or PATCH failure is swallowed so a
+    // send is never reported lost over annotation bookkeeping.
+    if (accepted && armedAnnotationRef.current !== null) {
+      const armed = armedAnnotationRef.current;
+      armedAnnotationRef.current = null;
+      if (message.trim() === armed.draft.trim()) {
+        void server.productClient
+          .listMessages(armed.sessionId, { limit: 1 })
+          .then((page) => {
+            const messageId = page.messages.at(-1)?.id;
+            if (!messageId) {
+              return;
+            }
+            return server.productClient.updateMessageAnnotation(
+              armed.sessionId,
+              armed.annotationId,
+              { resolved_message_id: messageId },
+            );
+          })
+          .then(() => messageAnnotations.refresh())
+          .catch(() => undefined);
+      }
+    } else if (accepted) {
+      armedAnnotationRef.current = null;
+    }
+    return accepted;
   }
 
   /**
@@ -2199,6 +2288,19 @@ function ServerProductApp({ draftStore }: {
                           onForkSession={() => void handleForkSession()}
                           forkAvailable={visible && paneSettled && forkAvailable}
                           locateRequest={visible ? locateRequest : null}
+                          annotations={
+                            visible ? messageAnnotations.annotations : []
+                          }
+                          annotationBusy={visible && messageAnnotations.busy}
+                          onCreateAnnotation={
+                            visible ? handleCreateAnnotation : undefined
+                          }
+                          onSendAnnotationAsQuestion={
+                            visible ? handleSendAnnotationAsQuestion : undefined
+                          }
+                          onDeleteAnnotation={
+                            visible ? handleDeleteAnnotation : undefined
+                          }
                           loadAttachment={handleLoadAttachment}
                           onOpenFile={(reference) => {
                             // §8 + #27/#28: a tool-card path opens its own tab —

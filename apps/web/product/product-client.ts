@@ -7,6 +7,7 @@ import {
   ProductApiSchemaError,
   parseApiErrorResponse,
   parseCreateProductControlRequest,
+  parseCreateProductMessageAnnotationRequest,
   parseCreateProductMessageRequest,
   parseCreateProductReviewRequest,
   parseCreateScheduledTaskRequest,
@@ -16,8 +17,10 @@ import {
   parsePromoteProductMessageRequest,
   parseReorderProductMessagesRequest,
   parseProductTranscriptResponse,
+  parseUpdateProductMessageAnnotationRequest,
   parseUpdateProductPreferencesRequest,
   parseUpdateScheduledTaskRequest,
+  type CreateProductMessageAnnotationRequest,
   type CreateProductProviderProfileRequest,
   type CreateProductControlRequest,
   type CreateProductForkRequest,
@@ -33,6 +36,8 @@ import {
   type ProductControlStatusFilter,
   type CreateProductMessageRequest,
   type ProductMessage,
+  type ProductMessageAnnotation,
+  type ProductMessageAnnotationsResponse,
   type ProductMessagesResponse,
   type ProductMessagesSearchResponse,
   type ProductQueueResponse,
@@ -81,6 +86,7 @@ import {
   type UpdateProductProviderProfileRequest,
   type UpdateProductSessionModelConfigRequest,
   type UpdateProductSessionRequest,
+  type UpdateProductMessageAnnotationRequest,
   type UpdateScheduledTaskRequest,
 } from "./product-api-types";
 import { STREAM_EVENT_CONTRACT_VERSION } from "../lib/rove-types";
@@ -405,6 +411,25 @@ export interface ProductApiClient {
     taskId: string,
     query?: { limit?: number },
   ): Promise<ProductTaskRunsResponse>;
+  /**
+   * U10: transcript quote annotations. The list is bounded server-side
+   * (`MAX_PRODUCT_ANNOTATIONS_PER_SESSION`), so there is no cursor. Anchored by
+   * `entry_id` — the client owns both the projection that produces it and the
+   * re-anchor after a restore.
+   */
+  listMessageAnnotations(
+    sessionId: string,
+  ): Promise<ProductMessageAnnotationsResponse>;
+  createMessageAnnotation(
+    sessionId: string,
+    request: CreateProductMessageAnnotationRequest,
+  ): Promise<ProductMessageAnnotation>;
+  updateMessageAnnotation(
+    sessionId: string,
+    annotationId: string,
+    request: UpdateProductMessageAnnotationRequest,
+  ): Promise<ProductMessageAnnotation>;
+  deleteMessageAnnotation(sessionId: string, annotationId: string): Promise<void>;
   migrateM1BrowserState(
     exact: ExactM1BrowserMigrationBody,
     options?: ProductApiRequestOptions,
@@ -1627,6 +1652,51 @@ export function createProductApiClient(
           `/product/scheduled-tasks/${encodeURIComponent(taskId)}/runs${encoded ? `?${encoded}` : ""}`,
         ),
         undefined
+      );
+    },
+
+    listMessageAnnotations(sessionId) {
+      return requestJson<ProductMessageAnnotationsResponse>(
+        fetchImpl,
+        productUrl(
+          apiPrefix,
+          `/product/sessions/${encodeURIComponent(sessionId)}/annotations`,
+        ),
+        undefined
+      );
+    },
+
+    async createMessageAnnotation(sessionId, input) {
+      const request = parseCreateProductMessageAnnotationRequest(input);
+      return requestJson<ProductMessageAnnotation>(
+        fetchImpl,
+        productUrl(
+          apiPrefix,
+          `/product/sessions/${encodeURIComponent(sessionId)}/annotations`,
+        ),
+        jsonRequest("POST", JSON.stringify(request))
+      );
+    },
+
+    async updateMessageAnnotation(sessionId, annotationId, input) {
+      const request = parseUpdateProductMessageAnnotationRequest(input);
+      return requestJson<ProductMessageAnnotation>(
+        fetchImpl,
+        productUrl(
+          apiPrefix,
+          `/product/sessions/${encodeURIComponent(sessionId)}/annotations/${encodeURIComponent(annotationId)}`,
+        ),
+        jsonRequest("PATCH", JSON.stringify(request))
+      );
+    },
+
+    deleteMessageAnnotation(sessionId, annotationId) {
+      return requestNoContent(
+        fetchImpl,
+        productUrl(
+          apiPrefix,
+          `/product/sessions/${encodeURIComponent(sessionId)}/annotations/${encodeURIComponent(annotationId)}`,
+        ),
       );
     },
 

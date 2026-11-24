@@ -14,10 +14,12 @@ import type {
 } from "../../settings/settings-platform-api-types";
 import { PRODUCT_TRUST_CAPABILITIES } from "../../settings/settings-platform-api-types";
 import type {
+  CreateProductMessageAnnotationRequest,
   M1BrowserMigrationRequest,
   M1BrowserMigrationResponse,
   M1MigrationIssue,
   ProductMessage,
+  ProductMessageAnnotation,
   ProductMessageSearchHit,
   ProductSearchHit,
   ProductSession,
@@ -224,6 +226,8 @@ export interface MockProductApiState {
   sessionModelConfigs: Record<string, MockSessionModelConfig>;
   transcripts: Record<string, MockTranscript>;
   messages: Record<string, ProductMessage[]>;
+  /** U10: quote annotations by session id, in created order. */
+  annotations: Record<string, ProductMessageAnnotation[]>;
   providerProfiles: MockProviderProfile[];
   providerCatalogRevision: string;
   providerProfileMutationRequests: Array<{
@@ -429,6 +433,9 @@ export async function installMockProductApi(
     ),
     transcripts: structuredClone(options.transcripts ?? {}),
     messages: Object.fromEntries(
+      (options.sessions ?? []).map((session) => [session.id, []]),
+    ),
+    annotations: Object.fromEntries(
       (options.sessions ?? []).map((session) => [session.id, []]),
     ),
     providerProfiles: structuredClone(options.providerProfiles ?? []).map(
@@ -1829,6 +1836,91 @@ export async function installMockProductApi(
         return route.abort("connectionreset");
       }
       return json(route, responseMessage, 201);
+    }
+    // U10: session-scoped quote annotations. The mock keeps the row verbatim —
+    // an e2e can seed one through create and watch the marker render, or assert
+    // the delete removes it, without replaying real idempotency bookkeeping.
+    const annotationsMatch = path.match(
+      /^\/product\/sessions\/([^/]+)\/annotations$/u,
+    );
+    if (annotationsMatch && method === "GET") {
+      const sessionId = decodeURIComponent(annotationsMatch[1]!);
+      if (!state.sessions.some((session) => session.id === sessionId)) {
+        return json(
+          route,
+          { code: "product_not_found", error: "session not found" },
+          404,
+        );
+      }
+      return json(route, {
+        annotations: state.annotations[sessionId] ?? [],
+      });
+    }
+    if (annotationsMatch && method === "POST") {
+      const sessionId = decodeURIComponent(annotationsMatch[1]!);
+      if (!state.sessions.some((session) => session.id === sessionId)) {
+        return json(
+          route,
+          { code: "product_not_found", error: "session not found" },
+          404,
+        );
+      }
+      const body = request.postDataJSON() as CreateProductMessageAnnotationRequest;
+      if (!body.entry_id?.trim() || !body.quote?.trim() || !body.note?.trim()) {
+        return json(
+          route,
+          { code: "product_invalid_input", error: "annotation is empty" },
+          400,
+        );
+      }
+      const annotation: ProductMessageAnnotation = {
+        id: `ann-${(state.annotations[sessionId]?.length ?? 0) + 1}`,
+        product_session_id: sessionId,
+        entry_id: body.entry_id,
+        quote: body.quote,
+        note: body.note,
+        resolved_message_id: null,
+        created_at: NOW,
+      };
+      (state.annotations[sessionId] ??= []).push(annotation);
+      return json(route, annotation, 201);
+    }
+    const annotationMatch = path.match(
+      /^\/product\/sessions\/([^/]+)\/annotations\/([^/]+)$/u,
+    );
+    if (annotationMatch) {
+      const sessionId = decodeURIComponent(annotationMatch[1]!);
+      const annotationId = decodeURIComponent(annotationMatch[2]!);
+      const list = state.annotations[sessionId] ?? [];
+      const annotation = list.find((item) => item.id === annotationId);
+      if (!annotation) {
+        return json(
+          route,
+          { code: "product_not_found", error: "annotation not found" },
+          404,
+        );
+      }
+      if (method === "PATCH") {
+        const body = request.postDataJSON() as {
+          note?: string;
+          resolved_message_id?: string | null;
+        };
+        if (body.note !== undefined) {
+          annotation.note = body.note;
+        }
+        // The store merges on set-once semantics: an absent or null field keeps
+        // the recorded resolution rather than clearing it.
+        if (body.resolved_message_id) {
+          annotation.resolved_message_id = body.resolved_message_id;
+        }
+        return json(route, annotation);
+      }
+      if (method === "DELETE") {
+        state.annotations[sessionId] = list.filter(
+          (item) => item.id !== annotationId,
+        );
+        return route.fulfill({ status: 204, body: "" });
+      }
     }
     const transcriptMatch = path.match(
       /^\/product\/sessions\/([^/]+)\/transcript$/u,

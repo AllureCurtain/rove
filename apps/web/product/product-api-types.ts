@@ -332,6 +332,11 @@ export const MAX_SCHEDULED_TASK_CRON_BYTES = 128;
 /** Task-run history page bound the API accepts. */
 export const MAX_PRODUCT_TASK_RUN_HISTORY = 512;
 
+/** Bounds the annotation contract publishes; the client validates with them. */
+export const MAX_PRODUCT_ANNOTATION_QUOTE_BYTES = 4_000;
+export const MAX_PRODUCT_ANNOTATION_NOTE_BYTES = 4_000;
+export const MAX_PRODUCT_ANNOTATION_ENTRY_ID_BYTES = 512;
+
 // ---- Wire contract types: aliases of the generated OpenAPI schemas ----
 
 export type ProductWorkspaceId = Schema<"ProductWorkspaceId">;
@@ -511,6 +516,11 @@ export type ProductTaskRun = Schema<"ProductTaskRun">;
 export type ProductTaskRunsResponse = Schema<"ProductTaskRunsResponse">;
 export type CreateScheduledTaskRequest = Schema<"CreateScheduledTaskRequest">;
 export type UpdateScheduledTaskRequest = Schema<"UpdateScheduledTaskRequest">;
+export type ProductMessageAnnotationId = Schema<"ProductMessageAnnotationId">;
+export type ProductMessageAnnotation = Schema<"ProductMessageAnnotation">;
+export type ProductMessageAnnotationsResponse = Schema<"ProductMessageAnnotationsResponse">;
+export type CreateProductMessageAnnotationRequest = Schema<"CreateProductMessageAnnotationRequest">;
+export type UpdateProductMessageAnnotationRequest = Schema<"UpdateProductMessageAnnotationRequest">;
 
 // ---- Const arrays asserted exact against their generated unions ----
 type _AssertPRODUCT_SESSION_STATUSESExact = AssertExact<
@@ -2578,5 +2588,69 @@ export function parseUpdateScheduledTaskRequest(
   }
   assignOptional(request, "enabled", optionalBoolean(record, "enabled", path));
   assignOptional(request, "notify", optionalBoolean(record, "notify", path));
+  return request;
+}
+
+export function parseCreateProductMessageAnnotationRequest(
+  value: unknown,
+  path = "create message annotation request",
+): CreateProductMessageAnnotationRequest {
+  const record = expectRecord(value, path);
+  expectOnlyKeys(record, ["entry_id", "quote", "note", "idempotency_key"], path);
+  const request: CreateProductMessageAnnotationRequest = {
+    entry_id: expectString(record.entry_id, `${path}.entry_id`, {
+      nonEmpty: true,
+      maxBytes: MAX_PRODUCT_ANNOTATION_ENTRY_ID_BYTES,
+    }).trim(),
+    quote: expectString(record.quote, `${path}.quote`, {
+      nonEmpty: true,
+      maxBytes: MAX_PRODUCT_ANNOTATION_QUOTE_BYTES,
+    }),
+    note: expectString(record.note, `${path}.note`, {
+      nonEmpty: true,
+      maxBytes: MAX_PRODUCT_ANNOTATION_NOTE_BYTES,
+    }).trim(),
+  };
+  if (!request.entry_id || !request.note) {
+    return schemaError(path, "non-empty entry_id and note");
+  }
+  assignOptional(
+    request,
+    "idempotency_key",
+    optionalString(record, "idempotency_key", path, {
+      nonEmpty: true,
+      maxBytes: MAX_PRODUCT_CONTROL_IDEMPOTENCY_KEY_BYTES,
+      noControlCharacters: true,
+    }),
+  );
+  return request;
+}
+
+export function parseUpdateProductMessageAnnotationRequest(
+  value: unknown,
+  path = "update message annotation request",
+): UpdateProductMessageAnnotationRequest {
+  const record = expectRecord(value, path);
+  expectOnlyKeys(record, ["note", "resolved_message_id"], path);
+  const request: UpdateProductMessageAnnotationRequest = {};
+  if (record.note !== undefined && record.note !== null) {
+    const note = expectString(record.note, `${path}.note`, {
+      nonEmpty: true,
+      maxBytes: MAX_PRODUCT_ANNOTATION_NOTE_BYTES,
+    }).trim();
+    if (!note) {
+      return schemaError(`${path}.note`, "a non-empty string");
+    }
+    request.note = note;
+  }
+  assignOptional(
+    request,
+    "resolved_message_id",
+    optionalString(record, "resolved_message_id", path, {
+      nonEmpty: true,
+      maxBytes: MAX_PRODUCT_TEXT_BYTES,
+      noControlCharacters: true,
+    }),
+  );
   return request;
 }
