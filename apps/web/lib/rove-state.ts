@@ -19,6 +19,7 @@ import type {
   ToolResultOutcome,
   Usage,
   JobStateResponse,
+  UserInputOption,
 } from "./rove-types";
 import { readPromptBuildMetadata } from "./rove-types";
 
@@ -156,6 +157,8 @@ export interface TranscriptInputView {
   id: string;
   timelineId: string;
   prompt: string;
+  /** Single-choice options carried on the pending-input contract, if any. */
+  options?: UserInputOption[] | null;
   status: "waiting" | "submitted" | "closed";
 }
 
@@ -931,7 +934,12 @@ function syncTranscriptInputs(
   const synced = existing.map((input) => {
     const current = pendingById.get(input.id);
     if (current) {
-      return { ...input, prompt: current.prompt, status: "waiting" as const };
+      return {
+        ...input,
+        prompt: current.prompt,
+        options: current.options,
+        status: "waiting" as const,
+      };
     }
     return input.status === "waiting"
       ? { ...input, status: "closed" as const }
@@ -946,6 +954,7 @@ function syncTranscriptInputs(
         id: input.input_id,
         timelineId: inputTimelineEntityId(state, input.input_id),
         prompt: input.prompt,
+        options: input.options,
         status: "waiting" as const,
       })),
   ];
@@ -1469,12 +1478,13 @@ function applyStreamEvent(
         ...next,
         pendingInputs: [
           ...state.pendingInputs.filter((input) => input.input_id !== event.input_id),
-          { input_id: event.input_id, prompt: event.prompt },
+          { input_id: event.input_id, prompt: event.prompt, options: event.options },
         ],
         transcriptInputs: upsertTranscriptInput(state.transcriptInputs, {
           id: event.input_id,
           timelineId,
           prompt: event.prompt,
+          options: event.options,
           status: "waiting",
         }),
         timeline: bindTimelineEntry(

@@ -746,6 +746,42 @@ textarea:focus {
   gap: 8px;
 }
 
+.input-plate {
+  display: grid;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--surface-soft);
+}
+
+.input-plate__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.input-plate__title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.input-plate__options {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.input-plate__option {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 4px 6px;
+}
+
 .tool-card__head,
 .approval-card__head {
   display: flex;

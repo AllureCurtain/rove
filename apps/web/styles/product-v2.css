@@ -3072,6 +3072,101 @@ html[data-reading-resizing="true"] * {
   justify-content: flex-start;
 }
 
+/* §6: the pending-input plate shares the plan-approval bar's slot — one
+   pending interaction owns the composer plate at a time, so both cards read
+   as the same sunken strip above the shell. */
+.product-app-frame[data-ui-version="v2"] .input-plate {
+  display: grid;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--v2-radius-md);
+  background: var(--v2-surface-sunken);
+}
+
+.product-app-frame[data-ui-version="v2"] .input-plate__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  color: var(--v2-ink-2);
+}
+
+.product-app-frame[data-ui-version="v2"] .input-plate__head > svg:first-child {
+  flex: none;
+  color: var(--v2-warning);
+}
+
+.product-app-frame[data-ui-version="v2"] .input-plate__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--v2-ink);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.product-app-frame[data-ui-version="v2"] .input-plate__prompt {
+  margin: 0;
+  color: var(--v2-ink-2);
+  font-size: 12px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+.product-app-frame[data-ui-version="v2"] .input-plate__form {
+  display: grid;
+  gap: 8px;
+}
+
+.product-app-frame[data-ui-version="v2"] .input-plate__options {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.product-app-frame[data-ui-version="v2"] .input-plate__option {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 4px 6px;
+  border-radius: var(--v2-radius-sm);
+  color: var(--v2-ink-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] .input-plate__option:hover {
+  background: var(--v2-surface-hover);
+}
+
+.product-app-frame[data-ui-version="v2"] .input-plate__option[data-checked] {
+  background: color-mix(in srgb, var(--v2-signal) 10%, transparent);
+  color: var(--v2-ink);
+}
+
+.product-app-frame[data-ui-version="v2"] .input-plate__option input[type="radio"] {
+  margin: 0;
+  accent-color: var(--v2-signal);
+}
+
+.product-app-frame[data-ui-version="v2"] .input-plate__option-label {
+  font-weight: 500;
+}
+
+.product-app-frame[data-ui-version="v2"] .input-plate__option-description {
+  min-width: 0;
+  color: var(--v2-ink-3);
+  font-size: 11px;
+}
+
+.product-app-frame[data-ui-version="v2"] .input-plate .field-actions {
+  justify-content: flex-end;
+}
+
 .product-app-frame[data-ui-version="v2"] .todo-dock__mark {
   display: inline-flex;
   flex: none;

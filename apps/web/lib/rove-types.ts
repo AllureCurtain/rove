@@ -474,6 +474,8 @@ export type PendingPlanApproval = Schema<"PendingPlanApprovalResponse">;
 
 export type PendingInput = Schema<"PendingInputResponse">;
 
+export type UserInputOption = Schema<"UserInputOption">;
+
 export type ApprovalDecision = "approve" | "reject";
 
 export type ApprovalPolicy = "ask" | "auto" | "never";

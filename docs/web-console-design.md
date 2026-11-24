@@ -255,8 +255,9 @@ End of run: `9 steps · 42.6s · 18.2k tokens` — quiet mono, `tabular-nums`, p
 .composer-dock (absolute bottom, transparent — the transcript mask handles the fade)
  └─ .composer-stack (shared content band)
      ├─ TodoDock           session todo fold: header (symbol · "n/m done · current item") + row list
-     ├─ PlanApprovalBar    pending plan (approve / edit / reject) — when the runtime exposes one
-     ├─ AskToolCard        pending question card on the composer plate surface
+     ├─ pending slot       ONE interaction owns it at a time: PlanApprovalBar (pending plan —
+     │                     approve / reject) wins over InputPlate (pending question card —
+     │                     free text, or single-choice options + Other); they swap, never stack
      ├─ queued prompts     FIFO rows (text + send-now + actions; next-up row gets an accent edge)
      └─ .composer-shell    20px-radius elevated shell, shadow-only (no stroke), focus deepens shadow
          ├─ input          3–7 lines auto-grow, transparent, inline attachment chips
