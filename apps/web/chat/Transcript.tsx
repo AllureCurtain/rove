@@ -25,6 +25,7 @@ import type {
 import { useCopy } from "../copy/CopyProvider";
 import { SubagentTopology } from "./subagent-topology";
 import { ThinkingRegion } from "./thinking-region";
+import { TokenDetailPopover } from "./TokenDetailPopover";
 import { RuntimeResult } from "./RuntimeResult";
 import { ToolCard, formatValue } from "./tool-card";
 import { RichText } from "../product-v2/RichText";
@@ -1184,7 +1185,7 @@ function MessageBubble({
         {/* Quiet hover furniture below the message, never inside the bubble —
             the body stays exactly what the model or the sender wrote. */}
         <MessageActions
-          content={message.content}
+          message={message}
           retryContent={message.role === "assistant" ? retryContent : null}
           onRetry={onRetry}
           onEdit={message.role === "user" ? onEdit : undefined}
@@ -1490,13 +1491,13 @@ function RestoreNotice({
 }
 
 function MessageActions({
-  content,
+  message,
   retryContent = null,
   onRetry,
   onEdit,
   onFork,
 }: {
-  content: string;
+  message: ChatMessage;
   /** Prompt to resend; present only on the final assistant reply. */
   retryContent?: string | null;
   onRetry?: (content: string) => void;
@@ -1506,12 +1507,15 @@ function MessageActions({
   const { t } = useCopy();
   const [copied, setCopied] = useState(false);
   const resetRef = useRef<number | null>(null);
+  const content = message.content;
 
   useEffect(() => () => {
     if (resetRef.current !== null) window.clearTimeout(resetRef.current);
   }, []);
 
-  if (!content) return null;
+  // A usage-bearing assistant reply still earns its token-detail affordance
+  // when it produced no visible text — copy alone would leave the row empty.
+  if (!content && !(message.role === "assistant" && message.usage)) return null;
 
   async function copy() {
     try {
@@ -1562,15 +1566,22 @@ function MessageActions({
           <FilePlusIcon />
         </button>
       ) : null}
-      <button
-        type="button"
-        className="ghost icon-button"
-        onClick={() => void copy()}
-        aria-label={copied ? t("chat.messageCopied") : t("chat.messageCopy")}
-        title={copied ? t("chat.messageCopied") : t("chat.messageCopy")}
-      >
-        {copied ? <CheckIcon /> : <CopyIcon />}
-      </button>
+      {/* U12: the per-message token burn rides beside copy as one more quiet
+          affordance — only assistant messages that carried usage render it. */}
+      {message.role === "assistant" ? (
+        <TokenDetailPopover message={message} />
+      ) : null}
+      {content ? (
+        <button
+          type="button"
+          className="ghost icon-button"
+          onClick={() => void copy()}
+          aria-label={copied ? t("chat.messageCopied") : t("chat.messageCopy")}
+          title={copied ? t("chat.messageCopied") : t("chat.messageCopy")}
+        >
+          {copied ? <CheckIcon /> : <CopyIcon />}
+        </button>
+      ) : null}
     </div>
   );
 }
