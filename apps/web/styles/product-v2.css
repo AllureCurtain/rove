@@ -6780,8 +6780,10 @@ body.is-resizing-column .product-app-frame[data-ui-version="v2"] .product-sideba
 }
 
 /* The drop target is the whole composer: the outline is the only affordance a
-   drag needs, and it disappears the moment the drag leaves. */
-.product-app-frame[data-ui-version="v2"] .chat-composer[data-drop-active="true"] {
+   drag needs, and it disappears the moment the drag leaves. A pasted file gets
+   no drag, so the same outline is flashed briefly when the paste lands. */
+.product-app-frame[data-ui-version="v2"] .chat-composer[data-drop-active="true"],
+.product-app-frame[data-ui-version="v2"] .chat-composer[data-paste-active="true"] {
   outline: 1px dashed var(--v2-focus, var(--v2-border-strong));
   outline-offset: 4px;
 }
