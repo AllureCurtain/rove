@@ -428,6 +428,7 @@ fn router_composed(state: ApiState) -> Router {
         ))
         .routes(routes!(product::routes::list_product_session_run_models))
         .routes(routes!(product::usage::get_product_session_usage))
+        .routes(routes!(product::usage::get_product_usage))
         .routes(routes!(product::compaction::compact_product_session))
         .routes(routes!(product::files::list_workspace_files))
         .routes(routes!(product::files::get_workspace_file_content))

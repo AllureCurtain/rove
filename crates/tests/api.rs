@@ -793,6 +793,82 @@ async fn product_session_usage_aggregates_report_totals_with_local_zero_cost() {
 }
 
 #[tokio::test]
+async fn product_usage_aggregates_across_sessions_and_validates_range() {
+    let server = tempfile::TempDir::new().unwrap();
+    let folder = tempfile::TempDir::new().unwrap();
+    let mut config = test_config();
+    config.state.state_dir = "api-state".into();
+    let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
+    let workspace = create_product_workspace(&app, folder.path()).await;
+    let workspace_id = workspace["id"].as_str().unwrap();
+    let session = create_product_session(&app, workspace_id, "Cross-session usage").await;
+    set_product_default_approval_auto(&app).await;
+    let session_id = session["id"].as_str().unwrap();
+    configure_product_session_model(&app, session_id, "fake-raw", 2).await;
+
+    let job = create_product_job(&app, session_id, "aggregate usage run").await;
+    let done = wait_for_done(app.clone(), job.job_id.to_string()).await;
+    assert_eq!(done.status, RunStatus::Done);
+
+    let usage = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/product/usage?range=30d")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(usage.status(), StatusCode::OK);
+    let usage: serde_json::Value = decode_json(usage).await;
+    assert_eq!(usage["range_days"], 30);
+    assert_eq!(
+        usage["days"].as_array().unwrap().len(),
+        30,
+        "the day series covers the whole window so empty days serialize"
+    );
+    // The fake run landed today; the last day carries its tokens.
+    let today = usage["days"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(today["date"], usage["end_date"]);
+    assert!(today["total_tokens"].as_u64().is_some());
+    assert_eq!(usage["runs_counted"], 1);
+    assert_eq!(usage["totals_cost"]["availability"], "local_zero");
+    assert_eq!(usage["totals_cost"]["total_usd"], 0.0);
+    let models = usage["models"].as_array().unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0]["model"], "fake-raw");
+
+    // The default window is 30d and malformed/oversized ranges refuse.
+    let default_usage = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/product/usage")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(default_usage.status(), StatusCode::OK);
+    let default_usage: serde_json::Value = decode_json(default_usage).await;
+    assert_eq!(default_usage["range_days"], 30);
+
+    for bad in [
+        "/product/usage?range=0d",
+        "/product/usage?range=401d",
+        "/product/usage?range=abc",
+    ] {
+        let response = app
+            .clone()
+            .oneshot(Request::builder().uri(bad).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{bad}");
+    }
+}
+
+#[tokio::test]
 async fn product_workspace_files_list_and_content_reject_traversal() {
     let server = tempfile::TempDir::new().unwrap();
     let folder = tempfile::TempDir::new().unwrap();
@@ -2814,6 +2890,7 @@ async fn api_exposes_openapi_json_for_all_routes() {
         ("/product/sessions/{session_id}/model-config", "put"),
         ("/product/sessions/{session_id}/run-models", "get"),
         ("/product/sessions/{session_id}/usage", "get"),
+        ("/product/usage", "get"),
         ("/product/sessions/{session_id}/compact", "post"),
         ("/product/sessions/{session_id}/reviews", "post"),
         ("/product/sessions/{session_id}/reviews", "get"),
@@ -3030,6 +3107,7 @@ async fn api_exposes_openapi_json_for_all_routes() {
         ("/product/sessions/{session_id}/model-config", "put"),
         ("/product/sessions/{session_id}/run-models", "get"),
         ("/product/sessions/{session_id}/usage", "get"),
+        ("/product/usage", "get"),
         ("/product/sessions/{session_id}/compact", "post"),
         ("/product/sessions/{session_id}/reviews", "post"),
         ("/product/sessions/{session_id}/reviews", "get"),
@@ -3163,6 +3241,9 @@ async fn api_exposes_openapi_json_for_all_routes() {
         "ProductSessionUsageResponse",
         "ProductSessionCompaction",
         "ProductUsage",
+        "ProductUsageDay",
+        "ProductModelUsage",
+        "ProductUsageResponse",
         "ProductFileContentEnvelope",
         "ProductFileEntry",
         "ProductFileKind",

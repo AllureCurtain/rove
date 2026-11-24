@@ -1563,6 +1563,66 @@ pub struct ProductSessionUsageResponse {
     pub partial_reasons: Vec<String>,
 }
 
+/// Largest `range` window the cross-session usage aggregate accepts, in days.
+///
+/// The endpoint reads one durable `report.json` per bound run, so the cap also
+/// bounds how much report IO one request can schedule; `Nd` parsing rejects
+/// anything above it before the walk starts.
+pub const MAX_PRODUCT_USAGE_RANGE_DAYS: u32 = 400;
+
+/// One UTC day's token totals across every product session.
+///
+/// The same series feeds both the trend chart and the contribution heatmap —
+/// they render one aggregation two ways, so the server emits it once.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct ProductUsageDay {
+    /// UTC calendar day, `YYYY-MM-DD`, taken from each run report's timestamp.
+    pub date: String,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub cached_tokens: u64,
+    pub total_tokens: u64,
+}
+
+/// Token and cost totals for one model across every product session.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq)]
+pub struct ProductModelUsage {
+    pub model: String,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+    /// Summed only over runs whose pricing snapshot could compute a cost; the
+    /// response-level `totals_cost` still reports `unpriced` when any run could
+    /// not. A model with no priced runs serializes this field absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+}
+
+/// Cross-session usage aggregate over a bounded UTC-day window.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProductUsageResponse {
+    /// Inclusive UTC start day of the window, `YYYY-MM-DD`.
+    pub start_date: String,
+    /// Inclusive UTC end day of the window — always the day the request ran.
+    pub end_date: String,
+    /// Requested window length in days.
+    pub range_days: u32,
+    /// Per-day totals, one entry per day in `[start_date, end_date]` — days
+    /// with no runs serialize as zero so the client never invents gaps.
+    pub days: Vec<ProductUsageDay>,
+    /// Per-model totals over the same window, sorted by `total_tokens`
+    /// descending so the heaviest model reads first.
+    pub models: Vec<ProductModelUsage>,
+    pub totals: ProductUsage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totals_cost: Option<ProductCostBreakdown>,
+    /// Number of runs whose report contributed to the aggregate.
+    pub runs_counted: u64,
+    /// Reports that were missing or unreadable, in the same style as the
+    /// per-session usage endpoint's `partial_reasons`.
+    pub partial_reasons: Vec<String>,
+}
+
 /// Bounded facts about one manual compaction of a product session.
 ///
 /// `triggered` describes *this* call; the remaining compaction fields describe
