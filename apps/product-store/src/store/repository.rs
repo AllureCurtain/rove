@@ -3039,6 +3039,36 @@ impl ProductRepository {
             .map_err(storage_error)
     }
 
+    /// Append one applied workspace file operation to the directory event log.
+    ///
+    /// The file mutation already committed before this runs: the filesystem is
+    /// the op's own transaction, so the event records a fact that exists rather
+    /// than guarding one. Recording it in the same durable log every other
+    /// product mutation uses is what keeps a reconnecting client from missing
+    /// that the workspace changed.
+    pub(super) fn record_workspace_file_op(
+        &self,
+        workspace_id: &ProductWorkspaceId,
+        summary: String,
+    ) -> Result<i64, ProductStoreError> {
+        let mut connection = self.database.connect()?;
+        let transaction = immediate_transaction(&mut connection)?;
+        record_product_event(
+            &transaction,
+            ProductEventKind::WorkspaceFileOp,
+            None,
+            Some(workspace_id),
+            Some(summary),
+        )?;
+        // The event's own row id is its seq — read inside the transaction so
+        // no concurrent insert can report a different fact's id back.
+        let seq = transaction
+            .query_row("SELECT last_insert_rowid()", [], |row| row.get(0))
+            .map_err(storage_error)?;
+        transaction.commit().map_err(storage_error)?;
+        Ok(seq)
+    }
+
     pub(super) fn revoke_message(
         &self,
         session_id: &ProductSessionId,

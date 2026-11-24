@@ -538,6 +538,11 @@ pub enum ProductEventKind {
     ControlPromoted,
     #[serde(rename = "control.revoked")]
     ControlRevoked,
+    /// A file operation applied through the workspace file surface
+    /// (create/rename/delete). The summary carries the `ToolMutation`-shaped
+    /// record the operation produced, never file contents.
+    #[serde(rename = "workspace.file_op")]
+    WorkspaceFileOp,
 }
 
 impl ProductEventKind {
@@ -556,6 +561,7 @@ impl ProductEventKind {
             ProductEventKind::ControlQueued => "control.queued",
             ProductEventKind::ControlPromoted => "control.promoted",
             ProductEventKind::ControlRevoked => "control.revoked",
+            ProductEventKind::WorkspaceFileOp => "workspace.file_op",
         }
     }
 
@@ -575,6 +581,7 @@ impl ProductEventKind {
             "control.queued" => ProductEventKind::ControlQueued,
             "control.promoted" => ProductEventKind::ControlPromoted,
             "control.revoked" => ProductEventKind::ControlRevoked,
+            "workspace.file_op" => ProductEventKind::WorkspaceFileOp,
             _ => return None,
         })
     }
@@ -2947,6 +2954,12 @@ pub enum ProductErrorCode {
     ProductAttachmentBusy,
     ProductAttachmentTimeout,
     ProductAttachmentUnavailable,
+    /// A workspace file operation request was malformed or named a path the
+    /// workspace boundary refuses.
+    ProductFileOpInvalidInput,
+    /// A workspace file operation could not apply because the target already
+    /// exists, is missing, or would overwrite an observed state.
+    ProductFileOpConflict,
 }
 
 impl ProductErrorCode {
@@ -2998,6 +3011,8 @@ impl ProductErrorCode {
             Self::ProductAttachmentBusy => "product_attachment_busy",
             Self::ProductAttachmentTimeout => "product_attachment_timeout",
             Self::ProductAttachmentUnavailable => "product_attachment_unavailable",
+            Self::ProductFileOpInvalidInput => "product_file_op_invalid_input",
+            Self::ProductFileOpConflict => "product_file_op_conflict",
         }
     }
 }
@@ -3668,6 +3683,20 @@ pub trait ProductStore: Send + Sync {
     /// history into a client that has never read the catalog would be noise
     /// rather than information; that client reads the catalog and follows.
     async fn latest_product_event_seq(&self) -> Result<i64, ProductStoreError>;
+
+    /// Record one applied workspace file operation as a durable
+    /// `workspace.file_op` directory fact.
+    ///
+    /// The record is the product-surface half of what `tool_mutations` is to a
+    /// run: the *fact that the filesystem changed*, never its contents. The
+    /// caller passes the bounded, secret-free summary it already built for the
+    /// response (the operation kind and workspace-relative paths only), so the
+    /// store stays agnostic about which ops exist.
+    async fn record_workspace_file_op(
+        &self,
+        workspace_id: &ProductWorkspaceId,
+        summary: String,
+    ) -> Result<i64, ProductStoreError>;
 
     /// Resolve the session a pending attachment write will belong to, *before*
     /// any path is derived or any payload byte is written (section 3.1 of the

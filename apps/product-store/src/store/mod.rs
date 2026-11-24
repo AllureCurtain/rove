@@ -806,6 +806,16 @@ impl ProductStore for SqliteProductStore {
             .await
     }
 
+    async fn record_workspace_file_op(
+        &self,
+        workspace_id: &ProductWorkspaceId,
+        summary: String,
+    ) -> Result<i64, ProductStoreError> {
+        let workspace_id = workspace_id.clone();
+        self.blocking(move |repository| repository.record_workspace_file_op(&workspace_id, summary))
+            .await
+    }
+
     async fn resolve_attachment_session(
         &self,
         session_id: &ProductSessionId,

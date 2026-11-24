@@ -4349,6 +4349,7 @@ dependencies = [
  "rove-review",
  "rove-state",
  "rove-tools",
+ "rove-tools-text",
  "rusqlite",
  "serde",
  "serde_json",

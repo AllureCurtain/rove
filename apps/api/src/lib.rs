@@ -437,6 +437,7 @@ fn router_composed(state: ApiState) -> Router {
         .routes(routes!(product::files::get_workspace_file_content))
         .routes(routes!(product::files::download_workspace_file))
         .routes(routes!(product::files::preview_workspace_file))
+        .routes(routes!(product::files::apply_workspace_file_op))
         .routes(routes!(product::preview::create_product_preview))
         .routes(routes!(product::preview::close_product_preview))
         .routes(routes!(product::artifacts::list_session_artifacts))

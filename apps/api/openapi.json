@@ -3559,7 +3559,9 @@
           "product_attachment_too_large",
           "product_attachment_busy",
           "product_attachment_timeout",
-          "product_attachment_unavailable"
+          "product_attachment_unavailable",
+          "product_file_op_invalid_input",
+          "product_file_op_conflict"
         ],
         "type": "string"
       },
@@ -3624,7 +3626,8 @@
           "preferences.changed",
           "control.queued",
           "control.promoted",
-          "control.revoked"
+          "control.revoked",
+          "workspace.file_op"
         ],
         "type": "string"
       },
@@ -4047,6 +4050,78 @@
           "directory"
         ],
         "type": "string"
+      },
+      "ProductFileOpKind": {
+        "enum": [
+          "create_file",
+          "create_dir",
+          "rename",
+          "delete"
+        ],
+        "type": "string"
+      },
+      "ProductFileOpRequest": {
+        "additionalProperties": false,
+        "description": "One file-browser mutation request.\n\n`to_path` is only meaningful for `rename`; `recursive` only for `delete`.\nBoth are validated per-op rather than carried on an enum: the wire shape\nstays a single flat object so the client builds it without a tagged union.",
+        "properties": {
+          "op": {
+            "$ref": "#/components/schemas/ProductFileOpKind"
+          },
+          "path": {
+            "description": "Workspace-relative target path.",
+            "type": "string"
+          },
+          "recursive": {
+            "description": "Recursive delete of a directory. Files ignore it; a non-empty\ndirectory without it is refused by the filesystem boundary itself.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "to_path": {
+            "description": "Destination for `rename`; refused on every other op.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "op",
+          "path"
+        ],
+        "type": "object"
+      },
+      "ProductFileOpResponse": {
+        "properties": {
+          "event_seq": {
+            "description": "Sequence of the durable `workspace.file_op` fact appended to the\nproduct event log; `None` only when the log write itself failed after\nthe filesystem op had already applied.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mutations": {
+            "description": "The `ToolMutation`-shaped records this op produced — the same shape a\n`write_file`/`move_path`/`delete_path` tool call records onto a run's\nreport, so a revert surface reads one contract.",
+            "items": {
+              "$ref": "#/components/schemas/ToolMutation"
+            },
+            "type": "array"
+          },
+          "op": {
+            "$ref": "#/components/schemas/ProductFileOpKind"
+          },
+          "workspace_id": {
+            "$ref": "#/components/schemas/ProductWorkspaceId"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "op",
+          "mutations"
+        ],
+        "type": "object"
       },
       "ProductFilesResponse": {
         "properties": {
@@ -18512,6 +18587,102 @@
               }
             },
             "description": "Filesystem operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/files/ops": {
+      "post": {
+        "operationId": "apply_workspace_file_op",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductFileOpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductFileOpResponse"
+                }
+              }
+            },
+            "description": "File operation applied and recorded"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid path or operation"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Workspace or source path not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Target conflict, non-empty directory, or revoked project trust"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product store or filesystem operation failed"
           },
           "503": {
             "content": {

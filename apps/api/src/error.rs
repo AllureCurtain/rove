@@ -207,6 +207,8 @@ impl From<ProductStoreError> for ApiError {
             | ProductErrorCode::ReviewUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             ProductErrorCode::ProductStorageFailure => StatusCode::INTERNAL_SERVER_ERROR,
             ProductErrorCode::ProductPreviewInvalidInput => StatusCode::BAD_REQUEST,
+            ProductErrorCode::ProductFileOpInvalidInput => StatusCode::BAD_REQUEST,
+            ProductErrorCode::ProductFileOpConflict => StatusCode::CONFLICT,
             ProductErrorCode::ProductPreviewNotFound => StatusCode::NOT_FOUND,
             ProductErrorCode::ProductPreviewUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             ProductErrorCode::ProductPreviewLimit => StatusCode::TOO_MANY_REQUESTS,
