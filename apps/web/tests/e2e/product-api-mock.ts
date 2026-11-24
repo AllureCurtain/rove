@@ -2055,6 +2055,44 @@ export async function installMockProductApi(
       }
       return json(route, { runs: [] });
     }
+    const sessionTagsMatch = path.match(
+      /^\/product\/sessions\/([^/]+)\/tags$/u,
+    );
+    if (sessionTagsMatch && method === "GET") {
+      const sessionId = decodeURIComponent(sessionTagsMatch[1]!);
+      const session = state.sessions.find((item) => item.id === sessionId);
+      if (!session) {
+        return json(
+          route,
+          { code: "product_not_found", error: "session not found" },
+          404,
+        );
+      }
+      return json(route, { tags: session.tags ?? [] });
+    }
+    if (sessionTagsMatch && method === "PUT") {
+      const sessionId = decodeURIComponent(sessionTagsMatch[1]!);
+      const session = state.sessions.find((item) => item.id === sessionId);
+      if (!session) {
+        return json(
+          route,
+          { code: "product_not_found", error: "session not found" },
+          404,
+        );
+      }
+      const body = request.postDataJSON() as { tags?: string[] };
+      const tags: string[] = [];
+      for (const raw of body.tags ?? []) {
+        const tag = raw.trim().toLocaleLowerCase();
+        if (tag && !tags.includes(tag)) {
+          tags.push(tag);
+        }
+      }
+      tags.sort();
+      session.tags = tags;
+      session.updated_at = NOW;
+      return json(route, { tags });
+    }
     const sessionUsageMatch = path.match(
       /^\/product\/sessions\/([^/]+)\/usage$/u,
     );

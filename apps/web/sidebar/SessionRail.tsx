@@ -22,6 +22,7 @@ import {
   MagnifyingGlassIcon,
   MixerHorizontalIcon,
   PlusIcon,
+  TableIcon,
 } from "@radix-ui/react-icons";
 
 import { useCopy } from "../copy/CopyProvider";
@@ -48,6 +49,7 @@ import {
   type SessionTimeGroup,
 } from "./rail-time-groups";
 import { SessionRow } from "./SessionRow";
+import { collectSessionTags, sessionMatchesTagFilter } from "./session-tags";
 import { orderSessions, type SessionPin } from "./session-order";
 import { resolveSessionRows } from "./session-server-search";
 import { useServerSessionSearch } from "./use-server-session-search";
@@ -116,9 +118,11 @@ export function SessionRail({
   onRemoveWorkspace,
   onRenameSession,
   onArchiveSession,
+  onSetSessionTags,
   onDeleteSession,
   onBranchSession,
   onExportSession,
+  onManageSessions,
   onRevealWorkspace,
   queueCounts,
   version,
@@ -154,6 +158,8 @@ export function SessionRail({
   /** Persist a renamed session title; rejects when the server refused. */
   onRenameSession?: (sessionId: string, title: string) => Promise<boolean>;
   onArchiveSession: (sessionId: string, archived: boolean) => void;
+  /** U13: whole-set tag replace; resolves false when the server refused. */
+  onSetSessionTags?: (sessionId: string, tags: string[]) => Promise<boolean>;
   /** Resolves true when the removed row was the active session. */
   onDeleteSession: (sessionId: string) => Promise<boolean>;
   onBranchSession: (sessionId: string) => void;
@@ -162,6 +168,8 @@ export function SessionRail({
    * export dialog for this session.
    */
   onExportSession?: (session: SessionRecord) => void;
+  /** U13: opens the manage-sessions overlay the host owns. */
+  onManageSessions?: () => void;
   /**
    * Desktop-only: reveal the project root in the OS file manager. Absent in
    * the browser build, where the menu hides the item instead of dead-ending.
@@ -206,6 +214,9 @@ export function SessionRail({
   const [groupPages, setGroupPages] = useState<Record<string, number>>({});
   const [selection, setSelection] = useState<SessionSelection>(EMPTY_SELECTION);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
+  // U13: one active tag filter for the whole rail. `null` shows everything;
+  // the strip itself only mounts when at least one session carries a tag.
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [pendingDeleteWorkspace, setPendingDeleteWorkspace] = useState<string | null>(null);
   const [renamingWorkspace, setRenamingWorkspace] = useState<string | null>(null);
   const [draggingWorkspace, setDraggingWorkspace] = useState<string | null>(null);
@@ -237,15 +248,31 @@ export function SessionRail({
     }
   }, [activeSessionId, selectionPaint]);
 
+  // U13: the tag chip strip reads every distinct tag across the catalog. A tag
+  // that outlives its last session disappears with it, so a stale filter tag
+  // must fall back to "all" instead of hiding every row.
+  const availableTags = useMemo(() => collectSessionTags(sessions), [sessions]);
+  const activeTagFilter =
+    tagFilter !== null && availableTags.includes(tagFilter) ? tagFilter : null;
+  const tagFilteredSessions = useMemo(
+    () =>
+      activeTagFilter === null
+        ? sessions
+        : sessions.filter((session) =>
+            sessionMatchesTagFilter(session, activeTagFilter),
+          ),
+    [sessions, activeTagFilter],
+  );
+
   const sessionsByWorkspace = useMemo(() => {
     const map = new Map<string, SessionRecord[]>();
-    for (const session of sessions) {
+    for (const session of tagFilteredSessions) {
       const list = map.get(session.workspaceId) ?? [];
       list.push(session);
       map.set(session.workspaceId, list);
     }
     return map;
-  }, [sessions]);
+  }, [tagFilteredSessions]);
   const workspaceById = useMemo(
     () => new Map(workspaces.map((workspace) => [workspace.id, workspace])),
     [workspaces],
@@ -254,13 +281,13 @@ export function SessionRail({
   // ── Zones (§7.1) ──────────────────────────────────────────────────────────
 
   const pinnedSessions = useMemo(
-    () => sessions.filter((session) => isPinned(session.id)),
-    [sessions, isPinned],
+    () => tagFilteredSessions.filter((session) => isPinned(session.id)),
+    [tagFilteredSessions, isPinned],
   );
 
   const timeGroups = useMemo(
-    () => groupSessionsByTime(sessions, new Date(), sort),
-    [sessions, sort],
+    () => groupSessionsByTime(tagFilteredSessions, new Date(), sort),
+    [tagFilteredSessions, sort],
   );
 
   const orderedWorkspaces = useMemo(
@@ -536,6 +563,11 @@ export function SessionRail({
         onTogglePin={togglePin}
         onRename={onRenameSession}
         onArchive={(sessionId, archived) => onArchiveSession(sessionId, archived)}
+        onSetTags={
+          onSetSessionTags
+            ? (sessionId, tags) => onSetSessionTags(sessionId, tags)
+            : undefined
+        }
         onDelete={(sessionId) => void onDeleteSession(sessionId)}
         onBranch={(sessionId) => onBranchSession(sessionId)}
         onExport={
@@ -845,6 +877,36 @@ export function SessionRail({
           ? t("workspace.searchUnavailable")
           : t("workspace.searchScope")}
       </p>
+      {availableTags.length > 0 ? (
+        <div
+          className="rail-tag-filter"
+          role="group"
+          aria-label={t("workspace.tagFilterLabel")}
+        >
+          <button
+            type="button"
+            className="session-tag session-tag--filter"
+            data-active={activeTagFilter === null || undefined}
+            onClick={() => setTagFilter(null)}
+          >
+            {t("workspace.tagFilterAll")}
+          </button>
+          {availableTags.map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              className="session-tag session-tag--filter"
+              data-active={activeTagFilter === tag || undefined}
+              aria-pressed={activeTagFilter === tag}
+              onClick={() =>
+                setTagFilter((current) => (current === tag ? null : tag))
+              }
+            >
+              {tag}
+            </button>
+          ))}
+        </div>
+      ) : null}
       <div className="product-sidebar__scroll">
         {searching ? (
           visibleWorkspaces.length === 0 ? (
@@ -870,6 +932,18 @@ export function SessionRail({
             <section className="rail-zone" aria-label={t("workspace.sessionsTitle")}>
               <div className="rail-zone__toolbar">
                 <h2 className="rail-zone__heading">{t("workspace.sessionsTitle")}</h2>
+                {onManageSessions ? (
+                  <button
+                    type="button"
+                    className="ghost icon-button"
+                    aria-label={t("workspace.manageSessions")}
+                    title={t("workspace.manageSessions")}
+                    disabled={mutationBusy}
+                    onClick={onManageSessions}
+                  >
+                    <TableIcon />
+                  </button>
+                ) : null}
                 <SessionSortControl
                   sort={sort}
                   open={sortMenuOpen}

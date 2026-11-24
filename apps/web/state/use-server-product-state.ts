@@ -829,6 +829,46 @@ export function useServerProductState() {
     [patchCatalog, productClient],
   );
 
+  /**
+   * U13 tag writes ride the same per-session generation guard as rename and
+   * archive: the server returns the normalized stored set, and a stale
+   * response must not overwrite a newer tag patch for the same session.
+   */
+  const setSessionTags = useCallback(
+    async (sessionId: string, tags: string[]) => {
+      const generation =
+        (sessionUpdateGenerationsRef.current.get(sessionId) ?? 0) + 1;
+      sessionUpdateGenerationsRef.current.set(sessionId, generation);
+      try {
+        const response = await productClient.setSessionTags(sessionId, {
+          tags,
+        });
+        if (
+          sessionUpdateGenerationsRef.current.get(sessionId) !== generation
+        ) {
+          return;
+        }
+        const stored = response.tags;
+        patchCatalog((current) => ({
+          ...current,
+          sessions: current.sessions.map((session) =>
+            session.id === sessionId ? { ...session, tags: stored } : session,
+          ),
+        }));
+      } catch (error) {
+        if (
+          sessionUpdateGenerationsRef.current.get(sessionId) === generation
+        ) {
+          setCatalogError(
+            `Could not persist session tags: ${describeError(error)}`,
+          );
+        }
+        throw error;
+      }
+    },
+    [patchCatalog, productClient],
+  );
+
   const deleteSession = useCallback(
     async (sessionId: string): Promise<boolean> => {
       const mutation = beginCatalogMutation();
@@ -1154,6 +1194,7 @@ export function useServerProductState() {
     removeWorkspace,
     updateSessionTitle,
     setSessionArchived,
+    setSessionTags,
     deleteSession,
   };
 }

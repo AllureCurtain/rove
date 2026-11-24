@@ -16,6 +16,7 @@ import {
   parseProductProviderProfileRequest,
   parsePromoteProductMessageRequest,
   parseReorderProductMessagesRequest,
+  parseSetProductSessionTagsRequest,
   parseProductTranscriptResponse,
   parseUpdateProductMessageAnnotationRequest,
   parseUpdateProductPreferencesRequest,
@@ -75,6 +76,8 @@ import {
   type ProductFileOpResponse,
   type ProductFilesResponse,
   type ProductSessionsResponse,
+  type ProductSessionTagsResponse,
+  type SetProductSessionTagsRequest,
   type ProductTranscriptResponse,
   type ProductWorkspace,
   type ProductWorkspacesResponse,
@@ -278,6 +281,20 @@ export interface ProductApiClient {
     format: ProductExportFormat,
   ): Promise<ProductSessionEvidenceDownload>;
   deleteSession(sessionId: string): Promise<void>;
+  /**
+   * U13: read the session's normalized tag set. The listing projection already
+   * carries `tags`, so callers usually want `setSessionTags` — this exists for
+   * popovers that need a fresh copy before opening an editor.
+   */
+  getSessionTags(sessionId: string): Promise<ProductSessionTagsResponse>;
+  /**
+   * U13: whole-set replace. The request is normalized and deduplicated through
+   * `parseSetProductSessionTagsRequest` so a retried PUT is byte-identical.
+   */
+  setSessionTags(
+    sessionId: string,
+    request: SetProductSessionTagsRequest,
+  ): Promise<ProductSessionTagsResponse>;
   createFork(
     sessionId: string,
     request: CreateProductForkRequest,
@@ -1190,6 +1207,29 @@ export function createProductApiClient(
           apiPrefix,
           `/product/sessions/${encodeURIComponent(sessionId)}`,
         ),
+      );
+    },
+
+    getSessionTags(sessionId) {
+      return requestJson<ProductSessionTagsResponse>(
+        fetchImpl,
+        productUrl(
+          apiPrefix,
+          `/product/sessions/${encodeURIComponent(sessionId)}/tags`,
+        ),
+        undefined
+      );
+    },
+
+    setSessionTags(sessionId, input) {
+      const request = parseSetProductSessionTagsRequest(input);
+      return requestJson<ProductSessionTagsResponse>(
+        fetchImpl,
+        productUrl(
+          apiPrefix,
+          `/product/sessions/${encodeURIComponent(sessionId)}/tags`,
+        ),
+        jsonRequest("PUT", JSON.stringify(request))
       );
     },
 

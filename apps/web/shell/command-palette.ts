@@ -49,7 +49,9 @@ export type CommandPaletteAction =
   | { kind: "search-session-messages" }
   | { kind: "search-all" }
   /** The `?` cheat sheet: the palette opens it instead of listing keys itself. */
-  | { kind: "keyboard-shortcuts" };
+  | { kind: "keyboard-shortcuts" }
+  /** U13: the manage-sessions overlay — same "open the surface" rule as search. */
+  | { kind: "manage-sessions" };
 
 export interface CommandPaletteEntry {
   /** Globally stable: selection is anchored here, never on a list index. */
