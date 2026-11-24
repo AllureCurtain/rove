@@ -6028,6 +6028,37 @@
         ],
         "type": "object"
       },
+      "ProductSessionFollowupSuggestions": {
+        "description": "Model-predicted follow-up prompts for one product session turn boundary.\n\nSuggestions are a hint, never a fact: the prediction call is best-effort, so\nan absent provider, a failure, or unparseable output all answer the same\nway — `suggestions` is empty rather than an error. `usage` is the token cost\nof the prediction call itself when the provider reported it, returned so the\ncaller can show that suggestions are not free.",
+        "properties": {
+          "product_session_id": {
+            "$ref": "#/components/schemas/ProductSessionId"
+          },
+          "suggestions": {
+            "description": "Up to [`PRODUCT_FOLLOWUP_SUGGESTION_MAX`] validated prompt strings.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "usage": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProductUsage",
+                "description": "Token usage the prediction call reported, when it reported any."
+              }
+            ]
+          }
+        },
+        "required": [
+          "product_session_id",
+          "suggestions"
+        ],
+        "type": "object"
+      },
       "ProductSessionId": {
         "description": "Server-owned product conversation identity, distinct from runtime SessionId.",
         "format": "ulid",
@@ -16749,6 +16780,72 @@
               }
             },
             "description": "Idempotency or control-state conflict"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product store operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/sessions/{session_id}/suggest-followups": {
+      "post": {
+        "operationId": "suggest_product_session_followups",
+        "parameters": [
+          {
+            "description": "Product session ULID",
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductSessionFollowupSuggestions"
+                }
+              }
+            },
+            "description": "Model-predicted follow-up prompts for the session. Always a successful envelope — a session that is not idle, has no finished turn, or whose provider cannot answer reports `suggestions: []` rather than an error. `usage` carries the prediction call's token cost when the provider reported it."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product session not found"
           },
           "500": {
             "content": {

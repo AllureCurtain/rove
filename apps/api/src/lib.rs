@@ -430,6 +430,9 @@ fn router_composed(state: ApiState) -> Router {
         .routes(routes!(product::usage::get_product_session_usage))
         .routes(routes!(product::usage::get_product_usage))
         .routes(routes!(product::compaction::compact_product_session))
+        .routes(routes!(
+            product::suggestions::suggest_product_session_followups
+        ))
         .routes(routes!(product::files::list_workspace_files))
         .routes(routes!(product::files::get_workspace_file_content))
         .routes(routes!(product::files::download_workspace_file))
