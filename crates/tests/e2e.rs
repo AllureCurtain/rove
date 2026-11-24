@@ -8180,7 +8180,7 @@ impl rove_foundation::types::PlanApprovalProvider for TestPlanApprovalProvider {
         request: rove_foundation::types::PlanApprovalRequest,
     ) -> Result<rove_foundation::types::PendingPlanApproval, ToolError> {
         *self.seen.lock().unwrap() = Some(request);
-        let decision = self.decision;
+        let decision = self.decision.clone();
         Ok(rove_foundation::types::PendingPlanApproval::new(
             async move { decision },
         ))
@@ -8233,7 +8233,7 @@ async fn plan_gate_rejects_plan_and_runs_no_steps() {
         "unreachable".to_string(),
     ])
     .with_plan_approval_provider(Arc::new(TestPlanApprovalProvider {
-        decision: rove_foundation::types::PlanApprovalDecision::Reject,
+        decision: rove_foundation::types::PlanApprovalDecision::Reject(None),
         seen: Arc::new(Mutex::new(None)),
     }));
 
@@ -8254,6 +8254,49 @@ async fn plan_gate_rejects_plan_and_runs_no_steps() {
             .all(|event| !matches!(event, StreamEvent::PlanStepStarted { .. })),
         "a rejected plan still ran a step"
     );
+    assert!(matches!(
+        events.last(),
+        Some(StreamEvent::RunCompleted { .. })
+    ));
+}
+
+#[tokio::test]
+async fn plan_gate_reject_with_feedback_lands_on_resolved_event() {
+    let engine = build_planner_test_engine(vec![
+        r#"{"goal":"fix docs","steps":[{"id":"1","title":"inspect docs"}]}"#.to_string(),
+        "unreachable".to_string(),
+    ])
+    .with_plan_approval_provider(Arc::new(TestPlanApprovalProvider {
+        decision: rove_foundation::types::PlanApprovalDecision::Reject(Some(
+            rove_foundation::types::PlanApprovalFeedback {
+                feedback: Some("plan misses the rollback step".to_string()),
+                step_comments: vec![rove_foundation::types::PlanStepComment {
+                    step_id: "1".to_string(),
+                    comment: "also read the migration".to_string(),
+                }],
+            },
+        )),
+        seen: Arc::new(Mutex::new(None)),
+    }));
+
+    let events = collect_events(&engine, "fix the docs").await;
+
+    // The reviewer feedback rides the resolved event verbatim so the trace and
+    // report record the rejection review rather than dropping it at the gate.
+    let resolved = events
+        .iter()
+        .find_map(|event| match event {
+            StreamEvent::PlanApprovalResolved { feedback, .. } => Some(feedback),
+            _ => None,
+        })
+        .expect("plan gate resolved");
+    let feedback = resolved.as_ref().expect("reject carried feedback").as_ref();
+    assert_eq!(
+        feedback.feedback.as_deref(),
+        Some("plan misses the rollback step")
+    );
+    assert_eq!(feedback.step_comments.len(), 1);
+    assert_eq!(feedback.step_comments[0].step_id, "1");
     assert!(matches!(
         events.last(),
         Some(StreamEvent::RunCompleted { .. })

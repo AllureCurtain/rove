@@ -2,6 +2,14 @@
 
 New decisions go on top. Do not delete overturned decisions; mark them "superseded" and note which entry replaced them.
 
+## 2026-11-24 Plan-gate rejection carries reviewer feedback on the resolved event
+
+- Status: active
+- Decision: `POST /jobs/{job_id}/plan-approvals/{approval_id}` accepts two optional fields beside `mode`: `feedback` (free text) and `step_comments` (`{step_id, comment}` keyed by the drafted `PlanStep.id`). They are meaningful only on `mode: "reject"`: the route packs them into `PlanApprovalDecision::Reject(Option<PlanApprovalFeedback>)` and the engine writes them verbatim onto `StreamEvent::PlanApprovalResolved.feedback` (`Option`, additive — older traces decode to `None`). A bare reject and every approve still emit the same resolved shape as before; feedback submitted on an approve is dropped rather than recorded against a decision it did not inform. The Web `PlanApprovalBar` becomes the review panel inside the same `PendingInteractionSlot`: each step row carries a comment affordance and a feedback box sits under the list; with any review content the reject button reads "Send feedback (n)" and submits the fields, while approves stay clean. The trace row for a feedback-carrying reject shows the comments inline.
+- Why: a bare "rejected" trace loses the one fact the next turn needs — what the reviewer wanted changed. Riding the resolved event (not a new variant or a synthetic follow-up message) keeps `StreamEvent` the single lifecycle contract: the decision record is the honest channel, the event lands in `trace.jsonl` and `report.json` like every other gate fact, and a consumer that ignores the field still reads the decision. Re-gate semantics are unchanged — the follow-up turn drafts a fresh plan that gates again, so the recorded feedback is evidence the reviewer can quote, not a steering input the engine must interpret.
+- Rejected: a follow-up `llm_message`/context injection — it would fabricate a model-visible turn the user never sent and blur the line between recorded evidence and prompt input; a separate feedback event — a second variant for one field, and the resolved row is exactly where a reader looks for the decision.
+- Boundary: `feedback`/`step_comments` are bounded only by the request-body limit like every other input. `PlanApprovalDecision` loses `Copy` (the reject arm now owns a payload) — all send sites are channel sends, so the cost is one `.clone()` in a test provider. Reviewer feedback is user-authored text, so `redacted_for_review_persistence` drops it the same way `user_message` and input prompts are redacted.
+
 ## 2026-11-24 Cross-session usage aggregate reads report files, not a new table
 
 - Status: active

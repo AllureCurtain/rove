@@ -2334,6 +2334,24 @@
         ],
         "type": "string"
       },
+      "PlanApprovalFeedback": {
+        "description": "Reviewer feedback carried on a rejected plan gate.\n\n`feedback` is free text on the plan as a whole; `step_comments` are the\nper-step notes the interface collected. Both optional because a bare reject\n(no review) is still a valid answer — the fields exist so a rejection that\n*did* carry review can land on the `PlanApprovalResolved` event instead of\nbeing dropped at the gate.",
+        "properties": {
+          "feedback": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "step_comments": {
+            "items": {
+              "$ref": "#/components/schemas/PlanStepComment"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "PlanDecision": {
         "description": "Rule-first decision made after a terminal step record.",
         "properties": {
@@ -2556,6 +2574,22 @@
           "id",
           "title",
           "done"
+        ],
+        "type": "object"
+      },
+      "PlanStepComment": {
+        "description": "A per-step note the interface attached to a plan-gate answer.\n\n`step_id` matches the drafted plan's `PlanStep.id` — the durable handle the\ninterface rendered, not a positional index — and `comment` is the reviewer's\nfree-text remark on that step. Carried verbatim on the resolved decision so\nthe trace and report record exactly what was sent back.",
+        "properties": {
+          "comment": {
+            "type": "string"
+          },
+          "step_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "step_id",
+          "comment"
         ],
         "type": "object"
       },
@@ -8917,6 +8951,17 @@
                   "null"
                 ]
               },
+              "feedback": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PlanApprovalFeedback",
+                    "description": "Reviewer feedback attached to a rejection — free text plus any\nper-step comments the interface collected. Absent on approves and on\nbare rejects, so older traces decode to `None` and a consumer that\nignores the field still reads the decision. Boxed to keep the\ncanonical event small; the wire shape is unchanged."
+                  }
+                ]
+              },
               "type": {
                 "enum": [
                   "plan_approval_resolved"
@@ -9540,10 +9585,27 @@
         "additionalProperties": false,
         "description": "Decision submitted to a pending plan gate.",
         "properties": {
+          "feedback": {
+            "description": "Optional free-text review on the plan as a whole. Only meaningful on\n`mode: \"reject\"` — the server carries it onto the resolved event so the\nrejection's review is recorded on the trace instead of dropped. Ignored\non an approve, where the mode itself is the whole answer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "mode": {
             "description": "`\"reject\"` refuses the plan outright. Any of the offered modes\n(`\"ask\"`, `\"auto\"`) approves it and sets the run's approval policy for\nthe plan's steps — the approve-mode split.",
             "example": "auto",
             "type": "string"
+          },
+          "step_comments": {
+            "description": "Optional per-step notes keyed by the drafted step's `id`. Rides the\nsame reject-only channel as `feedback`; each entry lands verbatim on\nthe resolved event.",
+            "items": {
+              "$ref": "#/components/schemas/PlanStepComment"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [

@@ -1170,6 +1170,8 @@ async fn submit_plan_approval_approves_with_offered_mode() {
         Path((record.job_id, approval_id)),
         Ok(Json(SubmitPlanApprovalRequest {
             mode: "auto".to_string(),
+            feedback: None,
+            step_comments: None,
         })),
     )
     .await
@@ -1211,6 +1213,8 @@ async fn submit_plan_approval_rejects_unoffered_mode_and_keeps_gate() {
         Path((record.job_id, approval_id)),
         Ok(Json(SubmitPlanApprovalRequest {
             mode: "auto".to_string(),
+            feedback: None,
+            step_comments: None,
         })),
     )
     .await
@@ -1247,12 +1251,69 @@ async fn submit_plan_approval_reject_releases_gate() {
         Path((record.job_id, approval_id)),
         Ok(Json(SubmitPlanApprovalRequest {
             mode: "reject".to_string(),
+            feedback: None,
+            step_comments: None,
         })),
     )
     .await
     .expect("reject accepted");
 
-    assert!(matches!(rx.await, Ok(PlanApprovalDecision::Reject)));
+    assert!(matches!(rx.await, Ok(PlanApprovalDecision::Reject(None))));
+}
+
+#[tokio::test]
+async fn submit_plan_approval_reject_carries_feedback_and_step_comments() {
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    let (state, record, _index) = test_job_record(&temp_dir).await;
+    let approval_id = CallId::new();
+    let (tx, rx) = oneshot::channel();
+    record.pending_plan_approvals.lock().await.insert(
+        approval_id,
+        PendingPlanApproval {
+            request: PlanApprovalRequest {
+                approval_id,
+                plan: rove_foundation::types::TaskPlan {
+                    goal: "fix docs".to_string(),
+                    steps: vec![rove_foundation::types::PlanStep {
+                        id: "1".to_string(),
+                        title: "inspect".to_string(),
+                        done: false,
+                    }],
+                    current_step: 0,
+                },
+                offered_modes: vec![ApprovalPolicy::Ask, ApprovalPolicy::Auto],
+            },
+            tx,
+        },
+    );
+
+    let _ = submit_plan_approval(
+        State(state),
+        Path((record.job_id, approval_id)),
+        Ok(Json(SubmitPlanApprovalRequest {
+            mode: "reject".to_string(),
+            feedback: Some("plan misses the rollback step".to_string()),
+            step_comments: Some(vec![rove_foundation::types::PlanStepComment {
+                step_id: "1".to_string(),
+                comment: "also read the migration".to_string(),
+            }]),
+        })),
+    )
+    .await
+    .expect("reject with feedback accepted");
+
+    let decision = rx.await.expect("decision delivered");
+    let feedback = match decision {
+        PlanApprovalDecision::Reject(Some(feedback)) => feedback,
+        other => panic!("expected a feedback-carrying reject, got {other:?}"),
+    };
+    assert_eq!(
+        feedback.feedback.as_deref(),
+        Some("plan misses the rollback step")
+    );
+    assert_eq!(feedback.step_comments.len(), 1);
+    assert_eq!(feedback.step_comments[0].step_id, "1");
+    assert_eq!(feedback.step_comments[0].comment, "also read the migration");
 }
 
 #[tokio::test]
