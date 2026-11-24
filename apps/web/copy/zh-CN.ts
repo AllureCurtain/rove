@@ -718,6 +718,9 @@ const zhCN = {
       closeActionDesc: "选择关闭 Rove 窗口时的行为。「退出」会走正常的关闭流程停止应用。",
       closeActionTray: "保留在系统托盘中运行",
       closeActionQuit: "退出",
+      completionNotifications: "完成时发送系统通知",
+      completionNotificationsDesc:
+        "会话在后台完成或等待处理时，通过系统通知提醒你。首次开启时浏览器会请求通知权限。",
     },
     providers: {
       title: "模型服务",
@@ -933,6 +936,10 @@ const zhCN = {
     openSession: "打开会话",
     openSettings: "打开设置",
     bounded: "内存中只保留最近 {{limit}} 条，刷新页面即清空。",
+  },
+  attention: {
+    completedBody: "「{{title}}」已完成当前回合。",
+    needsInputBody: "「{{title}}」需要你处理后才能继续。",
   },
   boot: {
     loading: "正在启动产品界面…",
