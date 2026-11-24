@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::{ProductErrorCode, ProductStoreError};
 
-const CURRENT_SCHEMA_VERSION: i64 = 23;
+const CURRENT_SCHEMA_VERSION: i64 = 24;
 const MAX_BUSY_TIMEOUT_MS: u64 = 120_000;
 
 const MIGRATION_001: &str = r#"
@@ -577,6 +577,49 @@ CREATE INDEX IF NOT EXISTS idx_product_task_runs_task
     ON product_task_runs(task_id, created_at DESC, run_id ASC);
 "#;
 
+/// Migration 024: transcript quote annotations (U10).
+///
+/// `product_message_annotations` holds the durable half of a "quote thread": a
+/// user-selected span plus the note they attached to it, bound to the session
+/// the annotated message belongs to. `entry_id` is the client's
+/// presentation-stable transcript entry identity, stored verbatim — the server
+/// never interprets it, which is what keeps the annotation anchored after a
+/// restore without the store having to know the projection. `quote` is the
+/// selected text verbatim (bounded at the contract) and `note` the question;
+/// `resolved_message_id` records the successor message the quote was sent as,
+/// or `NULL` when it was never sent — display metadata, not a lifecycle fact.
+///
+/// Idempotent create follows the scheduled-task shape: a partial-unique index
+/// on `(product_session_id, idempotency_key)` makes a retried write land on the
+/// same row, and a `request_digest` distinguishes a replay from a key reused
+/// for a different note.
+///
+/// Additive like the tables before it: `IF NOT EXISTS` throughout, and a
+/// fixture that claims the version without `product_sessions` records the
+/// version without the table rather than failing the open on a dangling
+/// foreign key.
+const MIGRATION_024: &str = r#"
+CREATE TABLE IF NOT EXISTS product_message_annotations (
+    annotation_id TEXT PRIMARY KEY,
+    product_session_id TEXT NOT NULL,
+    entry_id TEXT NOT NULL,
+    quote TEXT NOT NULL,
+    note TEXT NOT NULL,
+    resolved_message_id TEXT,
+    idempotency_key TEXT,
+    request_digest TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(product_session_id) REFERENCES product_sessions(product_session_id)
+        ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_product_message_annotations_idempotency
+    ON product_message_annotations(product_session_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_product_message_annotations_session
+    ON product_message_annotations(product_session_id, created_at ASC, annotation_id ASC);
+"#;
+
 const MIGRATION_002: &str = r#"
 ALTER TABLE product_preferences
 ADD COLUMN revision INTEGER NOT NULL DEFAULT 0
@@ -920,6 +963,7 @@ fn apply_migrations(
     apply_migration_021(connection)?;
     apply_migration_022(connection)?;
     apply_migration_023(connection)?;
+    apply_migration_024(connection)?;
     Ok(())
 }
 
@@ -1701,6 +1745,38 @@ fn apply_migration_023(connection: &mut Connection) -> Result<(), ProductStoreEr
             params![
                 23,
                 "product_scheduled_tasks",
+                super::repository::now_rfc3339()
+            ],
+        )
+        .map_err(|_| database_error(true))?;
+    transaction.commit().map_err(|_| database_error(true))?;
+    Ok(())
+}
+
+/// Create the quote-annotation table.
+///
+/// Additive like migration 023: `IF NOT EXISTS` statements only, so a replay is
+/// a no-op and a fixture that claims the version without `product_sessions`
+/// records the version without the table.
+fn apply_migration_024(connection: &mut Connection) -> Result<(), ProductStoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| database_error(true))?;
+    if migration_is_applied(&transaction, 24)? {
+        transaction.commit().map_err(|_| database_error(true))?;
+        return Ok(());
+    }
+    if table_exists(&transaction, "product_sessions")? {
+        transaction
+            .execute_batch(MIGRATION_024)
+            .map_err(|_| database_error(true))?;
+    }
+    transaction
+        .execute(
+            "INSERT INTO product_schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
+            params![
+                24,
+                "product_message_annotations",
                 super::repository::now_rfc3339()
             ],
         )

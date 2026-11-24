@@ -840,6 +840,33 @@
         ],
         "type": "object"
       },
+      "CreateProductMessageAnnotationRequest": {
+        "additionalProperties": false,
+        "description": "The fields a client writes to attach a note to a transcript span. `entry_id`\nand `quote` are required and verbatim; `idempotency_key` makes a retried\ncreate return the same row rather than a duplicate.",
+        "properties": {
+          "entry_id": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "type": "string"
+          },
+          "quote": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id",
+          "quote",
+          "note"
+        ],
+        "type": "object"
+      },
       "CreateProductMessageRequest": {
         "additionalProperties": false,
         "properties": {
@@ -4735,6 +4762,72 @@
           "status",
           "seq",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "ProductMessageAnnotation": {
+        "description": "One quote annotation: a span of transcript text plus the user's note, bound\nto the session it was written against. `resolved_message_id` records the\nsuccessor message the quote was sent as when the user chose \"send as\nquestion\" — display-only metadata; nothing keys off it.",
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "entry_id": {
+            "description": "The transcript entry the quote came from, in the client's\npresentation-stable identity (run/kind/seq/entity). Opaque to the\nserver; the client owns both the projection and the re-anchor.",
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ProductMessageAnnotationId"
+          },
+          "note": {
+            "description": "The user's question or note on the quote.",
+            "type": "string"
+          },
+          "product_session_id": {
+            "$ref": "#/components/schemas/ProductSessionId",
+            "description": "The session the annotated message belongs to."
+          },
+          "quote": {
+            "description": "The user-selected span, verbatim.",
+            "type": "string"
+          },
+          "resolved_message_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProductControlId",
+                "description": "The successor message this annotation was sent as, once the user chose\nto send it. `None` means the annotation was never sent."
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "product_session_id",
+          "entry_id",
+          "quote",
+          "note",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "ProductMessageAnnotationId": {
+        "description": "Server-owned identity for one transcript quote annotation bound to a product session.",
+        "format": "ulid",
+        "type": "string"
+      },
+      "ProductMessageAnnotationsResponse": {
+        "properties": {
+          "annotations": {
+            "items": {
+              "$ref": "#/components/schemas/ProductMessageAnnotation"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "annotations"
         ],
         "type": "object"
       },
@@ -11056,6 +11149,29 @@
         ],
         "type": "object"
       },
+      "UpdateProductMessageAnnotationRequest": {
+        "additionalProperties": false,
+        "description": "An update carries only the fields it is changing. Annotations are\nappend-only notes with no CAS: the `note` is the editable body and\n`resolved_message_id` is written once the quote was sent.",
+        "properties": {
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolved_message_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProductControlId"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
       "UpdateProductPreferencesRequest": {
         "additionalProperties": false,
         "properties": {
@@ -15317,6 +15433,337 @@
               }
             },
             "description": "Session has an active turn"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product store operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/sessions/{session_id}/annotations": {
+      "get": {
+        "operationId": "list_message_annotations",
+        "parameters": [
+          {
+            "description": "Product session ULID",
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductMessageAnnotationsResponse"
+                }
+              }
+            },
+            "description": "Session quote annotations, oldest first"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product session not found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product store operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      },
+      "post": {
+        "operationId": "create_message_annotation",
+        "parameters": [
+          {
+            "description": "Product session ULID",
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateProductMessageAnnotationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductMessageAnnotation"
+                }
+              }
+            },
+            "description": "Idempotent replay"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductMessageAnnotation"
+                }
+              }
+            },
+            "description": "Annotation recorded"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid input"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product session not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Idempotency conflict or annotation list full"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product store operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/sessions/{session_id}/annotations/{annotation_id}": {
+      "delete": {
+        "operationId": "delete_message_annotation",
+        "parameters": [
+          {
+            "description": "Product session ULID",
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Message annotation ULID",
+            "in": "path",
+            "name": "annotation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Annotation deleted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product session or annotation not found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product store operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      },
+      "patch": {
+        "operationId": "update_message_annotation",
+        "parameters": [
+          {
+            "description": "Product session ULID",
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Message annotation ULID",
+            "in": "path",
+            "name": "annotation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProductMessageAnnotationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductMessageAnnotation"
+                }
+              }
+            },
+            "description": "Annotation updated"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid input"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product session or annotation not found"
           },
           "500": {
             "content": {

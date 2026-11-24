@@ -24,8 +24,8 @@ use axum::{Json, Router};
 use futures::StreamExt;
 use rove_api::{
     ApiState, CreateJobResponse, JobStateResponse, MAX_M1_BROWSER_MIGRATION_BODY_BYTES,
-    MAX_PRODUCT_EVENT_PAGE, MAX_PRODUCT_EVENTS_RETAINED, MAX_PRODUCT_TEXT_BYTES, ProductSessionId,
-    ProductWorkspaceId, WorkspaceActivationState, router, serve_listener,
+    MAX_PRODUCT_EVENT_PAGE, MAX_PRODUCT_EVENTS_RETAINED, MAX_PRODUCT_TEXT_BYTES, ProductControlId,
+    ProductSessionId, ProductWorkspaceId, WorkspaceActivationState, router, serve_listener,
 };
 use rove_app_bootstrap::state_migration::{
     ConflictPolicy, DEFAULT_MAX_MIGRATION_BYTES, MigrationOptions, run_state_migration,
@@ -3463,6 +3463,16 @@ async fn api_exposes_openapi_json_for_all_routes() {
         ("/product/memory/topics/{slug}", "put"),
         ("/product/memory/topics/{slug}", "delete"),
         ("/product/migrations/m1-browser", "post"),
+        ("/product/sessions/{session_id}/annotations", "get"),
+        ("/product/sessions/{session_id}/annotations", "post"),
+        (
+            "/product/sessions/{session_id}/annotations/{annotation_id}",
+            "patch",
+        ),
+        (
+            "/product/sessions/{session_id}/annotations/{annotation_id}",
+            "delete",
+        ),
     ] {
         let responses = spec["paths"][path][method]["responses"]
             .as_object()
@@ -18193,6 +18203,165 @@ async fn product_session_suggestions_reject_an_unknown_session() {
     let error: serde_json::Value = decode_json(response).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{error}");
     assert_eq!(error["code"], "product_not_found");
+}
+
+// ─── U10: transcript quote annotations ──────────────────────────────────────
+//
+// `/product/sessions/{id}/annotations` persists the durable half of a quote
+// thread: the span the user selected plus their note. The contract pinned here
+// is the session scoping and the idempotent create — an annotation on another
+// session is a typed 404, and a keyed retry returns the same row rather than a
+// duplicate.
+
+#[tokio::test]
+async fn product_message_annotations_crud_and_idempotency() {
+    let server = tempfile::TempDir::new().unwrap();
+    let folder = tempfile::TempDir::new().unwrap();
+    let mut config = test_config();
+    config.state.state_dir = "api-state".into();
+    let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
+    let workspace = create_product_workspace(&app, folder.path()).await;
+    let workspace_id = workspace["id"].as_str().unwrap();
+    let session = create_product_session(&app, workspace_id, "Annotated session").await;
+    let session_id = session["id"].as_str().unwrap();
+    let base = format!("/product/sessions/{session_id}/annotations");
+
+    let empty = get_response(&app, &base).await;
+    assert_eq!(empty.status(), StatusCode::OK);
+    let empty: serde_json::Value = decode_json(empty).await;
+    assert_eq!(empty["annotations"], serde_json::json!([]));
+
+    let created = post_json(
+        &app,
+        &base,
+        serde_json::json!({
+            "entry_id": "run:run_1:message:3:msg_1",
+            "quote": "the model's answer span",
+            "note": "why this approach?",
+            "idempotency_key": "anno-1"
+        }),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created: serde_json::Value = decode_json(created).await;
+    let annotation_id = created["id"].as_str().unwrap();
+    assert_eq!(created["entry_id"], "run:run_1:message:3:msg_1");
+    assert_eq!(created["quote"], "the model's answer span");
+    assert_eq!(created["note"], "why this approach?");
+    assert!(created["resolved_message_id"].is_null());
+
+    // The keyed retry is a replay (200, same id), not a second row.
+    let replay = post_json(
+        &app,
+        &base,
+        serde_json::json!({
+            "entry_id": "run:run_1:message:3:msg_1",
+            "quote": "the model's answer span",
+            "note": "why this approach?",
+            "idempotency_key": "anno-1"
+        }),
+    )
+    .await;
+    assert_eq!(replay.status(), StatusCode::OK);
+    let replay: serde_json::Value = decode_json(replay).await;
+    assert_eq!(replay["id"], annotation_id);
+
+    // Same key over a different body is a typed conflict.
+    let conflict = post_json(
+        &app,
+        &base,
+        serde_json::json!({
+            "entry_id": "run:run_1:message:3:msg_1",
+            "quote": "the model's answer span",
+            "note": "a different note",
+            "idempotency_key": "anno-1"
+        }),
+    )
+    .await;
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    let conflict: serde_json::Value = decode_json(conflict).await;
+    assert_eq!(conflict["code"], "product_control_conflict");
+
+    // Update the note and record the message the quote was sent as.
+    let updated = request_json(
+        &app,
+        "PATCH",
+        &format!("{base}/{annotation_id}"),
+        serde_json::json!({
+            "note": "what made you choose this?",
+            "resolved_message_id": ProductControlId::new().to_string()
+        }),
+    )
+    .await;
+    assert_eq!(updated.status(), StatusCode::OK);
+    let updated: serde_json::Value = decode_json(updated).await;
+    assert_eq!(updated["note"], "what made you choose this?");
+    assert!(updated["resolved_message_id"].is_string());
+
+    let listed = get_response(&app, &base).await;
+    let listed: serde_json::Value = decode_json(listed).await;
+    assert_eq!(listed["annotations"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["annotations"][0]["id"], annotation_id);
+
+    // An annotation id under a different session is a 404, never a leak.
+    let other = create_product_session(&app, workspace_id, "Other session").await;
+    let other_id = other["id"].as_str().unwrap();
+    // PATCH and DELETE both scope by session: no row exists under the other
+    // session, so there is nothing to update or delete there.
+    let foreign_patch = request_json(
+        &app,
+        "PATCH",
+        &format!("/product/sessions/{other_id}/annotations/{annotation_id}"),
+        serde_json::json!({ "note": "cross-session write" }),
+    )
+    .await;
+    assert_eq!(foreign_patch.status(), StatusCode::NOT_FOUND);
+    let foreign_delete = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!(
+                    "/product/sessions/{other_id}/annotations/{annotation_id}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(foreign_delete.status(), StatusCode::NOT_FOUND);
+
+    let deleted = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("{base}/{annotation_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    let listed_after = get_response(&app, &base).await;
+    let listed_after: serde_json::Value = decode_json(listed_after).await;
+    assert_eq!(listed_after["annotations"], serde_json::json!([]));
+
+    // Invalid input is a typed 400, and an unknown session a typed 404.
+    let invalid = post_json(
+        &app,
+        &base,
+        serde_json::json!({ "entry_id": "e", "quote": "", "note": "n" }),
+    )
+    .await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let missing = post_json(
+        &app,
+        &format!("/product/sessions/{}/annotations", ProductSessionId::new()),
+        serde_json::json!({ "entry_id": "e", "quote": "q", "note": "n" }),
+    )
+    .await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }
 
 async fn post_json(

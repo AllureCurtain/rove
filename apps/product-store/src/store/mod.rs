@@ -21,14 +21,15 @@ use async_trait::async_trait;
 
 use crate::{
     ClaimedTaskFire, CommitProductRunBinding, CreateProductControlRequest,
-    CreateProductForkRequest, CreateProductMessageRequest, CreateProductProviderProfileRequest,
-    CreateProductReviewRecord, CreateProductSessionRequest, CreateProductWorkspaceRequest,
-    CreateScheduledTaskRequest, CreateStagedAttachmentRequest, M1BrowserMigrationPreflight,
-    M1BrowserMigrationRequest, M1BrowserMigrationResponse, PreparedM1BrowserMigration,
-    ProductAttachmentId, ProductAttachmentRecord, ProductAttachmentStatus, ProductControl,
-    ProductControlId, ProductControlKind, ProductControlStatus, ProductErrorCode, ProductEventPage,
-    ProductFollowupTurnClaim, ProductFork, ProductMessage, ProductMessageDelivery,
-    ProductMessagePage, ProductMessagePageQuery, ProductMessageSearchPage,
+    CreateProductForkRequest, CreateProductMessageAnnotationRequest, CreateProductMessageRequest,
+    CreateProductProviderProfileRequest, CreateProductReviewRecord, CreateProductSessionRequest,
+    CreateProductWorkspaceRequest, CreateScheduledTaskRequest, CreateStagedAttachmentRequest,
+    M1BrowserMigrationPreflight, M1BrowserMigrationRequest, M1BrowserMigrationResponse,
+    PreparedM1BrowserMigration, ProductAttachmentId, ProductAttachmentRecord,
+    ProductAttachmentStatus, ProductControl, ProductControlId, ProductControlKind,
+    ProductControlStatus, ProductErrorCode, ProductEventPage, ProductFollowupTurnClaim,
+    ProductFork, ProductMessage, ProductMessageAnnotation, ProductMessageAnnotationId,
+    ProductMessageDelivery, ProductMessagePage, ProductMessagePageQuery, ProductMessageSearchPage,
     ProductMessageSearchQuery, ProductMessageSearchScope, ProductPreferences,
     ProductProviderProfile, ProductProviderProfileId, ProductResumeHealth, ProductReview,
     ProductReviewFindingsQuery, ProductReviewFindingsResponse, ProductReviewId,
@@ -38,9 +39,9 @@ use crate::{
     ProductSessionRunBinding, ProductSessionRunModelView, ProductSessionStatus, ProductStore,
     ProductStoreError, ProductTaskRun, ProductTaskRunId, ProductTurnClaim, ProductTurnClaimId,
     ProductTurnControlFinish, ProductWorkspace, ProductWorkspaceId, RecoverProductSessionOwnership,
-    TaskFireResolution, UpdateProductPreferencesRequest, UpdateProductProviderProfileRequest,
-    UpdateProductSessionModelConfigRequest, UpdateProductSessionRequest,
-    UpdateScheduledTaskRequest, VerifiedProductForkBoundary,
+    TaskFireResolution, UpdateProductMessageAnnotationRequest, UpdateProductPreferencesRequest,
+    UpdateProductProviderProfileRequest, UpdateProductSessionModelConfigRequest,
+    UpdateProductSessionRequest, UpdateScheduledTaskRequest, VerifiedProductForkBoundary,
 };
 use rove_foundation::types::RunId;
 
@@ -957,6 +958,65 @@ impl ProductStore for SqliteProductStore {
         let fire_at = fire_at.to_string();
         self.blocking(move |repository| repository.reserve_task_fire(&task_id, &fire_at))
             .await
+    }
+
+    async fn create_message_annotation(
+        &self,
+        session_id: &ProductSessionId,
+        request: CreateProductMessageAnnotationRequest,
+    ) -> Result<(ProductMessageAnnotation, bool), ProductStoreError> {
+        let session_id = session_id.clone();
+        self.blocking(move |repository| repository.create_message_annotation(&session_id, request))
+            .await
+    }
+
+    async fn list_message_annotations(
+        &self,
+        session_id: &ProductSessionId,
+    ) -> Result<Vec<ProductMessageAnnotation>, ProductStoreError> {
+        let session_id = session_id.clone();
+        self.blocking(move |repository| repository.list_message_annotations(&session_id))
+            .await
+    }
+
+    async fn get_message_annotation(
+        &self,
+        session_id: &ProductSessionId,
+        annotation_id: &ProductMessageAnnotationId,
+    ) -> Result<ProductMessageAnnotation, ProductStoreError> {
+        let session_id = session_id.clone();
+        let annotation_id = annotation_id.clone();
+        self.blocking(move |repository| {
+            repository.get_message_annotation(&session_id, &annotation_id)
+        })
+        .await
+    }
+
+    async fn update_message_annotation(
+        &self,
+        session_id: &ProductSessionId,
+        annotation_id: &ProductMessageAnnotationId,
+        request: UpdateProductMessageAnnotationRequest,
+    ) -> Result<ProductMessageAnnotation, ProductStoreError> {
+        let session_id = session_id.clone();
+        let annotation_id = annotation_id.clone();
+        self.blocking(move |repository| {
+            repository.update_message_annotation(&session_id, &annotation_id, request)
+        })
+        .await
+    }
+
+    async fn delete_message_annotation(
+        &self,
+        session_id: &ProductSessionId,
+        annotation_id: &ProductMessageAnnotationId,
+    ) -> Result<(), ProductStoreError> {
+        let session_id = session_id.clone();
+        let annotation_id = annotation_id.clone();
+        self.blocking(move |repository| {
+            repository.delete_message_annotation(&session_id, &annotation_id)
+        })
+        .await
     }
 }
 

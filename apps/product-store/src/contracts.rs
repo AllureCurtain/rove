@@ -211,6 +211,10 @@ product_id!(
     ProductTaskRunId,
     "Server-owned identity for one scheduled-task execution record."
 );
+product_id!(
+    ProductMessageAnnotationId,
+    "Server-owned identity for one transcript quote annotation bound to a product session."
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -2903,6 +2907,74 @@ pub struct ProductTaskRunsResponse {
     pub runs: Vec<ProductTaskRun>,
 }
 
+/// Bounded quote a user lifted out of a transcript message; the client selects
+/// the span and the store caps it so an annotation row stays small.
+pub const MAX_PRODUCT_ANNOTATION_QUOTE_BYTES: usize = 4_000;
+/// The question or note the user attached to the quote. Mirrors the title
+/// bound rather than the message ceiling: an annotation is a pointer into the
+/// transcript, not a second copy of it.
+pub const MAX_PRODUCT_ANNOTATION_NOTE_BYTES: usize = 4_000;
+/// Annotations per session are listed unpaginated, so the count is bounded at
+/// write time rather than paged at read time.
+pub const MAX_PRODUCT_ANNOTATIONS_PER_SESSION: i64 = 500;
+/// Longest accepted transcript `entry_id`: the client's presentation-stable
+/// entry identity, stored verbatim so the row re-anchors after a restore.
+pub const MAX_PRODUCT_ANNOTATION_ENTRY_ID_BYTES: usize = 512;
+
+/// One quote annotation: a span of transcript text plus the user's note, bound
+/// to the session it was written against. `resolved_message_id` records the
+/// successor message the quote was sent as when the user chose "send as
+/// question" — display-only metadata; nothing keys off it.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProductMessageAnnotation {
+    pub id: ProductMessageAnnotationId,
+    /// The session the annotated message belongs to.
+    pub product_session_id: ProductSessionId,
+    /// The transcript entry the quote came from, in the client's
+    /// presentation-stable identity (run/kind/seq/entity). Opaque to the
+    /// server; the client owns both the projection and the re-anchor.
+    pub entry_id: String,
+    /// The user-selected span, verbatim.
+    pub quote: String,
+    /// The user's question or note on the quote.
+    pub note: String,
+    /// The successor message this annotation was sent as, once the user chose
+    /// to send it. `None` means the annotation was never sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_message_id: Option<ProductControlId>,
+    pub created_at: String,
+}
+
+/// The fields a client writes to attach a note to a transcript span. `entry_id`
+/// and `quote` are required and verbatim; `idempotency_key` makes a retried
+/// create return the same row rather than a duplicate.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateProductMessageAnnotationRequest {
+    pub entry_id: String,
+    pub quote: String,
+    pub note: String,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+/// An update carries only the fields it is changing. Annotations are
+/// append-only notes with no CAS: the `note` is the editable body and
+/// `resolved_message_id` is written once the quote was sent.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateProductMessageAnnotationRequest {
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub resolved_message_id: Option<ProductControlId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProductMessageAnnotationsResponse {
+    pub annotations: Vec<ProductMessageAnnotation>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProductErrorCode {
@@ -3845,6 +3917,45 @@ pub trait ProductStore: Send + Sync {
         task_id: &ProductScheduledTaskId,
         fire_at: &str,
     ) -> Result<ProductTaskRunId, ProductStoreError>;
+
+    /// Persist one quote annotation on a session. The same `idempotency_key`
+    /// with the same body replays the existing row (`already_existed = true`);
+    /// the same key with a different body is a `ProductControlConflict`.
+    async fn create_message_annotation(
+        &self,
+        session_id: &ProductSessionId,
+        request: CreateProductMessageAnnotationRequest,
+    ) -> Result<(ProductMessageAnnotation, bool /* already_existed */), ProductStoreError>;
+
+    /// The annotations bound to one session, oldest first. The list is bounded
+    /// at write time, so a full read stays a bounded surface.
+    async fn list_message_annotations(
+        &self,
+        session_id: &ProductSessionId,
+    ) -> Result<Vec<ProductMessageAnnotation>, ProductStoreError>;
+
+    /// One annotation, scoped to its session so an id that belongs to another
+    /// session is indistinguishable from an absent one.
+    async fn get_message_annotation(
+        &self,
+        session_id: &ProductSessionId,
+        annotation_id: &ProductMessageAnnotationId,
+    ) -> Result<ProductMessageAnnotation, ProductStoreError>;
+
+    /// Merge-update the note or the resolved message. No CAS token: these rows
+    /// are append-only notes whose only writes are the owner's own edits.
+    async fn update_message_annotation(
+        &self,
+        session_id: &ProductSessionId,
+        annotation_id: &ProductMessageAnnotationId,
+        request: UpdateProductMessageAnnotationRequest,
+    ) -> Result<ProductMessageAnnotation, ProductStoreError>;
+
+    async fn delete_message_annotation(
+        &self,
+        session_id: &ProductSessionId,
+        annotation_id: &ProductMessageAnnotationId,
+    ) -> Result<(), ProductStoreError>;
 }
 
 /// A scheduled instant the scheduler claimed and must now deliver.
