@@ -6102,6 +6102,13 @@
           "status": {
             "$ref": "#/components/schemas/ProductSessionStatus"
           },
+          "tags": {
+            "description": "Durable tags, normalized server-side (lowercase, trimmed, deduplicated,\nsorted). Empty when the session carries none; absent on the wire for a\nstore that predates the field, which a client reads the same way.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "title": {
             "type": "string"
           },
@@ -6606,6 +6613,21 @@
           "archived"
         ],
         "type": "string"
+      },
+      "ProductSessionTagsResponse": {
+        "properties": {
+          "tags": {
+            "description": "The stored set: normalized, deduplicated, sorted. Always present,\nincluding for a session with no tags (`[]`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tags"
+        ],
+        "type": "object"
       },
       "ProductSessionUsageResponse": {
         "properties": {
@@ -8369,6 +8391,22 @@
           "sensitive"
         ],
         "type": "string"
+      },
+      "SetProductSessionTagsRequest": {
+        "additionalProperties": false,
+        "description": "Whole-set replace for one session's tags.\n\nThe set is the unit of truth, not a per-tag add/remove delta: a replace is\nidempotent by construction, so a retried write lands on the same set and no\n`expected_revision` is needed. Entries are normalized server-side\n(lowercase, trimmed, deduplicated) and validated against\n[`MAX_PRODUCT_SESSION_TAG_BYTES`] / [`MAX_PRODUCT_SESSION_TAGS_PER_SESSION`].",
+        "properties": {
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tags"
+        ],
+        "type": "object"
       },
       "SideEffect": {
         "description": "Declared side effects.",
@@ -18279,6 +18317,156 @@
               }
             },
             "description": "Product session not found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product store operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/sessions/{session_id}/tags": {
+      "get": {
+        "operationId": "get_product_session_tags",
+        "parameters": [
+          {
+            "description": "Product session id",
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductSessionId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductSessionTagsResponse"
+                }
+              }
+            },
+            "description": "Stored tag set (normalized, deduplicated, sorted)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Session not found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product store operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      },
+      "put": {
+        "operationId": "set_product_session_tags",
+        "parameters": [
+          {
+            "description": "Product session id",
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductSessionId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetProductSessionTagsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductSessionTagsResponse"
+                }
+              }
+            },
+            "description": "Stored tag set after the whole-set replace"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid tag set"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Session not found"
           },
           "500": {
             "content": {

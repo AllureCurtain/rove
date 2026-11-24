@@ -4685,6 +4685,97 @@ async fn message_annotation_crud_is_session_scoped() {
     );
 }
 
+// --- Session tags (U13) ------------------------------------------------------
+
+#[tokio::test]
+async fn session_tags_normalize_replace_project_and_cascade() {
+    let temp = TempDir::new().unwrap();
+    let store = open_store(&temp);
+    let (_workspace, session) = create_workspace_and_session(&store, &temp).await;
+
+    // A fresh session reads as the empty set.
+    assert!(
+        store
+            .get_session_tags(&session.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Normalization: trim, lowercase, dedupe, sorted — the stored set is the
+    // canonical form regardless of request order or spelling.
+    let tags = store
+        .set_session_tags(
+            &session.id,
+            vec![
+                " Review ".to_string(),
+                "URGENT".to_string(),
+                "review".to_string(),
+                "alpha".to_string(),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(tags, ["alpha", "review", "urgent"]);
+    assert_eq!(
+        store.get_session_tags(&session.id).await.unwrap(),
+        ["alpha", "review", "urgent"]
+    );
+
+    // The set projects into the session the catalog listing returns.
+    let page = store
+        .list_sessions(crate::ProductSessionPageQuery {
+            workspace_id: session.workspace_id.clone(),
+            cursor: None,
+            limit: 16,
+            search: None,
+            include_archived: true,
+        })
+        .await
+        .unwrap();
+    let listed = page
+        .sessions
+        .iter()
+        .find(|row| row.id == session.id)
+        .expect("the session must appear in its workspace page");
+    assert_eq!(listed.tags, ["alpha", "review", "urgent"]);
+
+    // Whole-set replace supersedes; clearing writes the empty set.
+    let replaced = store
+        .set_session_tags(&session.id, vec!["backlog".to_string()])
+        .await
+        .unwrap();
+    assert_eq!(replaced, ["backlog"]);
+    let cleared = store
+        .set_session_tags(&session.id, Vec::new())
+        .await
+        .unwrap();
+    assert!(cleared.is_empty());
+    assert!(
+        store
+            .get_session_tags(&session.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Deleting the session removes its tag rows through the cascade.
+    store
+        .set_session_tags(&session.id, vec!["gone".to_string()])
+        .await
+        .unwrap();
+    store.delete_session(&session.id).await.unwrap();
+    let remaining: i64 = Connection::open(temp.path().join("product.sqlite"))
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM product_session_tags WHERE product_session_id = ?1",
+            params![session.id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0);
+}
+
 #[tokio::test]
 async fn message_annotation_idempotency_replays_and_conflicts() {
     let temp = TempDir::new().unwrap();
@@ -4785,4 +4876,79 @@ async fn message_annotation_input_is_bounded() {
             .code,
         ProductErrorCode::ProductNotFound
     );
+}
+
+#[tokio::test]
+async fn session_tag_writes_reject_every_malformed_set() {
+    let temp = TempDir::new().unwrap();
+    let store = open_store(&temp);
+    let (_workspace, session) = create_workspace_and_session(&store, &temp).await;
+
+    for tags in [
+        vec!["  ".to_string()],
+        vec!["x".repeat(65)],
+        vec!["bad\ttag".to_string()],
+        vec!["bad\ntag".to_string()],
+        (0..33)
+            .map(|index| format!("tag-{index}"))
+            .collect::<Vec<_>>(),
+    ] {
+        let error = store
+            .set_session_tags(&session.id, tags.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.code,
+            ProductErrorCode::ProductInvalidInput,
+            "for {tags:?}"
+        );
+    }
+
+    // A boundary write is accepted: exactly 32 tags, each up to 64 bytes.
+    let boundary: Vec<String> = (0..32).map(|index| format!("tag-{index:02}")).collect();
+    let stored = store
+        .set_session_tags(&session.id, boundary.clone())
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), 32);
+    assert_eq!(stored, {
+        let mut sorted = boundary;
+        sorted.sort();
+        sorted
+    });
+
+    // Tags on an unknown session are a typed not-found on both verbs.
+    let missing = crate::ProductSessionId::new();
+    for result in [
+        store.get_session_tags(&missing).await.map(|_| ()),
+        store
+            .set_session_tags(&missing, Vec::new())
+            .await
+            .map(|_| ()),
+    ] {
+        assert_eq!(result.unwrap_err().code, ProductErrorCode::ProductNotFound);
+    }
+}
+
+#[tokio::test]
+async fn session_tag_writes_record_a_session_updated_event() {
+    let temp = TempDir::new().unwrap();
+    let store = open_store(&temp);
+    let (_workspace, session) = create_workspace_and_session(&store, &temp).await;
+
+    store
+        .set_session_tags(&session.id, vec!["review".to_string()])
+        .await
+        .unwrap();
+
+    let events = drain_product_events(&store).await;
+    let event = events
+        .iter()
+        .rev()
+        .find(|event| {
+            event.session_id.as_ref() == Some(&session.id)
+                && event.kind == crate::ProductEventKind::SessionUpdated
+        })
+        .expect("a tag write must record a session.updated fact");
+    assert!(event.summary.as_deref().unwrap_or("").contains("review"));
 }

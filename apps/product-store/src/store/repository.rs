@@ -486,6 +486,7 @@ impl ProductRepository {
         } else {
             None
         };
+        fill_session_tags(&transaction, &mut sessions)?;
         for session in &sessions {
             validate_binding_integrity(&transaction, session)?;
         }
@@ -810,6 +811,57 @@ impl ProductRepository {
             session,
             fork,
         })
+    }
+
+    pub(super) fn get_session_tags(
+        &self,
+        session_id: &ProductSessionId,
+    ) -> Result<Vec<String>, ProductStoreError> {
+        let mut connection = self.database.connect()?;
+        let transaction = connection.transaction().map_err(storage_error)?;
+        get_session(&transaction, session_id)?;
+        let tags = session_tags(&transaction, session_id)?;
+        transaction.commit().map_err(storage_error)?;
+        Ok(tags)
+    }
+
+    /// Whole-set replace: delete the stored rows, insert the normalized set,
+    /// and record the directory fact in one transaction. No revision CAS — a
+    /// tag set is idempotent by construction, so a retried write lands on the
+    /// same set rather than doubling a delta.
+    pub(super) fn set_session_tags(
+        &self,
+        session_id: &ProductSessionId,
+        tags: Vec<String>,
+    ) -> Result<Vec<String>, ProductStoreError> {
+        let normalized = normalize_session_tags(&tags)?;
+        let mut connection = self.database.connect()?;
+        let transaction = immediate_transaction(&mut connection)?;
+        get_session(&transaction, session_id)?;
+        transaction
+            .execute(
+                "DELETE FROM product_session_tags WHERE product_session_id = ?1",
+                params![session_id.to_string()],
+            )
+            .map_err(storage_error)?;
+        let now = now_rfc3339();
+        for tag in &normalized {
+            transaction
+                .execute(
+                    "INSERT INTO product_session_tags(product_session_id, tag, created_at) VALUES (?1, ?2, ?3)",
+                    params![session_id.to_string(), tag, now],
+                )
+                .map_err(storage_error)?;
+        }
+        record_product_event(
+            &transaction,
+            ProductEventKind::SessionUpdated,
+            Some(session_id),
+            None,
+            Some(session_tags_summary(&normalized)),
+        )?;
+        transaction.commit().map_err(storage_error)?;
+        Ok(normalized)
     }
 
     pub(super) fn create_review(
@@ -5284,6 +5336,47 @@ fn record_product_event(
     Ok(())
 }
 
+/// The directory-event summary for a tag-set write: the stored tags only.
+/// Counts and contents are display metadata the client re-reads anyway; a
+/// summary of the *delta* would need the previous set, which the replace
+/// semantics deliberately never compare.
+fn session_tags_summary(tags: &[String]) -> String {
+    serde_json::json!({ "tags": tags }).to_string()
+}
+
+/// Normalize a request's tag list into the stored set.
+///
+/// Tags are labels, not free text: each is trimmed and lowercased so a lookup
+/// and a chip agree byte-for-byte, control characters are refused rather than
+/// stripped (a tag the client cannot spell is not silently another tag), and
+/// the set is deduplicated and sorted so the stored form is canonical — the
+/// same request twice is the same write.
+fn normalize_session_tags(tags: &[String]) -> Result<Vec<String>, ProductStoreError> {
+    if tags.len() > crate::MAX_PRODUCT_SESSION_TAGS_PER_SESSION {
+        return Err(invalid(format!(
+            "a session carries at most {} tags",
+            crate::MAX_PRODUCT_SESSION_TAGS_PER_SESSION
+        )));
+    }
+    let mut normalized: Vec<String> = Vec::with_capacity(tags.len());
+    for raw in tags {
+        let tag = raw.trim().to_lowercase();
+        if tag.is_empty() {
+            return Err(invalid("session tag must not be empty"));
+        }
+        if tag.len() > crate::MAX_PRODUCT_SESSION_TAG_BYTES || tag.chars().any(char::is_control) {
+            return Err(invalid(
+                "session tag is too long or contains invalid characters",
+            ));
+        }
+        if !normalized.contains(&tag) {
+            normalized.push(tag);
+        }
+    }
+    normalized.sort();
+    Ok(normalized)
+}
+
 /// The bounded, secret-free summary of a session status transition. Only the
 /// status and the outcome this transition wrote are reported: message content,
 /// tool arguments, error details, and secrets stay out of the directory stream.
@@ -5543,6 +5636,9 @@ impl RawSession {
             fork_point_seq,
             last_outcome: session_outcome_from_db(self.last_outcome.as_deref())?,
             last_outcome_at: self.last_outcome_at,
+            // Tags live on `product_session_tags`, not on this row; the caller
+            // fills the projection (`get_session`/`fill_session_tags`).
+            tags: Vec::new(),
             created_at: self.created_at,
             updated_at: self.updated_at,
         })
@@ -6048,7 +6144,7 @@ pub(super) fn get_session(
     connection: &Connection,
     session_id: &ProductSessionId,
 ) -> Result<ProductSession, ProductStoreError> {
-    connection
+    let mut session = connection
         .query_row(
             r#"
             SELECT product_session_id, workspace_id, title, status, latest_ordinal,
@@ -6064,7 +6160,79 @@ pub(super) fn get_session(
         .optional()
         .map_err(storage_error)?
         .ok_or_else(|| not_found("product session was not found"))?
-        .into_product()
+        .into_product()?;
+    session.tags = session_tags(connection, session_id)?;
+    Ok(session)
+}
+
+/// One session's stored tag set in display order (sorted, deduplicated).
+fn session_tags(
+    connection: &Connection,
+    session_id: &ProductSessionId,
+) -> Result<Vec<String>, ProductStoreError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT tag FROM product_session_tags WHERE product_session_id = ?1 ORDER BY tag ASC",
+        )
+        .map_err(storage_error)?;
+    let rows = statement
+        .query_map(params![session_id.to_string()], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(storage_error)?;
+    let mut tags = Vec::new();
+    for row in rows {
+        tags.push(row.map_err(storage_error)?);
+    }
+    Ok(tags)
+}
+
+/// Fill the `tags` projection on a page of sessions in one bounded query.
+///
+/// A per-row probe would be `MAX_PRODUCT_SESSION_PAGE_LIMIT` round-trips;
+/// the `IN` read is one, and the `PRIMARY KEY(product_session_id, tag)`
+/// index already covers it. `RawSession` deliberately carries no tag column:
+/// tags live on their own table, so the row mapping stays honest about which
+/// columns `product_sessions` owns.
+fn fill_session_tags(
+    connection: &Connection,
+    sessions: &mut [ProductSession],
+) -> Result<(), ProductStoreError> {
+    if sessions.is_empty() {
+        return Ok(());
+    }
+    let placeholders = std::iter::repeat_n("?", sessions.len())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT product_session_id, tag FROM product_session_tags
+         WHERE product_session_id IN ({placeholders})
+         ORDER BY product_session_id ASC, tag ASC"
+    );
+    let mut statement = connection.prepare(&sql).map_err(storage_error)?;
+    let ids: Vec<String> = sessions
+        .iter()
+        .map(|session| session.id.to_string())
+        .collect();
+    let bound: Vec<&dyn rusqlite::ToSql> =
+        ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+    let rows = statement
+        .query_map(bound.as_slice(), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(storage_error)?;
+    let mut by_session: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for row in rows {
+        let (session_id, tag) = row.map_err(storage_error)?;
+        by_session.entry(session_id).or_default().push(tag);
+    }
+    for session in sessions.iter_mut() {
+        session.tags = by_session
+            .remove(&session.id.to_string())
+            .unwrap_or_default();
+    }
+    Ok(())
 }
 
 fn default_session_model_values(

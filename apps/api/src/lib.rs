@@ -484,6 +484,8 @@ fn router_composed(state: ApiState) -> Router {
         .routes(routes!(product::annotations::create_message_annotation))
         .routes(routes!(product::annotations::update_message_annotation))
         .routes(routes!(product::annotations::delete_message_annotation))
+        .routes(routes!(product::session_tags::get_product_session_tags))
+        .routes(routes!(product::session_tags::set_product_session_tags))
         .routes(routes!(product::platform::list_product_memory_topics))
         .routes(routes!(product::platform::create_product_memory_topic))
         .routes(routes!(product::platform::get_product_memory_topic))

@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::{ProductErrorCode, ProductStoreError};
 
-const CURRENT_SCHEMA_VERSION: i64 = 24;
+const CURRENT_SCHEMA_VERSION: i64 = 25;
 const MAX_BUSY_TIMEOUT_MS: u64 = 120_000;
 
 const MIGRATION_001: &str = r#"
@@ -620,6 +620,34 @@ CREATE INDEX IF NOT EXISTS idx_product_message_annotations_session
     ON product_message_annotations(product_session_id, created_at ASC, annotation_id ASC);
 "#;
 
+/// Migration 025: session tags (U13).
+///
+/// `product_session_tags` is the durable half of a session label: one row per
+/// (session, tag) pair, with the primary key itself carrying the set
+/// semantics — a tag is either present or absent, so a tag set never needs a
+/// payload column. `tag` is stored normalized (lowercase, trimmed, no control
+/// characters, bounded at the contract) so a lookup never has to re-fold case.
+/// The index on `tag` serves the rail's "sessions carrying this tag" filter;
+/// `created_at` only orders the read for display.
+///
+/// Additive like the tables before it: `IF NOT EXISTS` throughout, and a
+/// fixture that claims the version without `product_sessions` records the
+/// version without the table rather than failing the open on a dangling
+/// foreign key — the same convention migrations 007 and 015-024 follow.
+const MIGRATION_025: &str = r#"
+CREATE TABLE IF NOT EXISTS product_session_tags (
+    product_session_id TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(product_session_id, tag),
+    FOREIGN KEY(product_session_id) REFERENCES product_sessions(product_session_id)
+        ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_product_session_tags_tag
+    ON product_session_tags(tag, product_session_id);
+"#;
+
 const MIGRATION_002: &str = r#"
 ALTER TABLE product_preferences
 ADD COLUMN revision INTEGER NOT NULL DEFAULT 0
@@ -964,6 +992,7 @@ fn apply_migrations(
     apply_migration_022(connection)?;
     apply_migration_023(connection)?;
     apply_migration_024(connection)?;
+    apply_migration_025(connection)?;
     Ok(())
 }
 
@@ -1779,6 +1808,34 @@ fn apply_migration_024(connection: &mut Connection) -> Result<(), ProductStoreEr
                 "product_message_annotations",
                 super::repository::now_rfc3339()
             ],
+        )
+        .map_err(|_| database_error(true))?;
+    transaction.commit().map_err(|_| database_error(true))?;
+    Ok(())
+}
+
+/// Create the session-tag table.
+///
+/// Additive like migration 024: `IF NOT EXISTS` statements only, so a replay is
+/// a no-op and a fixture that claims the version without `product_sessions`
+/// records the version without the table.
+fn apply_migration_025(connection: &mut Connection) -> Result<(), ProductStoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| database_error(true))?;
+    if migration_is_applied(&transaction, 25)? {
+        transaction.commit().map_err(|_| database_error(true))?;
+        return Ok(());
+    }
+    if table_exists(&transaction, "product_sessions")? {
+        transaction
+            .execute_batch(MIGRATION_025)
+            .map_err(|_| database_error(true))?;
+    }
+    transaction
+        .execute(
+            "INSERT INTO product_schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
+            params![25, "product_session_tags", super::repository::now_rfc3339()],
         )
         .map_err(|_| database_error(true))?;
     transaction.commit().map_err(|_| database_error(true))?;
@@ -2851,6 +2908,57 @@ mod tests {
         assert!(
             !table_exists(&connection, "product_attachments").unwrap(),
             "a recorded version is not re-run, so the divergence is stable"
+        );
+    }
+
+    /// The tag table follows the same additive convention: a fixture that
+    /// claims 25 without `product_sessions` records the version without the
+    /// table, and a store with sessions gains the table on its next open.
+    #[test]
+    fn a_store_with_sessions_gets_the_tag_table_and_the_version_is_recorded() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        initialize_v11(&mut connection);
+        for migration in [
+            apply_migration_012,
+            apply_migration_013,
+            apply_migration_014,
+            apply_migration_015,
+            apply_migration_016,
+            apply_migration_017,
+            apply_migration_019,
+            apply_migration_020,
+        ] {
+            migration(&mut connection).unwrap();
+        }
+        assert!(table_exists(&connection, "product_sessions").unwrap());
+        assert!(!table_exists(&connection, "product_session_tags").unwrap());
+
+        apply_migration_025(&mut connection).unwrap();
+        // A replay is a no-op, not a second create or a second ledger row.
+        apply_migration_025(&mut connection).unwrap();
+
+        assert!(migration_is_applied(&connection, 25).unwrap());
+        assert!(table_exists(&connection, "product_session_tags").unwrap());
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT COUNT(*) FROM product_schema_migrations WHERE version = 25",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap(),
+            1
+        );
+        // The tag index serves the rail's filter lookup.
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'index' AND name = 'idx_product_session_tags_tag'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap(),
+            1
         );
     }
 

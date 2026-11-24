@@ -5565,6 +5565,122 @@ async fn product_session_listing_pages_over_http_and_rejects_broken_page_request
     }
 }
 
+/// U13: the tag set is durable server state — it survives a second read, it is
+/// normalized into the stored form the listing projects, and every malformed
+/// write is refused with the same typed invalid-input the catalog uses.
+#[tokio::test]
+async fn product_session_tags_normalize_replace_and_project_into_the_listing() {
+    let server = tempfile::TempDir::new().unwrap();
+    let folder = tempfile::TempDir::new().unwrap();
+    let app =
+        router(ApiState::new(Workspace::detect(server.path()).unwrap(), test_config()).unwrap());
+    let workspace = create_product_workspace(&app, folder.path()).await;
+    let workspace_id = workspace["id"].as_str().unwrap();
+    let session = create_product_session(&app, workspace_id, "Tagged session").await;
+    let session_id = session["id"].as_str().unwrap();
+
+    // An untagged session reads as the empty set, not a missing field.
+    let response = get_response(&app, &format!("/product/sessions/{session_id}/tags")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value = decode_json(response).await;
+    assert_eq!(body["tags"], serde_json::json!([]));
+
+    // Whole-set replace: case, whitespace, and duplicates collapse into the
+    // canonical stored form, which the response returns verbatim.
+    let response = request_json(
+        &app,
+        "PUT",
+        &format!("/product/sessions/{session_id}/tags"),
+        serde_json::json!({ "tags": [" Review ", "urgent", "REVIEW", "review"] }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value = decode_json(response).await;
+    assert_eq!(body["tags"], serde_json::json!(["review", "urgent"]));
+
+    // The stored set projects into the session listing the rail reads.
+    let listing = get_response(
+        &app,
+        &format!("/product/sessions?workspace_id={workspace_id}"),
+    )
+    .await;
+    assert_eq!(listing.status(), StatusCode::OK);
+    let listing: serde_json::Value = decode_json(listing).await;
+    let listed = listing["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"].as_str() == Some(session_id))
+        .expect("the created session must appear in its workspace listing");
+    assert_eq!(listed["tags"], serde_json::json!(["review", "urgent"]));
+
+    // A second replace supersedes rather than appends; `[]` clears the set.
+    for (write, expected) in [
+        (
+            serde_json::json!({ "tags": ["backlog"] }),
+            serde_json::json!(["backlog"]),
+        ),
+        (serde_json::json!({ "tags": [] }), serde_json::json!([])),
+    ] {
+        let response = request_json(
+            &app,
+            "PUT",
+            &format!("/product/sessions/{session_id}/tags"),
+            write,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value = decode_json(response).await;
+        assert_eq!(body["tags"], expected);
+    }
+
+    // Every malformed write is refused: an empty tag, an over-long tag, a
+    // control character, a set over the per-session cap, and an unknown field.
+    for body in [
+        serde_json::json!({ "tags": ["  "] }),
+        serde_json::json!({ "tags": ["x".repeat(65)] }),
+        serde_json::json!({ "tags": ["bad\ttag"] }),
+        serde_json::json!({ "tags": (0..33).map(|i| format!("tag-{i}")).collect::<Vec<_>>() }),
+        serde_json::json!({ "tags": [], "extra": true }),
+    ] {
+        let response = request_json(
+            &app,
+            "PUT",
+            &format!("/product/sessions/{session_id}/tags"),
+            body.clone(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "for {body:?}");
+        let error: serde_json::Value = decode_json(response).await;
+        assert_eq!(error["code"], "product_invalid_input", "for {body:?}");
+    }
+
+    // An unknown session is a 404 on both verbs.
+    let missing = "01J00000000000000000000000";
+    for (method, body) in [
+        ("GET", None),
+        ("PUT", Some(serde_json::json!({ "tags": [] }))),
+    ] {
+        let response = match body {
+            Some(value) => {
+                request_json(
+                    &app,
+                    method,
+                    &format!("/product/sessions/{missing}/tags"),
+                    value,
+                )
+                .await
+            }
+            None => get_response(&app, &format!("/product/sessions/{missing}/tags")).await,
+        };
+        assert_eq!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "{method} an unknown session must 404"
+        );
+    }
+}
+
 /// Start a product session whose turn is held open by a pending input.
 ///
 /// Message search needs messages in the ledger; queueing them behind a live run
