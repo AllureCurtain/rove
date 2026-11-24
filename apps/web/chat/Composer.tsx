@@ -204,6 +204,11 @@ export function Composer({
   // succeeds or leaves, so a 20 MiB file is never held after it is uploaded.
   const fileBlobsRef = useRef(new Map<string, File>());
   const [dropActive, setDropActive] = useState(false);
+  // A pasted file lands with no drag for the outline to follow, so the same
+  // highlight is flashed for a beat instead: the composer still answers "the
+  // files arrived" in the vocabulary the drop target already established.
+  const [pasteFlash, setPasteFlash] = useState(false);
+  const pasteFlashTimerRef = useRef<number | null>(null);
   const [pasteNotice, setPasteNotice] = useState<string | null>(null);
   const [trigger, setTrigger] = useState<ComposerTrigger>(null);
   const composingRef = useRef(false);
@@ -225,6 +230,15 @@ export function Composer({
     setTrigger(null);
     // Attachments belong to one session's draft; they never follow a switch.
   }, [draftBinding?.productSessionId, draftBinding?.workspaceId]);
+
+  useEffect(
+    () => () => {
+      if (pasteFlashTimerRef.current !== null) {
+        window.clearTimeout(pasteFlashTimerRef.current);
+      }
+    },
+    [],
+  );
 
   // A smart stop can restore the send as it was, chips included (design F6).
   // The store carries the chips because the sent message has them folded into
@@ -545,6 +559,24 @@ export function Composer({
   }
 
   function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    // Clipboard files (a copied screenshot, a cut image) take the same path as
+    // picked or dropped files. An image+text paste attaches the image; the text
+    // only falls through to the large-text pipeline when the clipboard carries
+    // no files at all.
+    const pastedFiles = event.clipboardData.files;
+    if (onUploadAttachment && pastedFiles.length > 0) {
+      event.preventDefault();
+      addFiles(Array.from(pastedFiles));
+      if (pasteFlashTimerRef.current !== null) {
+        window.clearTimeout(pasteFlashTimerRef.current);
+      }
+      setPasteFlash(true);
+      pasteFlashTimerRef.current = window.setTimeout(() => {
+        setPasteFlash(false);
+        pasteFlashTimerRef.current = null;
+      }, 1_000);
+      return;
+    }
     const text = plainPasteText(event.clipboardData.getData("text/plain"));
     if (!text) return;
     const decision = decidePaste(text, {
@@ -748,6 +780,7 @@ export function Composer({
       onSubmit={handleSubmit}
       aria-label={placeholderText}
       data-drop-active={dropActive ? "true" : undefined}
+      data-paste-active={pasteFlash ? "true" : undefined}
       onDragOver={(event) => {
         if (!onUploadAttachment || !event.dataTransfer.types.includes("Files")) {
           return;
