@@ -255,6 +255,17 @@ pub struct SubmitPlanApprovalRequest {
     /// the plan's steps — the approve-mode split.
     #[schema(value_type = String, example = "auto")]
     pub mode: String,
+    /// Optional free-text review on the plan as a whole. Only meaningful on
+    /// `mode: "reject"` — the server carries it onto the resolved event so the
+    /// rejection's review is recorded on the trace instead of dropped. Ignored
+    /// on an approve, where the mode itself is the whole answer.
+    #[serde(default)]
+    pub feedback: Option<String>,
+    /// Optional per-step notes keyed by the drafted step's `id`. Rides the
+    /// same reject-only channel as `feedback`; each entry lands verbatim on
+    /// the resolved event.
+    #[serde(default)]
+    pub step_comments: Option<Vec<rove_foundation::types::PlanStepComment>>,
 }
 
 /// Whether a run kept a partial answer: the user stopped the turn after it had

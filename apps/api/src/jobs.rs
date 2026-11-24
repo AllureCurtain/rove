@@ -435,8 +435,20 @@ pub(crate) async fn submit_plan_approval(
         .offered_modes
         .iter()
         .any(|policy| approval_policy_name(*policy) == mode);
+    // Feedback only rides a reject: an approve's whole answer is the mode, so
+    // any review text submitted alongside one is dropped rather than recorded
+    // against a decision it did not inform.
     let decision = match mode.as_str() {
-        "reject" => PlanApprovalDecision::Reject,
+        "reject" => {
+            PlanApprovalDecision::Reject(if req.feedback.is_none() && req.step_comments.is_none() {
+                None
+            } else {
+                Some(rove_foundation::types::PlanApprovalFeedback {
+                    feedback: req.feedback,
+                    step_comments: req.step_comments.unwrap_or_default(),
+                })
+            })
+        }
         m if offered => PlanApprovalDecision::Approve(
             pending
                 .request

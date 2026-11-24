@@ -142,7 +142,7 @@ impl PlanApprovalProvider for ApiPlanApprovalProvider {
             .await
             .insert(approval_id, PendingPlanApproval { request, tx });
         Ok(FoundationPendingPlanApproval::new(async move {
-            rx.await.unwrap_or(PlanApprovalDecision::Reject)
+            rx.await.unwrap_or(PlanApprovalDecision::Reject(None))
         }))
     }
 }
@@ -441,7 +441,7 @@ pub(crate) async fn pending_plan_approvals_response(
 pub(crate) async fn reject_pending_plan_approvals(record: &JobRecord) {
     let pending = std::mem::take(&mut *record.pending_plan_approvals.lock().await);
     for (_, approval) in pending {
-        let _ = approval.tx.send(PlanApprovalDecision::Reject);
+        let _ = approval.tx.send(PlanApprovalDecision::Reject(None));
     }
 }
 

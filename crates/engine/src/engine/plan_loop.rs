@@ -228,13 +228,16 @@ pub(crate) fn run_planned_loop<'a>(
                                 yield LoopItem::Event(StreamEvent::PlanApprovalResolved {
                                     approval_id,
                                     approved_policy: None,
+                                    feedback: None,
                                 });
                                 finish_planned!(PlanFinishReason::Cancelled, None);
                             }
                             pending = provider.begin_plan_approval(request) => {
                                 match pending {
                                     Ok(pending) => pending.resolve().await,
-                                    Err(_) => rove_foundation::types::PlanApprovalDecision::Reject,
+                                    Err(_) => rove_foundation::types::PlanApprovalDecision::Reject(
+                                        None,
+                                    ),
                                 }
                             }
                         };
@@ -244,12 +247,18 @@ pub(crate) fn run_planned_loop<'a>(
                                 yield LoopItem::Event(StreamEvent::PlanApprovalResolved {
                                     approval_id,
                                     approved_policy: Some(policy),
+                                    feedback: None,
                                 });
                             }
-                            rove_foundation::types::PlanApprovalDecision::Reject => {
+                            rove_foundation::types::PlanApprovalDecision::Reject(feedback) => {
+                                // The reviewer's feedback lands on the resolved
+                                // event itself so the trace/report record the
+                                // rejection review verbatim — the re-gate on the
+                                // next turn is unchanged.
                                 yield LoopItem::Event(StreamEvent::PlanApprovalResolved {
                                     approval_id,
                                     approved_policy: None,
+                                    feedback: feedback.map(Box::new),
                                 });
                                 finish_planned!(
                                     PlanFinishReason::Rejected,

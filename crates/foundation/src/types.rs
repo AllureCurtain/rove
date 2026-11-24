@@ -239,15 +239,44 @@ pub struct PlanApprovalRequest {
     pub offered_modes: Vec<ApprovalPolicy>,
 }
 
+/// A per-step note the interface attached to a plan-gate answer.
+///
+/// `step_id` matches the drafted plan's `PlanStep.id` — the durable handle the
+/// interface rendered, not a positional index — and `comment` is the reviewer's
+/// free-text remark on that step. Carried verbatim on the resolved decision so
+/// the trace and report record exactly what was sent back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct PlanStepComment {
+    pub step_id: String,
+    pub comment: String,
+}
+
+/// Reviewer feedback carried on a rejected plan gate.
+///
+/// `feedback` is free text on the plan as a whole; `step_comments` are the
+/// per-step notes the interface collected. Both optional because a bare reject
+/// (no review) is still a valid answer — the fields exist so a rejection that
+/// *did* carry review can land on the `PlanApprovalResolved` event instead of
+/// being dropped at the gate.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct PlanApprovalFeedback {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub step_comments: Vec<PlanStepComment>,
+}
+
 /// The interface's answer to a [`PlanApprovalRequest`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanApprovalDecision {
     /// Run the plan under the given approval policy (one of the offered
     /// modes). `Ask` keeps per-tool approval; `Auto` lets the run proceed;
     /// `Never` is a valid mode when the interface wants a read-only plan.
     Approve(ApprovalPolicy),
-    /// Refuse the plan; the run terminates without executing a step.
-    Reject,
+    /// Refuse the plan; the run terminates without executing a step. Carries
+    /// the reviewer's feedback so a rejected plan's review is recorded on the
+    /// resolved event rather than lost — a bare reject passes `None`.
+    Reject(Option<PlanApprovalFeedback>),
 }
 
 /// A registered plan-approval request whose interface decision is awaited.

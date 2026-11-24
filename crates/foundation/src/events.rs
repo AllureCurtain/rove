@@ -9,8 +9,8 @@ use crate::execution::{
 };
 use crate::prompt_metadata::PromptBuildMetadata;
 use crate::types::{
-    ApprovalPolicy, JobId, PlanStep, PromptCompactionState, RunId, SessionId, TaskPlan,
-    TerminationReason, UserInputOption,
+    ApprovalPolicy, JobId, PlanApprovalFeedback, PlanStep, PromptCompactionState, RunId, SessionId,
+    TaskPlan, TerminationReason, UserInputOption,
 };
 use rove_core::{CallId, ToolArtifactRef, ToolError, ToolExecutionMetadata, ToolResult};
 use rove_models::{AssistantTurn, ToolCallRef, Usage};
@@ -287,6 +287,13 @@ pub enum StreamEvent {
         /// The approval mode the run continues under, or `null` on reject.
         #[schema(value_type = Option<String>)]
         approved_policy: Option<ApprovalPolicy>,
+        /// Reviewer feedback attached to a rejection — free text plus any
+        /// per-step comments the interface collected. Absent on approves and on
+        /// bare rejects, so older traces decode to `None` and a consumer that
+        /// ignores the field still reads the decision. Boxed to keep the
+        /// canonical event small; the wire shape is unchanged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feedback: Option<Box<PlanApprovalFeedback>>,
     },
 
     /// A plan has been drafted for this run.
@@ -783,9 +790,14 @@ impl StreamEvent {
             Self::PlanApprovalResolved {
                 approval_id,
                 approved_policy,
+                ..
             } => Self::PlanApprovalResolved {
                 approval_id: *approval_id,
                 approved_policy: *approved_policy,
+                // Reviewer feedback is user-authored text, so a review-persisted
+                // copy drops it the same way `user_message` and input prompts are
+                // redacted — the decision itself is still recorded.
+                feedback: None,
             },
             Self::PlanCreated {
                 plan,

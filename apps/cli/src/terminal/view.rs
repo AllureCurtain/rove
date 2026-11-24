@@ -1308,12 +1308,35 @@ impl From<&StreamEvent> for RunViewUpdate {
                 message: format!("Plan awaiting approval: {} step(s).", plan.steps.len()),
             },
             StreamEvent::PlanApprovalResolved {
-                approved_policy, ..
+                approved_policy,
+                feedback,
+                ..
             } => Self::ModelStatus {
                 status: "plan_approval".to_string(),
                 message: match approved_policy {
                     Some(policy) => format!("Plan approved under {policy:?} approval policy."),
-                    None => "Plan rejected.".to_string(),
+                    None => match feedback.as_deref() {
+                        Some(feedback) => {
+                            let comments = feedback
+                                .step_comments
+                                .iter()
+                                .map(|comment| {
+                                    format!("step {}: {}", comment.step_id, comment.comment)
+                                })
+                                .collect::<Vec<_>>();
+                            let parts = [
+                                feedback.feedback.clone().into_iter().collect::<Vec<_>>(),
+                                comments,
+                            ]
+                            .concat();
+                            if parts.is_empty() {
+                                "Plan rejected.".to_string()
+                            } else {
+                                format!("Plan rejected — {}", parts.join("; "))
+                            }
+                        }
+                        None => "Plan rejected.".to_string(),
+                    },
                 },
             },
             StreamEvent::PlanCreated {
