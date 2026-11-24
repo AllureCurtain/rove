@@ -1233,6 +1233,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/product/workspaces/{workspace_id}/files/ops": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["apply_workspace_file_op"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/product/workspaces/{workspace_id}/files/preview": {
         parameters: {
             query?: never;
@@ -2610,7 +2626,7 @@ export interface components {
         /** @enum {string} */
         ProductDiffSource: "run" | "git";
         /** @enum {string} */
-        ProductErrorCode: "product_not_found" | "product_invalid_input" | "product_store_unavailable" | "product_session_active" | "product_session_workspace_mismatch" | "product_session_resume_conflict" | "product_session_runtime_state_missing" | "product_session_runtime_state_corrupt" | "product_binding_corrupt" | "product_revision_conflict" | "product_memory_invalid_slug" | "product_memory_not_found" | "product_memory_conflict" | "product_mcp_invalid_input" | "product_mcp_not_found" | "product_mcp_conflict" | "project_trust_invalid_input" | "project_trust_unavailable" | "project_trust_required" | "migration_idempotency_conflict" | "product_control_conflict" | "product_control_rejected" | "product_events_expired" | "product_fork_conflict" | "product_fork_source_invalid" | "product_session_model_config_conflict" | "product_provider_profile_unavailable" | "provider_unavailable_for_resume" | "provider_changed_for_resume" | "review_target_unavailable" | "review_conflict" | "review_unavailable" | "product_storage_failure" | "product_preview_invalid_input" | "product_preview_not_found" | "product_preview_unavailable" | "product_preview_limit" | "product_artifact_too_large" | "product_attachment_invalid_input" | "product_attachment_not_found" | "product_attachment_conflict" | "product_attachment_quota" | "product_attachment_too_large" | "product_attachment_busy" | "product_attachment_timeout" | "product_attachment_unavailable";
+        ProductErrorCode: "product_not_found" | "product_invalid_input" | "product_store_unavailable" | "product_session_active" | "product_session_workspace_mismatch" | "product_session_resume_conflict" | "product_session_runtime_state_missing" | "product_session_runtime_state_corrupt" | "product_binding_corrupt" | "product_revision_conflict" | "product_memory_invalid_slug" | "product_memory_not_found" | "product_memory_conflict" | "product_mcp_invalid_input" | "product_mcp_not_found" | "product_mcp_conflict" | "project_trust_invalid_input" | "project_trust_unavailable" | "project_trust_required" | "migration_idempotency_conflict" | "product_control_conflict" | "product_control_rejected" | "product_events_expired" | "product_fork_conflict" | "product_fork_source_invalid" | "product_session_model_config_conflict" | "product_provider_profile_unavailable" | "provider_unavailable_for_resume" | "provider_changed_for_resume" | "review_target_unavailable" | "review_conflict" | "review_unavailable" | "product_storage_failure" | "product_preview_invalid_input" | "product_preview_not_found" | "product_preview_unavailable" | "product_preview_limit" | "product_artifact_too_large" | "product_attachment_invalid_input" | "product_attachment_not_found" | "product_attachment_conflict" | "product_attachment_quota" | "product_attachment_too_large" | "product_attachment_busy" | "product_attachment_timeout" | "product_attachment_unavailable" | "product_file_op_invalid_input" | "product_file_op_conflict";
         /**
          * @description One product-level directory fact.
          *
@@ -2642,7 +2658,7 @@ export interface components {
          *     wire contract rather than an internal label.
          * @enum {string}
          */
-        ProductEventKind: "session.created" | "session.updated" | "session.deleted" | "session.status_changed" | "workspace.created" | "workspace.updated" | "workspace.deleted" | "preferences.changed" | "control.queued" | "control.promoted" | "control.revoked";
+        ProductEventKind: "session.created" | "session.updated" | "session.deleted" | "session.status_changed" | "workspace.created" | "workspace.updated" | "workspace.deleted" | "preferences.changed" | "control.queued" | "control.promoted" | "control.revoked" | "workspace.file_op";
         /** @enum {string} */
         ProductExecutionAdapter: "local";
         ProductExecutionCapabilities: {
@@ -2747,6 +2763,44 @@ export interface components {
         };
         /** @enum {string} */
         ProductFileKind: "file" | "directory";
+        /** @enum {string} */
+        ProductFileOpKind: "create_file" | "create_dir" | "rename" | "delete";
+        /**
+         * @description One file-browser mutation request.
+         *
+         *     `to_path` is only meaningful for `rename`; `recursive` only for `delete`.
+         *     Both are validated per-op rather than carried on an enum: the wire shape
+         *     stays a single flat object so the client builds it without a tagged union.
+         */
+        ProductFileOpRequest: {
+            op: components["schemas"]["ProductFileOpKind"];
+            /** @description Workspace-relative target path. */
+            path: string;
+            /**
+             * @description Recursive delete of a directory. Files ignore it; a non-empty
+             *     directory without it is refused by the filesystem boundary itself.
+             */
+            recursive?: boolean | null;
+            /** @description Destination for `rename`; refused on every other op. */
+            to_path?: string | null;
+        };
+        ProductFileOpResponse: {
+            /**
+             * Format: int64
+             * @description Sequence of the durable `workspace.file_op` fact appended to the
+             *     product event log; `None` only when the log write itself failed after
+             *     the filesystem op had already applied.
+             */
+            event_seq?: number | null;
+            /**
+             * @description The `ToolMutation`-shaped records this op produced — the same shape a
+             *     `write_file`/`move_path`/`delete_path` tool call records onto a run's
+             *     report, so a revert surface reads one contract.
+             */
+            mutations: components["schemas"]["ToolMutation"][];
+            op: components["schemas"]["ProductFileOpKind"];
+            workspace_id: components["schemas"]["ProductWorkspaceId"];
+        };
         ProductFilesResponse: {
             entries: components["schemas"]["ProductFileEntry"][];
             next_cursor?: string | null;
@@ -10467,6 +10521,78 @@ export interface operations {
                 };
             };
             /** @description Filesystem operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    apply_workspace_file_op: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProductFileOpRequest"];
+            };
+        };
+        responses: {
+            /** @description File operation applied and recorded */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductFileOpResponse"];
+                };
+            };
+            /** @description Invalid path or operation */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Workspace or source path not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Target conflict, non-empty directory, or revoked project trust */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product store or filesystem operation failed */
             500: {
                 headers: {
                     [name: string]: unknown;

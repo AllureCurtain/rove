@@ -521,6 +521,7 @@ export function RunInspector({
         return workspaceId ? (
           <FilesPanel
             workspaceId={workspaceId}
+            workspaceRootPath={workspaceRootPath}
             onOpenFile={(path) => {
               openFile(path, null);
               onOpenReviewFinding?.(path, 1);
