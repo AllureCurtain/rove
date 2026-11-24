@@ -137,7 +137,7 @@ impl ApiState {
                 &supervisors,
             );
         }
-        Ok(Self {
+        let state = Self {
             inner: Arc::new(ApiStateInner {
                 _ownership: ownership,
                 workspace,
@@ -164,7 +164,20 @@ impl ApiState {
                 rate_limit: tokio::sync::Mutex::new(RateLimitState::default()),
                 bench_runs: Arc::new(BenchState::default()),
             }),
-        })
+        };
+        // The scheduler drives delivery through the shared follow-up drain,
+        // which needs a live `ApiState` (job_starts, product events, shutdown).
+        // Spawning it after `Self` exists — unlike the fire-and-forget backfills
+        // above — is what lets the delivery path reuse `schedule_followup_drain`.
+        if let Some(store) = state.inner.product_store.as_ref() {
+            product::scheduled_tasks::spawn_scheduled_task_scheduler(
+                Arc::clone(store),
+                state.clone(),
+                state.inner.shutdown_token.clone(),
+                &state.inner.supervisors,
+            );
+        }
+        Ok(state)
     }
 
     /// Stable API-global ProductStore location. Requests cannot override it.

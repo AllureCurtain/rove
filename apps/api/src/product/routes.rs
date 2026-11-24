@@ -1797,7 +1797,7 @@ async fn live_product_job(
 
 /// When a follow-up is enqueued against an idle session, ask the supervisor
 /// path to claim+start it. Best-effort: failures leave the control pending.
-async fn try_start_idle_followup(state: &ApiState, session_id: &ProductSessionId) {
+pub(crate) async fn try_start_idle_followup(state: &ApiState, session_id: &ProductSessionId) {
     if live_product_job(state, session_id).await.is_some() {
         return;
     }

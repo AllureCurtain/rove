@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::{ProductErrorCode, ProductStoreError};
 
-const CURRENT_SCHEMA_VERSION: i64 = 22;
+const CURRENT_SCHEMA_VERSION: i64 = 23;
 const MAX_BUSY_TIMEOUT_MS: u64 = 120_000;
 
 const MIGRATION_001: &str = r#"
@@ -507,6 +507,76 @@ CREATE INDEX IF NOT EXISTS idx_product_attachments_session_status
 /// it points at.
 const MIGRATION_022_COLUMNS: [(&str, &str); 1] = [("message_attachments", "TEXT")];
 
+/// Migration 023: durable scheduled tasks and their execution history.
+///
+/// `product_scheduled_tasks` is the catalog row: one scheduled prompt bound to a
+/// session, with the schedule spec kept as a self-describing JSON column and
+/// `next_fire_at` denormalised so the due-scan is a plain range query. `enabled`
+/// is a separate suspend flag rather than a schedule field so pausing never
+/// rewrites the spec. `revision` backs the update CAS.
+///
+/// `product_task_runs` is the append-only fire ledger. Its
+/// `(task_id, fire_at)` uniqueness is the fire idempotency key: one scheduled
+/// instant can only ever produce one run row, so a scheduler restart or a
+/// double-tick that re-reads the same due row finds the instant already claimed
+/// and enqueues nothing twice. `message_id` records the durable successor the
+/// committed fire produced, which lets a crash between claim and resolve leave a
+/// `pending` row the next open can distinguish from a delivered one.
+///
+/// Both are additive tables; a fixture that claims a version without
+/// `product_sessions` records the version without either, the same convention
+/// migrations 007 and 015-022 follow.
+const MIGRATION_023: &str = r#"
+CREATE TABLE IF NOT EXISTS product_scheduled_tasks (
+    task_id TEXT PRIMARY KEY,
+    product_session_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    schedule_json TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+    notify INTEGER NOT NULL DEFAULT 0 CHECK(notify IN (0, 1)),
+    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
+    next_fire_at TEXT,
+    last_fired_at TEXT,
+    idempotency_key TEXT,
+    request_digest TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(product_session_id) REFERENCES product_sessions(product_session_id)
+        ON DELETE CASCADE,
+    FOREIGN KEY(workspace_id) REFERENCES product_workspaces(workspace_id)
+        ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_product_scheduled_tasks_idempotency
+    ON product_scheduled_tasks(product_session_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_product_scheduled_tasks_due
+    ON product_scheduled_tasks(enabled, next_fire_at);
+CREATE INDEX IF NOT EXISTS idx_product_scheduled_tasks_session
+    ON product_scheduled_tasks(product_session_id, created_at DESC, task_id ASC);
+CREATE INDEX IF NOT EXISTS idx_product_scheduled_tasks_workspace
+    ON product_scheduled_tasks(workspace_id, created_at DESC, task_id ASC);
+
+CREATE TABLE IF NOT EXISTS product_task_runs (
+    run_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    product_session_id TEXT NOT NULL,
+    fire_at TEXT NOT NULL,
+    message_id TEXT,
+    status TEXT NOT NULL CHECK(status IN ('pending', 'enqueued', 'failed')),
+    error TEXT,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT,
+    UNIQUE(task_id, fire_at),
+    FOREIGN KEY(task_id) REFERENCES product_scheduled_tasks(task_id)
+        ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_product_task_runs_task
+    ON product_task_runs(task_id, created_at DESC, run_id ASC);
+"#;
+
 const MIGRATION_002: &str = r#"
 ALTER TABLE product_preferences
 ADD COLUMN revision INTEGER NOT NULL DEFAULT 0
@@ -849,6 +919,7 @@ fn apply_migrations(
     apply_migration_020(connection)?;
     apply_migration_021(connection)?;
     apply_migration_022(connection)?;
+    apply_migration_023(connection)?;
     Ok(())
 }
 
@@ -1597,6 +1668,39 @@ fn apply_migration_022(connection: &mut Connection) -> Result<(), ProductStoreEr
             params![
                 22,
                 "product_message_attachments",
+                super::repository::now_rfc3339()
+            ],
+        )
+        .map_err(|_| database_error(true))?;
+    transaction.commit().map_err(|_| database_error(true))?;
+    Ok(())
+}
+
+/// Create the scheduled-task catalog and fire ledger.
+///
+/// Additive like migrations 007 and 015-022: both statements are
+/// `IF NOT EXISTS`, so a replay is a no-op and a fixture that claims the version
+/// without `product_sessions` records the version without the tables rather
+/// than failing the open on a dangling foreign key.
+fn apply_migration_023(connection: &mut Connection) -> Result<(), ProductStoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| database_error(true))?;
+    if migration_is_applied(&transaction, 23)? {
+        transaction.commit().map_err(|_| database_error(true))?;
+        return Ok(());
+    }
+    if table_exists(&transaction, "product_sessions")? {
+        transaction
+            .execute_batch(MIGRATION_023)
+            .map_err(|_| database_error(true))?;
+    }
+    transaction
+        .execute(
+            "INSERT INTO product_schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
+            params![
+                23,
+                "product_scheduled_tasks",
                 super::repository::now_rfc3339()
             ],
         )

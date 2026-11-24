@@ -11,34 +11,36 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::de::DeserializeOwned;
 
 use crate::{
-    CommitProductRunBinding, CreateProductControlRequest, CreateProductForkRequest,
-    CreateProductMessageRequest, CreateProductProviderProfileRequest, CreateProductReviewRecord,
-    CreateProductSessionRequest, CreateProductWorkspaceRequest, DEFAULT_PRODUCT_MAX_STEPS,
-    M1BrowserMigrationPreflight, M1BrowserMigrationResponse, M1MigrationDisposition,
-    M1MigrationIssue, M1MigrationIssueCode, M1PreferencesBaseline, M1ProviderProfileIdMapping,
-    M1SessionIdMapping, M1WorkspaceIdMapping, MAX_PENDING_MESSAGES_PER_SESSION,
-    MAX_PRODUCT_EVENT_PAGE, MAX_PRODUCT_EVENTS_RETAINED, MAX_PRODUCT_FORK_INHERITED_RUNS,
-    MAX_PRODUCT_MAX_STEPS, MAX_PRODUCT_MESSAGE_PAGE_LIMIT, MAX_PRODUCT_PROVIDER_PROFILES,
-    MAX_PRODUCT_SESSIONS, MAX_PRODUCT_TEXT_BYTES, MAX_PRODUCT_WORKSPACES,
-    PreparedM1BrowserMigration, ProductApprovalPreference, ProductControl, ProductControlId,
-    ProductControlKind, ProductControlStatus, ProductErrorCode, ProductEvent, ProductEventKind,
-    ProductEventPage, ProductFollowupTurnClaim, ProductFork, ProductForkContext, ProductForkId,
-    ProductForkInheritedRun, ProductMessage, ProductMessageAttachmentRequest,
+    ClaimedTaskFire, CommitProductRunBinding, CreateProductControlRequest,
+    CreateProductForkRequest, CreateProductMessageRequest, CreateProductProviderProfileRequest,
+    CreateProductReviewRecord, CreateProductSessionRequest, CreateProductWorkspaceRequest,
+    CreateScheduledTaskRequest, DEFAULT_PRODUCT_MAX_STEPS, M1BrowserMigrationPreflight,
+    M1BrowserMigrationResponse, M1MigrationDisposition, M1MigrationIssue, M1MigrationIssueCode,
+    M1PreferencesBaseline, M1ProviderProfileIdMapping, M1SessionIdMapping, M1WorkspaceIdMapping,
+    MAX_PENDING_MESSAGES_PER_SESSION, MAX_PRODUCT_EVENT_PAGE, MAX_PRODUCT_EVENTS_RETAINED,
+    MAX_PRODUCT_FORK_INHERITED_RUNS, MAX_PRODUCT_MAX_STEPS, MAX_PRODUCT_MESSAGE_PAGE_LIMIT,
+    MAX_PRODUCT_PROVIDER_PROFILES, MAX_PRODUCT_SESSIONS, MAX_PRODUCT_TEXT_BYTES,
+    MAX_PRODUCT_WORKSPACES, PreparedM1BrowserMigration, ProductApprovalPreference, ProductControl,
+    ProductControlId, ProductControlKind, ProductControlStatus, ProductErrorCode, ProductEvent,
+    ProductEventKind, ProductEventPage, ProductFollowupTurnClaim, ProductFork, ProductForkContext,
+    ProductForkId, ProductForkInheritedRun, ProductMessage, ProductMessageAttachmentRequest,
     ProductMessageDelivery, ProductMessagePage, ProductMessagePageQuery, ProductMessageStatus,
     ProductMigrationReceiptId, ProductPreferences, ProductPricingAvailability,
     ProductProviderCredentialSource, ProductProviderProfile, ProductProviderProfileId,
     ProductProviderSelection, ProductProviderType, ProductReasoningPreference, ProductResumeHealth,
     ProductResumeHealthStatus, ProductReview, ProductReviewFinding, ProductReviewFindingsQuery,
     ProductReviewFindingsResponse, ProductReviewId, ProductReviewStatus, ProductRuntimeBinding,
-    ProductSession, ProductSessionContext, ProductSessionCursor, ProductSessionId,
-    ProductSessionModelConfig, ProductSessionOutcome, ProductSessionPage, ProductSessionPageQuery,
-    ProductSessionRecovery, ProductSessionRunBinding, ProductSessionRunModelView,
-    ProductSessionStatus, ProductStoreError, ProductThemePreference, ProductTurnClaim,
+    ProductScheduledTask, ProductScheduledTaskId, ProductSession, ProductSessionContext,
+    ProductSessionCursor, ProductSessionId, ProductSessionModelConfig, ProductSessionOutcome,
+    ProductSessionPage, ProductSessionPageQuery, ProductSessionRecovery, ProductSessionRunBinding,
+    ProductSessionRunModelView, ProductSessionStatus, ProductStoreError, ProductTaskRun,
+    ProductTaskRunId, ProductTaskRunStatus, ProductThemePreference, ProductTurnClaim,
     ProductTurnClaimId, ProductTurnControlFinish, ProductWorkspace, ProductWorkspaceId,
     ProductWorkspaceKind, RecoverProductSessionOwnership, SESSION_RANK_ARCHIVED, SESSION_RANK_LIVE,
-    UpdateProductPreferencesRequest, UpdateProductProviderProfileRequest,
+    TaskFireResolution, UpdateProductPreferencesRequest, UpdateProductProviderProfileRequest,
     UpdateProductSessionModelConfigRequest, UpdateProductSessionRequest,
-    VerifiedM1SessionRunBinding, VerifiedProductForkBoundary, m1_browser_migration_digest,
+    UpdateScheduledTaskRequest, VerifiedM1SessionRunBinding, VerifiedProductForkBoundary,
+    m1_browser_migration_digest,
 };
 
 use super::schema::{ProductDatabase, storage_error};
@@ -3883,6 +3885,642 @@ impl ProductRepository {
             reason,
         )
     }
+
+    pub(super) fn create_scheduled_task(
+        &self,
+        request: CreateScheduledTaskRequest,
+    ) -> Result<(ProductScheduledTask, bool), ProductStoreError> {
+        let prompt = request.prompt.trim();
+        validate_task_prompt(prompt)?;
+        let schedule = super::schedule::validate_schedule(&request.schedule)?;
+        let schedule_json = serde_json::to_string(&schedule).map_err(storage_error)?;
+        if let Some(key) = request.idempotency_key.as_deref()
+            && (key.is_empty() || key.len() > 128)
+        {
+            return Err(invalid("idempotency_key must be 1..128 characters"));
+        }
+
+        let mut connection = self.database.connect()?;
+        let transaction = immediate_transaction(&mut connection)?;
+        let session = get_session(&transaction, &request.product_session_id)?;
+
+        if let Some(key) = request.idempotency_key.as_deref()
+            && let Some(existing) = transaction
+                .query_row(
+                    r#"
+                    SELECT task_id, request_digest FROM product_scheduled_tasks
+                    WHERE product_session_id = ?1 AND idempotency_key = ?2
+                    "#,
+                    params![request.product_session_id.to_string(), key],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()
+                .map_err(storage_error)?
+        {
+            let digest = task_request_digest(prompt, &schedule_json, request.notify);
+            if existing.1 != digest {
+                return Err(ProductStoreError::new(
+                    ProductErrorCode::ProductControlConflict,
+                    "idempotency_key already exists with a different scheduled task",
+                ));
+            }
+            let task = get_scheduled_task_in_transaction(
+                &transaction,
+                &parse_product_id(&existing.0, "scheduled task id")?,
+            )?;
+            transaction.commit().map_err(storage_error)?;
+            return Ok((task, true));
+        }
+
+        let count: i64 = transaction
+            .query_row("SELECT COUNT(*) FROM product_scheduled_tasks", [], |row| {
+                row.get(0)
+            })
+            .map_err(storage_error)?;
+        if count >= super::schedule::MAX_SCHEDULED_TASKS {
+            return Err(ProductStoreError::new(
+                ProductErrorCode::ProductControlRejected,
+                "scheduled task catalog is full",
+            ));
+        }
+
+        let task_id = ProductScheduledTaskId::new();
+        let now = now_rfc3339();
+        let anchor = Utc::now();
+        // A `once` in the past is still unfired work: it becomes due immediately
+        // rather than being written off before it ever ran. Every other kind
+        // reports the first instant strictly after now.
+        let next_fire_at = match &schedule {
+            crate::ProductTaskSchedule::Once { at } => Some(normalized_task_instant(at)?),
+            _ => next_fire_text(&schedule, anchor, anchor)?,
+        };
+        let digest = task_request_digest(prompt, &schedule_json, request.notify);
+        transaction
+            .execute(
+                r#"
+                INSERT INTO product_scheduled_tasks(
+                    task_id, product_session_id, workspace_id, prompt, schedule_json,
+                    enabled, notify, revision, next_fire_at, idempotency_key,
+                    request_digest, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9, ?10, ?11, ?11)
+                "#,
+                params![
+                    task_id.to_string(),
+                    request.product_session_id.to_string(),
+                    session.workspace_id.to_string(),
+                    prompt,
+                    schedule_json,
+                    bool_to_db(request.enabled),
+                    bool_to_db(request.notify),
+                    next_fire_at,
+                    request.idempotency_key,
+                    digest,
+                    now,
+                ],
+            )
+            .map_err(storage_error)?;
+        let task = get_scheduled_task_in_transaction(&transaction, &task_id)?;
+        transaction.commit().map_err(storage_error)?;
+        Ok((task, false))
+    }
+
+    pub(super) fn list_scheduled_tasks(
+        &self,
+    ) -> Result<Vec<ProductScheduledTask>, ProductStoreError> {
+        let connection = self.database.connect()?;
+        let mut statement = connection
+            .prepare(
+                r#"
+                SELECT task_id, product_session_id, workspace_id, prompt, schedule_json,
+                       enabled, notify, revision, next_fire_at, last_fired_at,
+                       created_at, updated_at
+                FROM product_scheduled_tasks
+                ORDER BY created_at DESC, task_id ASC
+                "#,
+            )
+            .map_err(storage_error)?;
+        statement
+            .query_map([], raw_scheduled_task_from_row)
+            .map_err(storage_error)?
+            .map(|row| {
+                row.map_err(storage_error)
+                    .and_then(RawScheduledTask::into_product)
+            })
+            .collect()
+    }
+
+    pub(super) fn list_scheduled_tasks_for_session(
+        &self,
+        session_id: &ProductSessionId,
+    ) -> Result<Vec<ProductScheduledTask>, ProductStoreError> {
+        let connection = self.database.connect()?;
+        get_session(&connection, session_id)?;
+        let mut statement = connection
+            .prepare(
+                r#"
+                SELECT task_id, product_session_id, workspace_id, prompt, schedule_json,
+                       enabled, notify, revision, next_fire_at, last_fired_at,
+                       created_at, updated_at
+                FROM product_scheduled_tasks
+                WHERE product_session_id = ?1
+                ORDER BY created_at DESC, task_id ASC
+                "#,
+            )
+            .map_err(storage_error)?;
+        statement
+            .query_map(params![session_id.to_string()], raw_scheduled_task_from_row)
+            .map_err(storage_error)?
+            .map(|row| {
+                row.map_err(storage_error)
+                    .and_then(RawScheduledTask::into_product)
+            })
+            .collect()
+    }
+
+    pub(super) fn get_scheduled_task(
+        &self,
+        task_id: &ProductScheduledTaskId,
+    ) -> Result<ProductScheduledTask, ProductStoreError> {
+        let connection = self.database.connect()?;
+        get_scheduled_task_in_transaction(&connection, task_id)
+    }
+
+    pub(super) fn update_scheduled_task(
+        &self,
+        task_id: &ProductScheduledTaskId,
+        request: UpdateScheduledTaskRequest,
+    ) -> Result<ProductScheduledTask, ProductStoreError> {
+        let mut connection = self.database.connect()?;
+        let transaction = immediate_transaction(&mut connection)?;
+        let current = get_scheduled_task_in_transaction(&transaction, task_id)?;
+        if current.revision != request.expected_revision {
+            return Err(ProductStoreError::new(
+                ProductErrorCode::ProductRevisionConflict,
+                "scheduled task changed since it was read",
+            ));
+        }
+        let prompt = match request.prompt.as_deref() {
+            Some(value) => {
+                let trimmed = value.trim();
+                validate_task_prompt(trimmed)?;
+                trimmed.to_string()
+            }
+            None => current.prompt.clone(),
+        };
+        let schedule = match request.schedule.as_ref() {
+            Some(value) => super::schedule::validate_schedule(value)?,
+            None => current.schedule.clone(),
+        };
+        let schedule_json = serde_json::to_string(&schedule).map_err(storage_error)?;
+        let enabled = request.enabled.unwrap_or(current.enabled);
+        let notify = request.notify.unwrap_or(current.notify);
+        // `next_fire_at` is recomputed from the new spec and the store clock so a
+        // schedule edit takes effect at the next tick; a disabled task keeps a
+        // computed instant so the list can show when it *would* fire. A `once`
+        // in the past is still unfired work, same as at create.
+        let anchor = Utc::now();
+        let next_fire_at = match &schedule {
+            crate::ProductTaskSchedule::Once { at } => Some(normalized_task_instant(at)?),
+            _ => next_fire_text(&schedule, anchor, anchor)?,
+        };
+        let now = now_rfc3339();
+        let updated = transaction
+            .execute(
+                r#"
+                UPDATE product_scheduled_tasks
+                SET prompt = ?1, schedule_json = ?2, enabled = ?3, notify = ?4,
+                    revision = revision + 1, next_fire_at = ?5, updated_at = ?6
+                WHERE task_id = ?7 AND revision = ?8
+                "#,
+                params![
+                    prompt,
+                    schedule_json,
+                    bool_to_db(enabled),
+                    bool_to_db(notify),
+                    next_fire_at,
+                    now,
+                    task_id.to_string(),
+                    request.expected_revision as i64,
+                ],
+            )
+            .map_err(storage_error)?;
+        if updated == 0 {
+            // A concurrent update won the CAS after the check above.
+            return Err(ProductStoreError::new(
+                ProductErrorCode::ProductRevisionConflict,
+                "scheduled task changed since it was read",
+            ));
+        }
+        let task = get_scheduled_task_in_transaction(&transaction, task_id)?;
+        transaction.commit().map_err(storage_error)?;
+        Ok(task)
+    }
+
+    pub(super) fn delete_scheduled_task(
+        &self,
+        task_id: &ProductScheduledTaskId,
+    ) -> Result<(), ProductStoreError> {
+        let connection = self.database.connect()?;
+        let removed = connection
+            .execute(
+                "DELETE FROM product_scheduled_tasks WHERE task_id = ?1",
+                params![task_id.to_string()],
+            )
+            .map_err(storage_error)?;
+        if removed == 0 {
+            return Err(not_found("scheduled task was not found"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn list_task_runs(
+        &self,
+        task_id: &ProductScheduledTaskId,
+        limit: usize,
+    ) -> Result<Vec<ProductTaskRun>, ProductStoreError> {
+        let connection = self.database.connect()?;
+        get_scheduled_task_in_transaction(&connection, task_id)?;
+        let limit = i64::try_from(limit.clamp(1, super::schedule::MAX_TASK_RUN_HISTORY as usize))
+            .map_err(storage_error)?;
+        let mut statement = connection
+            .prepare(
+                r#"
+                SELECT run_id, task_id, product_session_id, fire_at, message_id,
+                       status, error, created_at, resolved_at
+                FROM product_task_runs
+                WHERE task_id = ?1
+                ORDER BY created_at DESC, run_id ASC
+                LIMIT ?2
+                "#,
+            )
+            .map_err(storage_error)?;
+        statement
+            .query_map(params![task_id.to_string(), limit], raw_task_run_from_row)
+            .map_err(storage_error)?
+            .map(|row| {
+                row.map_err(storage_error)
+                    .and_then(RawTaskRun::into_product)
+            })
+            .collect()
+    }
+
+    /// Claim every enabled task due at or before `now`.
+    ///
+    /// For each due row the claim does three things inside one transaction:
+    /// reserves the `task_runs` row keyed on `(task_id, fire_at)`, advances the
+    /// task's `next_fire_at` past `now`, and records `last_fired_at`. Because the
+    /// run row's uniqueness is on the scheduled instant rather than on the claim
+    /// attempt, a second tick that re-reads the same due task — or a restart that
+    /// lost the in-flight claim — finds the instant already reserved and produces
+    /// no second enqueue.
+    ///
+    /// `last_fired_at` is set at claim time so a task whose delivery is still
+    /// `pending` is not re-fired while its run resolves; the run row's status is
+    /// the authoritative delivery record.
+    pub(super) fn claim_due_task_fires(
+        &self,
+        now: &str,
+        limit: usize,
+    ) -> Result<Vec<ClaimedTaskFire>, ProductStoreError> {
+        let now_instant = parse_task_instant(now)?;
+        let limit = limit.clamp(1, super::schedule::MAX_TASK_FIRES_PER_TICK);
+        let mut connection = self.database.connect()?;
+        let transaction = immediate_transaction(&mut connection)?;
+        let due_rows = {
+            let mut statement = transaction
+                .prepare(
+                    r#"
+                    SELECT task_id, product_session_id, workspace_id, prompt, schedule_json,
+                           enabled, notify, revision, next_fire_at, last_fired_at,
+                           created_at, updated_at
+                    FROM product_scheduled_tasks
+                    WHERE enabled = 1 AND next_fire_at IS NOT NULL AND next_fire_at <= ?1
+                    ORDER BY next_fire_at ASC, task_id ASC
+                    LIMIT ?2
+                    "#,
+                )
+                .map_err(storage_error)?;
+            statement
+                .query_map(
+                    params![now, i64::try_from(limit).map_err(storage_error)?],
+                    raw_scheduled_task_from_row,
+                )
+                .map_err(storage_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(storage_error)?
+        };
+        let mut claimed = Vec::with_capacity(due_rows.len());
+        let now_text = now_rfc3339();
+        for raw in due_rows {
+            let task = raw.into_product()?;
+            let Some(fire_at) = task.next_fire_at.clone() else {
+                continue;
+            };
+            // Advance `next_fire_at` past `now` inside the claim transaction so a
+            // repeat scan sees the next instant, not this one. `next_fire_after`
+            // returns the first instant strictly after `now`.
+            let schedule = task.schedule.clone();
+            let anchor = parse_task_instant(&task.created_at)?;
+            let next = super::schedule::next_fire_after(&schedule, anchor, now_instant)
+                .map(|instant| instant.map(format_task_instant))?;
+            // `once` is exhausted by this fire; the schedule reports no later
+            // instant, which `next` already reflects as `None`.
+            transaction
+                .execute(
+                    r#"
+                    UPDATE product_scheduled_tasks
+                    SET next_fire_at = ?1, last_fired_at = ?2, updated_at = ?3
+                    WHERE task_id = ?4
+                    "#,
+                    params![next, fire_at, now_text, task.id.to_string()],
+                )
+                .map_err(storage_error)?;
+            let run_id = ProductTaskRunId::new();
+            transaction
+                .execute(
+                    r#"
+                    INSERT INTO product_task_runs(
+                        run_id, task_id, product_session_id, fire_at, status, created_at
+                    ) VALUES (?1, ?2, ?3, ?4, 'pending', ?5)
+                    "#,
+                    params![
+                        run_id.to_string(),
+                        task.id.to_string(),
+                        task.product_session_id.to_string(),
+                        fire_at,
+                        now_text,
+                    ],
+                )
+                .map_err(storage_error)?;
+            claimed.push(ClaimedTaskFire {
+                run_id,
+                task,
+                fire_at,
+            });
+        }
+        transaction.commit().map_err(storage_error)?;
+        Ok(claimed)
+    }
+
+    /// Resolve a claimed fire. A row already resolved is left alone so a crash
+    /// between commit and this call stays consistent.
+    pub(super) fn resolve_task_fire(
+        &self,
+        run_id: &ProductTaskRunId,
+        outcome: TaskFireResolution,
+    ) -> Result<(), ProductStoreError> {
+        let connection = self.database.connect()?;
+        let now = now_rfc3339();
+        let (status, message_id, error) = match outcome {
+            TaskFireResolution::Enqueued { message_id } => {
+                ("enqueued", Some(message_id.to_string()), None)
+            }
+            TaskFireResolution::Failed { error } => {
+                // A resolve failure reason is bounded and secret-free: it is the
+                // store/API error text, never the prompt.
+                let bounded: String = error.chars().take(512).collect();
+                ("failed", None, Some(bounded))
+            }
+        };
+        connection
+            .execute(
+                r#"
+                UPDATE product_task_runs
+                SET status = ?1, message_id = COALESCE(?2, message_id),
+                    error = ?3, resolved_at = ?4
+                WHERE run_id = ?5 AND status = 'pending'
+                "#,
+                params![status, message_id, error, now, run_id.to_string()],
+            )
+            .map_err(storage_error)?;
+        Ok(())
+    }
+
+    /// Reserve a `task_runs` row for a manually-triggered fire.
+    ///
+    /// `INSERT OR IGNORE` against the `(task_id, fire_at)` uniqueness makes a
+    /// manual fire that lands on a scheduled instant the *same* run rather than
+    /// a second one: the existing row's id is returned either way, so a manual
+    /// `run-now` and a scheduled tick can never enqueue two messages for one
+    /// instant.
+    pub(super) fn reserve_task_fire(
+        &self,
+        task_id: &ProductScheduledTaskId,
+        fire_at: &str,
+    ) -> Result<ProductTaskRunId, ProductStoreError> {
+        let connection = self.database.connect()?;
+        let task = get_scheduled_task_in_transaction(&connection, task_id)?;
+        let now = now_rfc3339();
+        connection
+            .execute(
+                r#"
+                INSERT OR IGNORE INTO product_task_runs(
+                    run_id, task_id, product_session_id, fire_at, status, created_at
+                ) VALUES (?1, ?2, ?3, ?4, 'pending', ?5)
+                "#,
+                params![
+                    ProductTaskRunId::new().to_string(),
+                    task_id.to_string(),
+                    task.product_session_id.to_string(),
+                    fire_at,
+                    now,
+                ],
+            )
+            .map_err(storage_error)?;
+        connection
+            .query_row(
+                "SELECT run_id FROM product_task_runs WHERE task_id = ?1 AND fire_at = ?2",
+                params![task_id.to_string(), fire_at],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(storage_error)
+            .and_then(|value| parse_product_id(&value, "task run id"))
+    }
+}
+
+/// Boolean columns are `INTEGER` in SQLite; this is the one place the Rust
+/// `bool` crosses into storage so the mapping cannot drift.
+fn bool_to_db(value: bool) -> i64 {
+    i64::from(value)
+}
+
+fn validate_task_prompt(prompt: &str) -> Result<(), ProductStoreError> {
+    if prompt.is_empty() {
+        return Err(invalid("scheduled task prompt must not be empty"));
+    }
+    if prompt.len() > super::schedule::MAX_TASK_PROMPT_BYTES {
+        return Err(invalid("scheduled task prompt exceeds the 32KiB limit"));
+    }
+    if prompt.chars().any(char::is_control) {
+        // Allow the whitespace a multi-line instruction needs; reject the rest.
+        if prompt
+            .chars()
+            .any(|c| char::is_control(c) && !matches!(c, '\n' | '\r' | '\t'))
+        {
+            return Err(invalid("scheduled task prompt contains control characters"));
+        }
+    }
+    Ok(())
+}
+
+/// The idempotency digest of a create request: the request body minus the key,
+/// so a replay with a different prompt, schedule, or notify flag is a conflict.
+fn task_request_digest(prompt: &str, schedule_json: &str, notify: bool) -> String {
+    rove_foundation::prompt_metadata::stable_hash(&format!(
+        "prompt:{}:{}:schedule:{}:notify:{}",
+        prompt.len(),
+        prompt,
+        schedule_json,
+        u8::from(notify)
+    ))
+}
+
+/// `next_fire_at` as the RFC3339 text the column stores, or `None` when the
+/// schedule has no further instant.
+fn next_fire_text(
+    schedule: &crate::ProductTaskSchedule,
+    anchor: chrono::DateTime<Utc>,
+    after: chrono::DateTime<Utc>,
+) -> Result<Option<String>, ProductStoreError> {
+    super::schedule::next_fire_after(schedule, anchor, after)
+        .map(|instant| instant.map(format_task_instant))
+}
+
+fn format_task_instant(instant: chrono::DateTime<Utc>) -> String {
+    instant.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// An RFC3339 instant normalized to the stored UTC form.
+fn normalized_task_instant(value: &str) -> Result<String, ProductStoreError> {
+    parse_task_instant(value).map(format_task_instant)
+}
+
+fn parse_task_instant(value: &str) -> Result<chrono::DateTime<Utc>, ProductStoreError> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .map(|instant| instant.with_timezone(&Utc))
+        .map_err(|_| storage_error("persisted scheduled task instant is invalid"))
+}
+
+fn get_scheduled_task_in_transaction(
+    connection: &Connection,
+    task_id: &ProductScheduledTaskId,
+) -> Result<ProductScheduledTask, ProductStoreError> {
+    connection
+        .query_row(
+            r#"
+            SELECT task_id, product_session_id, workspace_id, prompt, schedule_json,
+                   enabled, notify, revision, next_fire_at, last_fired_at,
+                   created_at, updated_at
+            FROM product_scheduled_tasks WHERE task_id = ?1
+            "#,
+            params![task_id.to_string()],
+            raw_scheduled_task_from_row,
+        )
+        .optional()
+        .map_err(storage_error)?
+        .ok_or_else(|| not_found("scheduled task was not found"))?
+        .into_product()
+}
+
+#[derive(Debug)]
+struct RawScheduledTask {
+    task_id: String,
+    product_session_id: String,
+    workspace_id: String,
+    prompt: String,
+    schedule_json: String,
+    enabled: i64,
+    notify: i64,
+    revision: i64,
+    next_fire_at: Option<String>,
+    last_fired_at: Option<String>,
+    created_at: String,
+    updated_at: String,
+}
+
+impl RawScheduledTask {
+    fn into_product(self) -> Result<ProductScheduledTask, ProductStoreError> {
+        let schedule: crate::ProductTaskSchedule = serde_json::from_str(&self.schedule_json)
+            .map_err(|_| storage_error("persisted scheduled task spec is invalid"))?;
+        Ok(ProductScheduledTask {
+            id: parse_product_id(&self.task_id, "scheduled task id")?,
+            product_session_id: parse_product_id(&self.product_session_id, "product session id")?,
+            workspace_id: parse_product_id(&self.workspace_id, "workspace id")?,
+            prompt: self.prompt,
+            schedule,
+            enabled: self.enabled != 0,
+            notify: self.notify != 0,
+            revision: u64::try_from(self.revision)
+                .map_err(|_| storage_error("persisted scheduled task revision is invalid"))?,
+            next_fire_at: self.next_fire_at,
+            last_fired_at: self.last_fired_at,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        })
+    }
+}
+
+fn raw_scheduled_task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawScheduledTask> {
+    Ok(RawScheduledTask {
+        task_id: row.get(0)?,
+        product_session_id: row.get(1)?,
+        workspace_id: row.get(2)?,
+        prompt: row.get(3)?,
+        schedule_json: row.get(4)?,
+        enabled: row.get(5)?,
+        notify: row.get(6)?,
+        revision: row.get(7)?,
+        next_fire_at: row.get(8)?,
+        last_fired_at: row.get(9)?,
+        created_at: row.get(10)?,
+        updated_at: row.get(11)?,
+    })
+}
+
+#[derive(Debug)]
+struct RawTaskRun {
+    run_id: String,
+    task_id: String,
+    product_session_id: String,
+    fire_at: String,
+    message_id: Option<String>,
+    status: String,
+    error: Option<String>,
+    created_at: String,
+    resolved_at: Option<String>,
+}
+
+impl RawTaskRun {
+    fn into_product(self) -> Result<ProductTaskRun, ProductStoreError> {
+        Ok(ProductTaskRun {
+            id: parse_product_id(&self.run_id, "task run id")?,
+            task_id: parse_product_id(&self.task_id, "scheduled task id")?,
+            product_session_id: parse_product_id(&self.product_session_id, "product session id")?,
+            fire_at: self.fire_at,
+            message_id: self
+                .message_id
+                .map(|value| parse_product_id(&value, "message id"))
+                .transpose()?,
+            status: ProductTaskRunStatus::from_db(&self.status)?,
+            error: self.error,
+            created_at: self.created_at,
+            resolved_at: self.resolved_at,
+        })
+    }
+}
+
+fn raw_task_run_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawTaskRun> {
+    Ok(RawTaskRun {
+        run_id: row.get(0)?,
+        task_id: row.get(1)?,
+        product_session_id: row.get(2)?,
+        fire_at: row.get(3)?,
+        message_id: row.get(4)?,
+        status: row.get(5)?,
+        error: row.get(6)?,
+        created_at: row.get(7)?,
+        resolved_at: row.get(8)?,
+    })
 }
 
 fn followup_claim_session_id(

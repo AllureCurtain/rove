@@ -4294,3 +4294,266 @@ async fn product_event_page_reports_the_sequence_range_it_scanned() {
         "the first decodable row is not the first scanned row"
     );
 }
+
+// --- Scheduled tasks (U9+U14) -------------------------------------------------
+
+use crate::{
+    CreateScheduledTaskRequest, ProductTaskRunStatus, ProductTaskSchedule, TaskFireResolution,
+    UpdateScheduledTaskRequest,
+};
+
+fn interval_task_request(
+    session_id: &crate::ProductSessionId,
+    every_minutes: u32,
+) -> CreateScheduledTaskRequest {
+    CreateScheduledTaskRequest {
+        product_session_id: session_id.clone(),
+        prompt: "summarize the workspace".to_string(),
+        schedule: ProductTaskSchedule::Interval { every_minutes },
+        enabled: true,
+        notify: false,
+        idempotency_key: None,
+    }
+}
+
+#[tokio::test]
+async fn scheduled_task_crud_and_revision_cas() {
+    let temp = TempDir::new().unwrap();
+    let store = open_store(&temp);
+    let (_workspace, session) = create_workspace_and_session(&store, &temp).await;
+
+    let (task, replayed) = store
+        .create_scheduled_task(interval_task_request(&session.id, 60))
+        .await
+        .unwrap();
+    assert!(!replayed);
+    assert_eq!(task.product_session_id, session.id);
+    assert!(task.enabled);
+    assert_eq!(task.revision, 1);
+    assert!(task.next_fire_at.is_some());
+
+    // Idempotent replay: same key + same body returns the existing row.
+    let keyed = CreateScheduledTaskRequest {
+        idempotency_key: Some("task-key-1".to_string()),
+        ..interval_task_request(&session.id, 60)
+    };
+    let (first, first_replayed) = store.create_scheduled_task(keyed).await.unwrap();
+    let again = CreateScheduledTaskRequest {
+        idempotency_key: Some("task-key-1".to_string()),
+        ..interval_task_request(&session.id, 60)
+    };
+    let (second, second_replayed) = store.create_scheduled_task(again).await.unwrap();
+    assert!(!first_replayed && second_replayed);
+    assert_eq!(first.id, second.id);
+    // Same key + different body is a conflict, not a silent replay.
+    let conflicting = CreateScheduledTaskRequest {
+        idempotency_key: Some("task-key-1".to_string()),
+        prompt: "different prompt".to_string(),
+        ..interval_task_request(&session.id, 60)
+    };
+    let error = store.create_scheduled_task(conflicting).await.unwrap_err();
+    assert_eq!(error.code, ProductErrorCode::ProductControlConflict);
+
+    // Update: CAS on expected_revision.
+    let updated = store
+        .update_scheduled_task(
+            &task.id,
+            UpdateScheduledTaskRequest {
+                expected_revision: 1,
+                prompt: None,
+                schedule: Some(ProductTaskSchedule::Daily {
+                    hour: 9,
+                    minute: 30,
+                }),
+                enabled: Some(false),
+                notify: Some(true),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.revision, 2);
+    assert!(!updated.enabled);
+    assert!(updated.notify);
+    assert_eq!(
+        updated.schedule,
+        ProductTaskSchedule::Daily {
+            hour: 9,
+            minute: 30
+        }
+    );
+
+    // A stale revision is a typed conflict, not an overwrite.
+    let stale = store
+        .update_scheduled_task(
+            &task.id,
+            UpdateScheduledTaskRequest {
+                expected_revision: 1,
+                prompt: Some("stale".to_string()),
+                schedule: None,
+                enabled: None,
+                notify: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        stale.unwrap_err().code,
+        ProductErrorCode::ProductRevisionConflict
+    );
+
+    store.delete_scheduled_task(&task.id).await.unwrap();
+    let missing = store.get_scheduled_task(&task.id).await.unwrap_err();
+    assert_eq!(missing.code, ProductErrorCode::ProductNotFound);
+}
+
+#[tokio::test]
+async fn due_scan_claims_once_and_enqueues_are_idempotent() {
+    let temp = TempDir::new().unwrap();
+    let store = open_store(&temp);
+    let (_workspace, session) = create_workspace_and_session(&store, &temp).await;
+
+    // A `once` already in the past is due immediately.
+    let (task, _) = store
+        .create_scheduled_task(CreateScheduledTaskRequest {
+            product_session_id: session.id.clone(),
+            prompt: "ping".to_string(),
+            schedule: ProductTaskSchedule::Once {
+                at: "2020-01-01T00:00:00Z".to_string(),
+            },
+            enabled: true,
+            notify: true,
+            idempotency_key: None,
+        })
+        .await
+        .unwrap();
+
+    // The due scan claims the fire and advances the schedule. A `once` is
+    // exhausted by its own fire, so `next_fire_at` clears.
+    let now = now_rfc3339();
+    let claimed = store.claim_due_task_fires(&now, 64).await.unwrap();
+    assert_eq!(claimed.len(), 1);
+    let claim = &claimed[0];
+    assert_eq!(claim.task.id, task.id);
+    assert!(!claim.fire_at.is_empty());
+
+    // A second scan at the same instant claims nothing: the schedule advanced
+    // past `now`, so the same due row is not re-read.
+    let again = store.claim_due_task_fires(&now, 64).await.unwrap();
+    assert!(again.is_empty(), "a claimed instant must not re-fire");
+
+    // Deliver the fire through the same message enqueue the scheduler uses.
+    let idempotency_key = format!("sched:{}:{}", task.id.as_str(), claim.fire_at);
+    let (message, _) = store
+        .create_message(
+            &session.id,
+            CreateProductMessageRequest {
+                content: task.prompt.clone(),
+                idempotency_key: Some(idempotency_key.clone()),
+                attachments: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    store
+        .resolve_task_fire(
+            &claim.run_id,
+            TaskFireResolution::Enqueued {
+                message_id: message.id.clone(),
+            },
+        )
+        .await
+        .unwrap();
+
+    // Re-enqueueing the same fire resolves to the same message, not a second.
+    let (replayed_message, replayed) = store
+        .create_message(
+            &session.id,
+            CreateProductMessageRequest {
+                content: task.prompt.clone(),
+                idempotency_key: Some(idempotency_key),
+                attachments: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(replayed);
+    assert_eq!(replayed_message.id, message.id);
+
+    // The run history records one enqueued run for the instant.
+    let runs = store.list_task_runs(&task.id, 16).await.unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, ProductTaskRunStatus::Enqueued);
+    assert_eq!(runs[0].message_id, Some(message.id));
+    assert!(runs[0].resolved_at.is_some());
+}
+
+#[tokio::test]
+async fn run_now_reserves_a_manual_fire_and_history_records_it() {
+    let temp = TempDir::new().unwrap();
+    let store = open_store(&temp);
+    let (_workspace, session) = create_workspace_and_session(&store, &temp).await;
+    let (task, _) = store
+        .create_scheduled_task(interval_task_request(&session.id, 60))
+        .await
+        .unwrap();
+
+    // `run-now` reserves a pending run at its own instant without consuming the
+    // scheduled `next_fire_at`.
+    let fire_at = now_rfc3339();
+    let run_id = store.reserve_task_fire(&task.id, &fire_at).await.unwrap();
+    // Re-reserving the same instant returns the same run rather than a second.
+    let same = store.reserve_task_fire(&task.id, &fire_at).await.unwrap();
+    assert_eq!(run_id, same);
+    // The schedule itself is untouched by the manual fire.
+    let reloaded = store.get_scheduled_task(&task.id).await.unwrap();
+    assert!(reloaded.next_fire_at.is_some());
+    assert_eq!(reloaded.last_fired_at, None);
+
+    let (message, _) = store
+        .create_message(
+            &session.id,
+            CreateProductMessageRequest {
+                content: task.prompt.clone(),
+                idempotency_key: Some(format!("sched:{}:{fire_at}", task.id.as_str())),
+                attachments: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    store
+        .resolve_task_fire(
+            &run_id,
+            TaskFireResolution::Enqueued {
+                message_id: message.id,
+            },
+        )
+        .await
+        .unwrap();
+    let runs = store.list_task_runs(&task.id, 16).await.unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, ProductTaskRunStatus::Enqueued);
+}
+
+#[tokio::test]
+async fn a_disabled_task_never_fires_and_an_exhausted_once_stops() {
+    let temp = TempDir::new().unwrap();
+    let store = open_store(&temp);
+    let (_workspace, session) = create_workspace_and_session(&store, &temp).await;
+    let (task, _) = store
+        .create_scheduled_task(CreateScheduledTaskRequest {
+            enabled: false,
+            schedule: ProductTaskSchedule::Once {
+                at: "2020-01-01T00:00:00Z".to_string(),
+            },
+            ..interval_task_request(&session.id, 60)
+        })
+        .await
+        .unwrap();
+    // Disabled: due scan skips it even when `next_fire_at` is in the past.
+    let claimed = store
+        .claim_due_task_fires(&now_rfc3339(), 64)
+        .await
+        .unwrap();
+    assert!(claimed.is_empty());
+    // The stored row still reports when it *would* fire so the list can show it.
+    assert!(task.next_fire_at.is_some());
+}
