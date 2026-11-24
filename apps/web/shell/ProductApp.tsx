@@ -73,6 +73,9 @@ import {
   type CommandPaletteAction,
   type CommandPaletteEntry,
 } from "./command-palette";
+import { ShortcutHelpOverlay } from "./ShortcutHelpOverlay";
+import { buildShortcutHelpGroups } from "./shortcut-help";
+import { useSendKeyPreference } from "../state/use-send-key";
 import { ProductSearchView } from "../search/ProductSearchView";
 import { SessionMessageSearchPanel } from "../search/SessionMessageSearchPanel";
 import { routePrefetchTargets } from "./route-prefetch";
@@ -87,6 +90,7 @@ import type { ToastTarget } from "./toast/toast-store";
 import { matchKeyboardShortcut } from "../settings/keyboard-settings-model";
 import { useKeybindingOverrides } from "../settings/use-keybinding-overrides";
 import {
+  isEditableShortcutTarget,
   KEYBOARD_SHORTCUTS,
   type KeyboardShortcutActionId,
 } from "../settings/keyboard-settings-model";
@@ -248,6 +252,10 @@ function ServerProductApp({ draftStore }: {
   const peekCloseTimerRef = useRef<number | null>(null);
   // The command palette is shell chrome: open state only, the entries are data.
   const [commandOpen, setCommandOpen] = useState(false);
+  // The `?` cheat sheet is the same kind of chrome: open state only, rows are
+  // derived from the shortcut registry when it renders.
+  const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
+  const sendKey = useSendKeyPreference();
   // Evidence export is a per-session action on the rail's session menu
   // (design §8/A11): it opens a modal instead of occupying a work-panel tab.
   const [exportSessionId, setExportSessionId] = useState<string | null>(null);
@@ -1405,6 +1413,20 @@ function ServerProductApp({ draftStore }: {
 
   useEffect(() => {
     function handleShortcut(event: KeyboardEvent) {
+      // The cheat sheet is not a bindable action, so `?` is matched here rather
+      // than inside `matchKeyboardShortcut`: Shift+/ on a US layout reports
+      // `event.key === "?"` and must not fire while typing in the composer.
+      if (
+        event.key === "?" &&
+        !event.defaultPrevented &&
+        !event.repeat &&
+        !event.isComposing &&
+        !isEditableShortcutTarget(event.target)
+      ) {
+        event.preventDefault();
+        setShortcutHelpOpen((open) => !open);
+        return;
+      }
       const shortcut = matchKeyboardShortcut(event, keybindingOverridesRef.current);
       if (!shortcut) {
         return;
@@ -1425,6 +1447,13 @@ function ServerProductApp({ draftStore }: {
     server.catalogMutationBusy,
     panel,
   ]);
+
+  // The cheat sheet's rows re-resolve whenever the stored overrides or the
+  // send-key preference change, so a re-bound chord is shown as it actually is.
+  const shortcutHelpGroups = useMemo(
+    () => buildShortcutHelpGroups(keybindingOverrides, sendKey),
+    [keybindingOverrides, sendKey],
+  );
 
   const commandLabels = useMemo<CommandPaletteLabels>(
     () => ({
@@ -1487,6 +1516,14 @@ function ServerProductApp({ draftStore }: {
       title: t("commandPalette.actionToggleTheme"),
       order: entries.length,
       action: { kind: "toggle-theme" },
+    });
+    entries.push({
+      id: "action:keyboard-shortcuts",
+      groupKey: "actions",
+      title: t("commandPalette.actionKeyboardShortcuts"),
+      subtitle: "?",
+      order: entries.length,
+      action: { kind: "keyboard-shortcuts" },
     });
     // R7: the search surfaces are commands, not a result list inside the
     // palette. A bounded page, a refused term and a missing session each need a
@@ -1599,6 +1636,9 @@ function ServerProductApp({ draftStore }: {
         return;
       case "search-all":
         setSearchOverlay("all");
+        return;
+      case "keyboard-shortcuts":
+        setShortcutHelpOpen(true);
         return;
     }
   }
@@ -2326,6 +2366,11 @@ function ServerProductApp({ draftStore }: {
         labels={commandLabels}
         onAction={handleCommandAction}
         onClose={() => setCommandOpen(false)}
+      />
+      <ShortcutHelpOverlay
+        open={shortcutHelpOpen}
+        groups={shortcutHelpGroups}
+        onClose={() => setShortcutHelpOpen(false)}
       />
     </div>
   );

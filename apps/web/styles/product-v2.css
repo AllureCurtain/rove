@@ -6102,8 +6102,80 @@ body.is-resizing-column .product-app-frame[data-ui-version="v2"] .product-sideba
   font-size: 13px;
 }
 
+/* Shortcut cheat sheet (`?`): the same modal contract as the export dialog —
+   a centred card over the shared backdrop — with a two-column keys/action
+   list grouped the way the rows arrive. */
+.product-app-frame[data-ui-version="v2"] .shortcut-help {
+  width: min(520px, 100%);
+  max-height: min(70vh, 560px);
+  overflow-y: auto;
+  animation: command-palette-in var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.product-app-frame[data-ui-version="v2"] .shortcut-help__groups {
+  display: grid;
+  gap: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .shortcut-help__group-title {
+  margin: 0 0 6px;
+  color: var(--v2-ink-3);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.product-app-frame[data-ui-version="v2"] .shortcut-help__rows {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .shortcut-help__row {
+  display: grid;
+  grid-template-columns: minmax(120px, auto) 1fr;
+  align-items: baseline;
+  gap: 12px;
+  padding: 5px 8px;
+  border-radius: var(--v2-radius-sm);
+}
+
+.product-app-frame[data-ui-version="v2"] .shortcut-help__keys {
+  margin: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .shortcut-help__keys kbd {
+  border-radius: var(--v2-radius-xs);
+  background: var(--v2-surface-sunken);
+  color: var(--v2-ink-2);
+  font-size: 11px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+
+.product-app-frame[data-ui-version="v2"] .shortcut-help__action {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .shortcut-help__action strong {
+  color: var(--v2-ink);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.product-app-frame[data-ui-version="v2"] .shortcut-help__action span {
+  color: var(--v2-ink-3);
+  font-size: 11px;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .product-app-frame[data-ui-version="v2"] .command-palette {
+  .product-app-frame[data-ui-version="v2"] .command-palette,
+  .product-app-frame[data-ui-version="v2"] .shortcut-help {
     animation: none;
   }
 }

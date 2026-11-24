@@ -47,7 +47,9 @@ export type CommandPaletteAction =
    * would hide exactly those answers.
    */
   | { kind: "search-session-messages" }
-  | { kind: "search-all" };
+  | { kind: "search-all" }
+  /** The `?` cheat sheet: the palette opens it instead of listing keys itself. */
+  | { kind: "keyboard-shortcuts" };
 
 export interface CommandPaletteEntry {
   /** Globally stable: selection is anchored here, never on a list index. */
