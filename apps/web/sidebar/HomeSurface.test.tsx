@@ -49,6 +49,7 @@ const SESSIONS: SessionRecord[] = [
     hasDurableTurn: true,
     lastOutcome: "success",
     lastOutcomeAt: "2026-10-04T09:30:00Z",
+    tags: [],
   },
 ];
 

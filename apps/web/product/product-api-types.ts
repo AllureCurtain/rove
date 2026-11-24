@@ -337,6 +337,12 @@ export const MAX_PRODUCT_ANNOTATION_QUOTE_BYTES = 4_000;
 export const MAX_PRODUCT_ANNOTATION_NOTE_BYTES = 4_000;
 export const MAX_PRODUCT_ANNOTATION_ENTRY_ID_BYTES = 512;
 
+/** Longest tag the server stores after normalization (U13). */
+export const MAX_PRODUCT_SESSION_TAG_BYTES = 64;
+
+/** Tags one session may carry; the write is a whole-set replace. */
+export const MAX_PRODUCT_SESSION_TAGS_PER_SESSION = 32;
+
 // ---- Wire contract types: aliases of the generated OpenAPI schemas ----
 
 export type ProductWorkspaceId = Schema<"ProductWorkspaceId">;
@@ -521,6 +527,8 @@ export type ProductMessageAnnotation = Schema<"ProductMessageAnnotation">;
 export type ProductMessageAnnotationsResponse = Schema<"ProductMessageAnnotationsResponse">;
 export type CreateProductMessageAnnotationRequest = Schema<"CreateProductMessageAnnotationRequest">;
 export type UpdateProductMessageAnnotationRequest = Schema<"UpdateProductMessageAnnotationRequest">;
+export type ProductSessionTagsResponse = Schema<"ProductSessionTagsResponse">;
+export type SetProductSessionTagsRequest = Schema<"SetProductSessionTagsRequest">;
 
 // ---- Const arrays asserted exact against their generated unions ----
 type _AssertPRODUCT_SESSION_STATUSESExact = AssertExact<
@@ -2653,4 +2661,58 @@ export function parseUpdateProductMessageAnnotationRequest(
     }),
   );
   return request;
+}
+
+/**
+ * Normalize one tag the way the server does (trim + lowercase). Returns `null`
+ * for a tag the store would refuse, so callers can reject before the request
+ * leaves rather than after a 400 — same rule `searchPageQuery` applies.
+ */
+export function normalizeSessionTag(value: string): string | null {
+  const tag = value.trim().toLocaleLowerCase();
+  if (!tag) {
+    return null;
+  }
+  if (new TextEncoder().encode(tag).length > MAX_PRODUCT_SESSION_TAG_BYTES) {
+    return null;
+  }
+  if (/[\u0000-\u001f\u007f-\u009f]/u.test(tag)) {
+    return null;
+  }
+  return tag;
+}
+
+/**
+ * Whole-set replace request. The set is deduplicated and sorted client-side to
+ * the canonical stored form, so the outgoing body is already what the server
+ * would write back — an idempotent retry is byte-identical.
+ */
+export function parseSetProductSessionTagsRequest(
+  value: unknown,
+  path = "set session tags request",
+): SetProductSessionTagsRequest {
+  const record = expectRecord(value, path);
+  expectOnlyKeys(record, ["tags"], path);
+  const raw = expectArray(
+    record.tags,
+    `${path}.tags`,
+    (item, itemPath) =>
+      expectString(item, itemPath, {
+        nonEmpty: true,
+        noControlCharacters: true,
+      }),
+    MAX_PRODUCT_SESSION_TAGS_PER_SESSION,
+  );
+  const tags: string[] = [];
+  for (const item of raw) {
+    const tag = normalizeSessionTag(item);
+    if (tag === null) {
+      return schemaError(`${path}.tags`, "normalized, non-empty tags of at most 64 bytes");
+    }
+    if (!tags.includes(tag)) {
+      tags.push(tag);
+    }
+  }
+  tags.sort();
+  return { tags };
 }

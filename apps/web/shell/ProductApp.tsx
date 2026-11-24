@@ -110,6 +110,7 @@ import { createSettingsPlatformClient } from "../settings/settings-platform-clie
 import { HomeSurface } from "../sidebar/HomeSurface";
 import { sessionSubtitle } from "../sidebar/session-labels";
 import { SessionRail } from "../sidebar/SessionRail";
+import { ManageSessionsOverlay } from "../sidebar/ManageSessionsOverlay";
 import {
   findSession,
   findWorkspace,
@@ -267,6 +268,9 @@ function ServerProductApp({ draftStore }: {
   // The `?` cheat sheet is the same kind of chrome: open state only, rows are
   // derived from the shortcut registry when it renders.
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
+  // U13: the manage-sessions overlay is the same kind of chrome — the rail's
+  // toolbar and the palette both just flip this flag.
+  const [manageSessionsOpen, setManageSessionsOpen] = useState(false);
   const sendKey = useSendKeyPreference();
   // Evidence export is a per-session action on the rail's session menu
   // (design §8/A11): it opens a modal instead of occupying a work-panel tab.
@@ -1688,6 +1692,13 @@ function ServerProductApp({ draftStore }: {
       order: entries.length,
       action: { kind: "keyboard-shortcuts" },
     });
+    entries.push({
+      id: "action:manage-sessions",
+      groupKey: "actions",
+      title: t("commandPalette.actionManageSessions"),
+      order: entries.length,
+      action: { kind: "manage-sessions" },
+    });
     // R7: the search surfaces are commands, not a result list inside the
     // palette. A bounded page, a refused term and a missing session each need a
     // state of their own, so the palette only opens the surface that can show
@@ -1802,6 +1813,9 @@ function ServerProductApp({ draftStore }: {
         return;
       case "keyboard-shortcuts":
         setShortcutHelpOpen(true);
+        return;
+      case "manage-sessions":
+        setManageSessionsOpen(true);
         return;
     }
   }
@@ -2031,6 +2045,17 @@ function ServerProductApp({ draftStore }: {
                 .setSessionArchived(sessionId, archived)
                 .catch(() => undefined)
             }
+            onSetSessionTags={async (sessionId, tags) => {
+              try {
+                await server.setSessionTags(sessionId, tags);
+                return true;
+              } catch {
+                // The hook surfaces the failure through catalogError; the
+                // popover keeps the stored chips.
+                return false;
+              }
+            }}
+            onManageSessions={() => setManageSessionsOpen(true)}
             onDeleteSession={handleDeleteSession}
             onBranchSession={(sessionId) => void handleBranchSession(sessionId)}
             onExportSession={(session) => setExportSessionId(session.id)}
@@ -2567,6 +2592,28 @@ function ServerProductApp({ draftStore }: {
         open={shortcutHelpOpen}
         groups={shortcutHelpGroups}
         onClose={() => setShortcutHelpOpen(false)}
+      />
+      <ManageSessionsOverlay
+        open={manageSessionsOpen}
+        sessions={server.catalog.sessions}
+        workspaces={server.catalog.workspaces}
+        busy={server.catalogMutationBusy}
+        onClose={() => setManageSessionsOpen(false)}
+        onSelectSession={(workspaceId, sessionId) =>
+          routing.navigateSession(workspaceId, sessionId)
+        }
+        onArchive={(sessionId, archived) =>
+          server.setSessionArchived(sessionId, archived)
+        }
+        onDelete={async (sessionId) => {
+          await handleDeleteSession(sessionId);
+        }}
+        onSetTags={(sessionId, tags) =>
+          server
+            .setSessionTags(sessionId, tags)
+            .then(() => true)
+            .catch(() => false)
+        }
       />
     </div>
   );

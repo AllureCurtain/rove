@@ -61,6 +61,12 @@ export interface SessionRecord {
    */
   lastOutcome?: SessionOutcome | null;
   lastOutcomeAt?: string | null;
+  /**
+   * Durable server-side tags (U13), normalized. Empty when the session carries
+   * none. Never persisted to localStorage by the client — the catalog refreshes
+   * from the API, so a stale local copy could not disagree with the store.
+   */
+  tags: string[];
 }
 
 export interface ProviderProfileRecord {
@@ -152,6 +158,7 @@ export function fromProductSession(session: ProductSession): SessionRecord {
     hasDurableTurn: session.runtime_binding !== undefined,
     lastOutcome: session.last_outcome ?? null,
     lastOutcomeAt: session.last_outcome_at ?? null,
+    tags: session.tags ?? [],
   };
 }
 

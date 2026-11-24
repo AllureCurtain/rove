@@ -31,6 +31,7 @@ const baseSession: SessionRecord = {
   status: "idle",
   archived: false,
   hasDurableTurn: false,
+  tags: [],
 };
 
 const profile: ProviderProfileRecord = {

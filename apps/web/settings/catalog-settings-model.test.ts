@@ -48,6 +48,7 @@ const sessions: SessionRecord[] = [
     createdAt: "2026-07-25T00:00:00.000Z",
     updatedAt: "2026-07-25T01:00:00.000Z",
     hasDurableTurn: false,
+    tags: [],
   },
   {
     id: "sess_new",
@@ -61,6 +62,7 @@ const sessions: SessionRecord[] = [
     activeRunId: "run-secret",
     runtimeOrdinal: 3,
     hasDurableTurn: true,
+    tags: [],
   },
   {
     id: "sess_orphan",
@@ -71,6 +73,7 @@ const sessions: SessionRecord[] = [
     createdAt: "2026-07-24T00:00:00.000Z",
     updatedAt: "2026-07-24T01:00:00.000Z",
     hasDurableTurn: true,
+    tags: [],
   },
 ];
 

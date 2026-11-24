@@ -10,11 +10,18 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
+  ChevronLeftIcon,
+  Cross2Icon,
   DotsHorizontalIcon,
   DrawingPinFilledIcon,
+  PlusIcon,
 } from "@radix-ui/react-icons";
 
 import { useCopy } from "../copy/CopyProvider";
+import {
+  MAX_PRODUCT_SESSION_TAGS_PER_SESSION,
+  normalizeSessionTag,
+} from "../product/product-api-types";
 import { useArmedDelete } from "../shell/use-armed-delete";
 import type { SessionRecord, WorkspaceRecord } from "../state/product-types";
 import { sessionHref } from "../state/product-route";
@@ -41,6 +48,12 @@ export interface SessionRowActions {
   onArchive: (sessionId: string, archived: boolean) => void;
   onDelete: (sessionId: string) => void;
   onBranch: (sessionId: string) => void;
+  /**
+   * U13: whole-set tag replace. The row hands back the complete next set; the
+   * host persists it through `set_session_tags`. Resolves false when the
+   * server refused so the popover can keep its previous chips.
+   */
+  onSetTags?: (sessionId: string, tags: string[]) => Promise<boolean>;
   /** Evidence export (design §8/A11); absent while no host handles it. */
   onExport?: (sessionId: string) => void;
   /** Batch variants used while the row is part of an active multi-select. */
@@ -106,6 +119,7 @@ export function SessionRow({
   onArchive,
   onDelete,
   onBranch,
+  onSetTags,
   onExport,
   onBatchArchive,
   onBatchDelete,
@@ -348,6 +362,14 @@ export function SessionRow({
             setMenu(null);
             onBranch(session.id);
           }}
+          onSetTags={
+            onSetTags
+              ? (tags) => {
+                  setMenu(null);
+                  return onSetTags(session.id, tags);
+                }
+              : undefined
+          }
           onExport={
             onExport
               ? () => {
@@ -414,6 +436,7 @@ function SessionRowMenu({
   onTogglePin,
   onArchive,
   onBranch,
+  onSetTags,
   onExport,
   onBatchArchive,
   onBatchDelete,
@@ -434,6 +457,8 @@ function SessionRowMenu({
   onTogglePin: () => void;
   onArchive: (archived: boolean) => void;
   onBranch: () => void;
+  /** U13: whole-set tag replace; resolves false when the server refused. */
+  onSetTags?: (tags: string[]) => Promise<boolean>;
   onExport?: () => void;
   onBatchArchive: (archived: boolean) => void;
   onBatchDelete: () => void;
@@ -445,6 +470,10 @@ function SessionRowMenu({
   const [copied, setCopied] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState(origin);
+  // U13: the Tags item swaps the menu body for a chip editor. The panel stays
+  // inside the same portal so outside-pointer dismissal and viewport clamping
+  // keep working unchanged.
+  const [tagEditor, setTagEditor] = useState(false);
 
   // Clamp into the viewport once the real menu height is measurable.
   useLayoutEffect(() => {
@@ -570,6 +599,13 @@ function SessionRowMenu({
             </MenuItem>
           ) : null}
         </>
+      ) : tagEditor ? (
+        <SessionTagEditor
+          session={session}
+          disabled={disabled}
+          onBack={() => setTagEditor(false)}
+          onSetTags={onSetTags!}
+        />
       ) : (
         <>
           {canRename ? (
@@ -580,6 +616,11 @@ function SessionRowMenu({
           <MenuItem onClick={onTogglePin}>
             {pinned ? t("workspace.sessionUnpin") : t("workspace.sessionPin")}
           </MenuItem>
+          {onSetTags ? (
+            <MenuItem onClick={() => setTagEditor(true)}>
+              {t("workspace.sessionTags")}
+            </MenuItem>
+          ) : null}
           <MenuItem
             disabled={disabled}
             onClick={() => onArchive(!session.archived)}
@@ -642,6 +683,161 @@ function SessionRowMenu({
       )}
     </div>,
     host,
+  );
+}
+
+/**
+ * U13: the tag editor inside the row menu. Chips are the stored set — each one
+ * removable — and the input adds a normalized tag. Every change calls
+ * `onSetTags` with the complete next set (whole-set replace): the server
+ * re-normalizes, so the popover renders the session's stored tags, not a
+ * local draft. A rejected write leaves the chips as the server keeps them.
+ */
+function SessionTagEditor({
+  session,
+  disabled,
+  onBack,
+  onSetTags,
+}: {
+  session: SessionRecord;
+  disabled: boolean;
+  onBack: () => void;
+  onSetTags: (tags: string[]) => Promise<boolean>;
+}) {
+  const { t } = useCopy();
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  const atLimit =
+    session.tags.length >= MAX_PRODUCT_SESSION_TAGS_PER_SESSION;
+
+  async function persist(next: string[]) {
+    setSaving(true);
+    setError(null);
+    try {
+      const persisted = await onSetTags(next);
+      if (!persisted) {
+        setError(t("workspace.sessionTagInvalid"));
+      }
+    } catch {
+      setError(t("workspace.sessionTagInvalid"));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function addDraft() {
+    const tag = normalizeSessionTag(draft);
+    if (tag === null || session.tags.includes(tag) || atLimit) {
+      setError(
+        atLimit && tag !== null && !session.tags.includes(tag)
+          ? t("workspace.sessionTagLimit", {
+              count: MAX_PRODUCT_SESSION_TAGS_PER_SESSION,
+            })
+          : t("workspace.sessionTagInvalid"),
+      );
+      return;
+    }
+    setDraft("");
+    await persist([...session.tags, tag]);
+  }
+
+  return (
+    <div
+      className="session-tag-editor"
+      role="group"
+      aria-label={t("workspace.sessionTags")}
+      onKeyDown={(event) => {
+        // The menu's arrow-key row walking would steal the input's keys.
+        event.stopPropagation();
+      }}
+    >
+      <div className="session-tag-editor__head">
+        <button
+          type="button"
+          className="ghost icon-button"
+          onClick={onBack}
+          aria-label={t("common.back")}
+          title={t("common.back")}
+        >
+          <ChevronLeftIcon />
+        </button>
+        <strong>{t("workspace.sessionTags")}</strong>
+      </div>
+      {session.tags.length > 0 ? (
+        <ul className="session-tag-editor__chips">
+          {session.tags.map((tag) => (
+            <li key={tag} className="session-tag">
+              <span className="session-tag__label">{tag}</span>
+              <button
+                type="button"
+                className="ghost icon-button session-tag__remove"
+                aria-label={t("workspace.sessionTagRemove", { tag })}
+                disabled={disabled || saving}
+                onClick={() =>
+                  void persist(session.tags.filter((item) => item !== tag))
+                }
+              >
+                <Cross2Icon />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="session-tag-editor__empty">
+          {t("workspace.sessionTagInputPlaceholder")}
+        </p>
+      )}
+      <div className="session-tag-editor__input-row">
+        <input
+          ref={inputRef}
+          type="text"
+          value={draft}
+          disabled={disabled || saving || atLimit}
+          placeholder={
+            atLimit
+              ? t("workspace.sessionTagLimit", {
+                  count: MAX_PRODUCT_SESSION_TAGS_PER_SESSION,
+                })
+              : t("workspace.sessionTagInputPlaceholder")
+          }
+          aria-label={t("workspace.sessionTagAdd")}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            setError(null);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              void addDraft();
+            }
+          }}
+        />
+        <button
+          type="button"
+          className="ghost icon-button"
+          disabled={
+            disabled || saving || atLimit || normalizeSessionTag(draft) === null
+          }
+          aria-label={t("workspace.sessionTagAdd")}
+          title={t("workspace.sessionTagAdd")}
+          onClick={() => void addDraft()}
+        >
+          <PlusIcon />
+        </button>
+      </div>
+      {error ? (
+        <p className="session-item__error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </div>
   );
 }
 

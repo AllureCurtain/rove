@@ -208,6 +208,7 @@ describe("product catalog", () => {
           createdAt: "2026-07-26T00:00:00.000Z",
           updatedAt: "2026-07-26T00:00:00.000Z",
           hasDurableTurn: true,
+          tags: [],
         },
       ],
       active: { workspaceId: "ws_server", sessionId: "stale-session" },

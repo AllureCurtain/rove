@@ -39,6 +39,7 @@ const catalog: ProductCatalog = {
       status: "idle",
       archived: false,
       hasDurableTurn: true,
+      tags: [],
     },
     {
       id: "session-two",
@@ -49,6 +50,7 @@ const catalog: ProductCatalog = {
       status: "idle",
       archived: false,
       hasDurableTurn: false,
+      tags: [],
     },
   ],
   active: { workspaceId: null, sessionId: null },

@@ -8393,3 +8393,298 @@ kbd[data-unbound="true"] {
   color: var(--v2-ink-3);
   font-size: 10.5px;
 }
+
+/* ── U13 session tags + manage-sessions overlay ─────────────────── */
+
+/* A tag chip: the small recessed pill the tool cards already speak. The
+   filter variant is a toggle — `data-active` paints it with the signal tint
+   instead of introducing a second chip language. */
+.product-app-frame[data-ui-version="v2"] .session-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 160px;
+  border: 1px solid var(--v2-border);
+  border-radius: var(--v2-radius-xs);
+  background: var(--v2-surface-sunken);
+  color: var(--v2-ink-3);
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.product-app-frame[data-ui-version="v2"] .session-tag__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.product-app-frame[data-ui-version="v2"] button.session-tag--filter {
+  min-height: 22px;
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] button.session-tag--filter:hover:not(:disabled) {
+  background: var(--v2-surface-hover);
+  color: var(--v2-ink-2);
+}
+
+.product-app-frame[data-ui-version="v2"] button.session-tag--filter[data-active] {
+  border-color: color-mix(in srgb, var(--v2-signal) 45%, var(--v2-border));
+  background: var(--v2-signal-soft);
+  color: var(--v2-signal-strong);
+}
+
+/* The rail's tag filter strip sits between the search box and the scroll
+   zones — same margins the search box uses, wrapping chips inside the rail's
+   width. */
+.product-app-frame[data-ui-version="v2"] .rail-tag-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: -6px 12px 10px;
+}
+
+/* The tag editor swaps into the row menu's panel: chips wrap above the input,
+   and the head row carries the back affordance plus the section label. */
+.product-app-frame[data-ui-version="v2"] .session-tag-editor {
+  display: grid;
+  gap: 6px;
+  min-width: 200px;
+  max-width: 230px;
+  padding: 2px;
+}
+
+.product-app-frame[data-ui-version="v2"] .session-tag-editor__head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--v2-rail-ink);
+  font-size: 11px;
+}
+
+.product-app-frame[data-ui-version="v2"] .session-tag-editor__head .icon-button {
+  width: 22px;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 2px;
+}
+
+.product-app-frame[data-ui-version="v2"] .session-tag-editor__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.product-app-frame[data-ui-version="v2"] .session-tag-editor__chips .session-tag {
+  padding-right: 2px;
+}
+
+.product-app-frame[data-ui-version="v2"] .session-tag-editor__chips .session-tag__remove {
+  width: 16px;
+  min-width: 16px;
+  min-height: 16px;
+  padding: 0;
+  border-color: transparent;
+  color: var(--v2-ink-3);
+}
+
+.product-app-frame[data-ui-version="v2"] .session-tag-editor__empty {
+  margin: 0;
+  color: var(--v2-rail-muted);
+  font-size: 11px;
+}
+
+.product-app-frame[data-ui-version="v2"] .session-tag-editor__input-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px;
+}
+
+.product-app-frame[data-ui-version="v2"] .session-tag-editor__input-row input {
+  min-width: 0;
+  min-height: 28px;
+  border: 1px solid var(--v2-rail-border);
+  border-radius: var(--v2-radius-sm);
+  background: var(--v2-rail-raised);
+  color: var(--v2-rail-ink);
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.product-app-frame[data-ui-version="v2"] .session-tag-editor__input-row .icon-button {
+  min-height: 28px;
+}
+
+/* Manage sessions: a wide modal card, the table scrolls inside it, and the
+   action bar groups the bulk verbs on one line. */
+.product-app-frame[data-ui-version="v2"] .manage-sessions {
+  width: min(880px, 100%);
+  max-height: min(720px, calc(100vh - 80px));
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+
+.product-app-frame[data-ui-version="v2"] .manage-sessions__controls {
+  display: grid;
+  gap: 8px;
+}
+
+.product-app-frame[data-ui-version="v2"] .manage-sessions__controls .workspace-search {
+  margin: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .manage-sessions__tags {
+  margin: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .manage-sessions__table-wrap {
+  overflow: auto;
+  min-height: 120px;
+  border: 1px solid var(--v2-border);
+  border-radius: var(--v2-radius-sm);
+  background: var(--v2-surface);
+}
+
+.product-app-frame[data-ui-version="v2"] .manage-sessions__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .manage-sessions__table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--v2-surface-raised);
+  color: var(--v2-ink-3);
+  font-size: 10px;
+  font-weight: 650;
+  text-align: left;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--v2-border);
+  white-space: nowrap;
+}
+
+.product-app-frame[data-ui-version="v2"] .manage-sessions__table td {
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--v2-border);
+  color: var(--v2-ink-2);
+  vertical-align: middle;
+}
+
+.product-app-frame[data-ui-version="v2"] .manage-sessions__table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .manage-sessions__table tr[data-selected] td {
+  background: var(--v2-signal-soft);
+}
+
+.product-app-frame[data-ui-version="v2"] .manage-sessions__table tr[data-archived] td {
+  color: var(--v2-ink-3);
+}
+
+.product-app-frame[data-ui-version="v2"] .manage-sessions__check {
+  width: 30px;
+  text-align: center;
+}
+
+.product-app-frame[data-ui-version="v2"] .manage-sessions__open {
+  justify-content: flex-start;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--v2-ink);
+  font-size: 12px;
+  text-align: left;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.product-app-frame[data-ui-version="v2"] .manage-sessions__open:hover:not(:disabled) {
+  background: transparent;
+  color: var(--v2-signal-strong);
+  text-decoration: underline;
+}
+
+.product-app-frame[data-ui-version="v2"] .manage-sessions__muted {
+  color: var(--v2-ink-3);
+  font-size: 11px;
+}
+
+.product-app-frame[data-ui-version="v2"] .manage-sessions__tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.product-app-frame[data-ui-version="v2"] .manage-sessions__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.product-app-frame[data-ui-version="v2"] .manage-sessions__actions .secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  font-size: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .manage-sessions__actions .secondary[data-destructive="true"] {
+  border-color: color-mix(in srgb, var(--v2-danger) 45%, var(--v2-border));
+  background: color-mix(in srgb, var(--v2-danger) 12%, transparent);
+  color: var(--v2-danger);
+}
+
+.product-app-frame[data-ui-version="v2"] .manage-sessions__add-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.product-app-frame[data-ui-version="v2"] .manage-sessions__add-tag input {
+  min-height: 30px;
+  width: 140px;
+  border: 1px solid var(--v2-border);
+  border-radius: var(--v2-radius-sm);
+  background: var(--v2-surface);
+  color: var(--v2-ink);
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+@media (max-width: 960px) {
+  .product-app-frame[data-ui-version="v2"] .manage-sessions {
+    width: 100%;
+    max-height: calc(100vh - 48px);
+  }
+
+  /* The project and updated columns are the expendable ones on a narrow
+     screen: the title cell already says what the row is. */
+  .product-app-frame[data-ui-version="v2"] .manage-sessions__table th:nth-child(3),
+  .product-app-frame[data-ui-version="v2"] .manage-sessions__table td:nth-child(3),
+  .product-app-frame[data-ui-version="v2"] .manage-sessions__table th:nth-child(6),
+  .product-app-frame[data-ui-version="v2"] .manage-sessions__table td:nth-child(6) {
+    display: none;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .manage-sessions__add-tag {
+    margin-left: 0;
+    flex: 1 1 100%;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .manage-sessions__add-tag input {
+    width: auto;
+    flex: 1;
+  }
+}

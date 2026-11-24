@@ -243,6 +243,7 @@ export function createSession(
     activeRunId: null,
     resumedFromRunId: null,
     hasDurableTurn: false,
+    tags: [],
   };
   return {
     ...catalog,
@@ -296,6 +297,7 @@ export function updateSession(
       | "activeRunId"
       | "resumedFromRunId"
       | "hasDurableTurn"
+      | "tags"
       | "updatedAt"
     >
   >,

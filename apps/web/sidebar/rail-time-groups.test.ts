@@ -23,6 +23,7 @@ function session(
     status: "idle",
     archived: false,
     hasDurableTurn: false,
+    tags: [],
     ...overrides,
   };
 }
