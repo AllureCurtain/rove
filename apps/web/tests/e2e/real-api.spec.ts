@@ -373,8 +373,8 @@ test.describe("real API product shell integration", () => {
         created,
       );
       expectServerOwnedProductMessageRequest(inputTurn);
-      const inputCard = page.locator(".input-card").filter({ hasText: inputPrompt });
-      await expect(inputCard.getByText(/Responding/u)).toBeVisible();
+      const inputCard = page.locator(".input-plate").filter({ hasText: inputPrompt });
+      await expect(inputCard.getByText(/Input needed|等待输入/u)).toBeVisible();
       await inputCard.getByRole("textbox", { name: inputPrompt }).fill("main");
       await Promise.all([
         page.waitForResponse(
@@ -404,7 +404,7 @@ test.describe("real API product shell integration", () => {
       );
       expectServerOwnedProductMessageRequest(cancelTurn);
       await expect(
-        page.locator(".input-card").filter({ hasText: cancelPrompt }),
+        page.locator(".input-plate").filter({ hasText: cancelPrompt }),
       ).toBeVisible();
       await cancelCurrentRun(page);
 
@@ -488,8 +488,8 @@ test.describe("real API product shell integration", () => {
       );
       expectProductSessionRequest(inputTurn, sessionId);
       expectServerOwnedProductMessageRequest(inputTurn);
-      const inputCard = page.locator(".input-card").filter({ hasText: inputPrompt });
-      await expect(inputCard.getByText(/Responding/u)).toBeVisible();
+      const inputCard = page.locator(".input-plate").filter({ hasText: inputPrompt });
+      await expect(inputCard.getByText(/Input needed|等待输入/u)).toBeVisible();
 
       const promotedText = "Prioritize the release notes after the input.";
       const promotedTurn = await sendMessage(

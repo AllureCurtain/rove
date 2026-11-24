@@ -13,7 +13,7 @@ import {
   Pencil1Icon,
   RotateCounterClockwiseIcon,
 } from "@radix-ui/react-icons";
-import { FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type {
   ChatMessage,
@@ -119,7 +119,6 @@ export function Transcript({
   busy = false,
   activityPhase = IDLE_PHASE,
   approvalBusy,
-  inputBusy,
   restoreState,
   olderHistory = NO_OLDER_HISTORY,
   subagents = [],
@@ -129,7 +128,6 @@ export function Transcript({
   onApproval,
   onApprovalDetail,
   approvalError,
-  onInputSubmit,
   onRetryMessage,
   onEditMessage,
   onForkSession,
@@ -157,7 +155,6 @@ export function Transcript({
   /** The live phase behind the status lane's one indicator. */
   activityPhase?: ActivityPhase;
   approvalBusy: string | null;
-  inputBusy: string | null;
   restoreState: TranscriptRestoreState;
   /** Server cursor pages that have not been fetched yet. */
   olderHistory?: OlderHistoryState;
@@ -173,7 +170,6 @@ export function Transcript({
   onApproval: (tool: ToolCallView, decision: "approve" | "reject") => void;
   onApprovalDetail?: (tool: ToolCallView, trigger: HTMLElement) => void;
   approvalError?: string | null;
-  onInputSubmit: (inputId: string, answer: string) => void;
   /** Resend the prompt of the last turn as a new message (no truncation). */
   onRetryMessage?: (content: string) => void;
   /** Load the last user message into the composer (edit-resend, degraded). */
@@ -884,10 +880,8 @@ export function Transcript({
                   open={disclosure.get(entry.id)?.open ?? activityWantsOpen(entry)}
                   onToggle={toggleActivity}
                   approvalBusy={approvalBusy}
-                  inputBusy={inputBusy}
                   onApproval={onApproval}
                   onApprovalDetail={onApprovalDetail}
-                  onInputSubmit={onInputSubmit}
                   onOpenFile={onOpenFile}
                   subagents={subagents}
                   onStopSubagent={onStopSubagent}
@@ -1200,17 +1194,18 @@ function MessageBubble({
  *
  * Blocking interactions — a pending approval, a waiting input — never live
  * inside the collapsible body: the reader took over the fold, but the run is
- * still parked on that interaction and it has to stay reachable.
+ * still parked on that interaction and it has to stay reachable. The waiting
+ * input itself renders on the composer plate (the pending-interaction slot
+ * above the composer), not inline here — this group only keeps its record
+ * once it settles.
  */
 function ActivityGroup({
   entry,
   open,
   onToggle,
   approvalBusy,
-  inputBusy,
   onApproval,
   onApprovalDetail,
-  onInputSubmit,
   onOpenFile,
   subagents,
   onStopSubagent,
@@ -1220,10 +1215,8 @@ function ActivityGroup({
   open: boolean;
   onToggle: (activityId: string, head: HTMLElement, open: boolean) => void;
   approvalBusy: string | null;
-  inputBusy: string | null;
   onApproval: (tool: ToolCallView, decision: "approve" | "reject") => void;
   onApprovalDetail?: (tool: ToolCallView, trigger: HTMLElement) => void;
-  onInputSubmit: (inputId: string, answer: string) => void;
   onOpenFile?: (reference: FileReference) => void;
   subagents: SubagentView[];
   onStopSubagent?: (parentCallId: string) => void | Promise<unknown>;
@@ -1235,7 +1228,6 @@ function ActivityGroup({
     tool.status === "waiting" || Boolean(tool.pendingApproval);
   const blockingTools = entry.tools.filter(isBlockingTool);
   const bodyTools = entry.tools.filter((tool) => !isBlockingTool(tool));
-  const waitingInputs = entry.inputs.filter((input) => input.status === "waiting");
   const settledInputs = entry.inputs.filter((input) => input.status !== "waiting");
   const foldable = bodyTools.length + settledInputs.length > 0;
   const bodyId = `activity-body-${entry.id}`.replace(/[^A-Za-z0-9_-]/gu, "-");
@@ -1319,32 +1311,23 @@ function ActivityGroup({
     );
   };
 
-  const renderInput = (input: TranscriptInputView) =>
-    input.status === "waiting" ? (
-      <InputCard
-        key={input.timelineId}
-        inputId={input.id}
-        prompt={input.prompt}
-        busy={inputBusy === input.id}
-        onSubmit={onInputSubmit}
-      />
-    ) : (
-      <article
-        className="input-card"
-        data-status={input.status}
-        role="status"
-        key={input.timelineId}
-      >
-        <div>
-          <strong>
-            {input.status === "submitted"
-              ? t("chat.inputSubmitted")
-              : t("chat.inputClosed")}
-          </strong>
-          <p>{input.prompt}</p>
-        </div>
-      </article>
-    );
+  const renderInput = (input: TranscriptInputView) => (
+    <article
+      className="input-card"
+      data-status={input.status}
+      role="status"
+      key={input.timelineId}
+    >
+      <div>
+        <strong>
+          {input.status === "submitted"
+            ? t("chat.inputSubmitted")
+            : t("chat.inputClosed")}
+        </strong>
+        <p>{input.prompt}</p>
+      </div>
+    </article>
+  );
 
   // The header's single-line preview names the newest work inside the fold —
   // only while something is still in flight, because a settled group's header
@@ -1354,6 +1337,12 @@ function ActivityGroup({
     ? buildToolPresentation(previewTool, false).title
     : null;
 
+  // A group holding only a waiting input draws nothing: the live card lives on
+  // the composer plate, and its transcript record appears once it settles.
+  if (blockingTools.length === 0 && !foldable) {
+    return null;
+  }
+
   return (
     <div className="transcript-item" data-kind="activity">
       <div
@@ -1362,7 +1351,6 @@ function ActivityGroup({
         data-running={inFlight ? "true" : undefined}
       >
         {blockingTools.map(renderTool)}
-        {waitingInputs.map(renderInput)}
         {foldable ? (
           <>
             <button
@@ -1656,58 +1644,6 @@ export function ApprovalCard({
           {t("chat.reject")}
         </button>
       </div>
-    </article>
-  );
-}
-
-function InputCard({
-  inputId,
-  prompt,
-  busy,
-  onSubmit,
-}: {
-  inputId: string;
-  prompt: string;
-  busy: boolean;
-  onSubmit: (inputId: string, answer: string) => void;
-}) {
-  const { t } = useCopy();
-  const [answer, setAnswer] = useState("");
-  const answerRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    answerRef.current?.focus();
-  }, []);
-
-  function handleSubmit(event: FormEvent) {
-    event.preventDefault();
-    const trimmed = answer.trim();
-    if (!trimmed || busy) {
-      return;
-    }
-    onSubmit(inputId, trimmed);
-  }
-
-  return (
-    <article className="input-card" role="status" aria-live="polite">
-      <div>
-        <strong>{t("chat.responding")}</strong>
-        <p>{prompt}</p>
-      </div>
-      <form className="chat-composer__row" onSubmit={handleSubmit}>
-        <input
-          ref={answerRef}
-          type="text"
-          value={answer}
-          onChange={(event) => setAnswer(event.target.value)}
-          placeholder={t("chat.placeholder")}
-          disabled={busy}
-          aria-label={prompt}
-        />
-        <button type="submit" disabled={busy || !answer.trim()}>
-          {t("chat.send")}
-        </button>
-      </form>
     </article>
   );
 }

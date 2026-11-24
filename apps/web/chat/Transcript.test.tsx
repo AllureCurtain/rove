@@ -68,12 +68,10 @@ describe("Transcript", () => {
       <Transcript
         timeline={timeline}
         approvalBusy={null}
-        inputBusy={null}
         restoreState={{ status: "complete", sessionId: "session-1" }}
         onRetryRestore={vi.fn()}
         onStartNewSession={vi.fn()}
         onApproval={vi.fn()}
-        onInputSubmit={vi.fn()}
       />,
     );
 
@@ -135,12 +133,10 @@ describe("Transcript", () => {
       <Transcript
         timeline={timeline}
         approvalBusy={null}
-        inputBusy={null}
         restoreState={{ status: "complete", sessionId: "session-1" }}
         onRetryRestore={vi.fn()}
         onStartNewSession={vi.fn()}
         onApproval={vi.fn()}
-        onInputSubmit={vi.fn()}
       />,
     );
 
@@ -151,6 +147,46 @@ describe("Transcript", () => {
     expect(html.indexOf("approval-card")).toBeLessThan(
       html.indexOf("activity-group__body"),
     );
+  });
+
+  it("keeps a waiting input out of the transcript — the card lives on the composer plate", () => {
+    const timeline: TranscriptRunGroup[] = [
+      {
+        id: "run:run-1",
+        runId: "run-1",
+        runOrdinal: 1,
+        inherited: false,
+        sourceSessionId: null,
+        items: [
+          {
+            kind: "input",
+            entry: entry("input", "run:run-1:input:input-1", 1),
+            input: {
+              id: "input-1",
+              timelineId: "run:run-1:input:input-1",
+              prompt: "Which branch?",
+              status: "waiting",
+            },
+          },
+        ],
+      },
+    ];
+
+    const html = renderTranscript(
+      <Transcript
+        timeline={timeline}
+        approvalBusy={null}
+        restoreState={{ status: "complete", sessionId: "session-1" }}
+        onRetryRestore={vi.fn()}
+        onStartNewSession={vi.fn()}
+        onApproval={vi.fn()}
+      />,
+    );
+
+    // §6: the unanswered card moved to the pending-interaction slot beside the
+    // composer; the transcript keeps no inline copy of the live question.
+    expect(html).not.toContain("Which branch?");
+    expect(html).not.toContain("input-card");
   });
 
   it("labels inherited fork history as read-only", () => {
@@ -183,12 +219,10 @@ describe("Transcript", () => {
       <Transcript
         timeline={timeline}
         approvalBusy={null}
-        inputBusy={null}
         restoreState={{ status: "complete", sessionId: "child-session" }}
         onRetryRestore={vi.fn()}
         onStartNewSession={vi.fn()}
         onApproval={vi.fn()}
-        onInputSubmit={vi.fn()}
       />,
     );
 
@@ -201,14 +235,12 @@ describe("Transcript", () => {
       <Transcript
         timeline={singleRunTimeline()}
         approvalBusy={null}
-        inputBusy={null}
         restoreState={{ status: "complete", sessionId: "session-1" }}
         olderHistory={{ hasMore: true, cursor: 5, loading: false, error: null }}
         onLoadOlderHistory={vi.fn()}
         onRetryRestore={vi.fn()}
         onStartNewSession={vi.fn()}
         onApproval={vi.fn()}
-        onInputSubmit={vi.fn()}
       />,
     );
     expect(html).toContain("load-older-history");
@@ -224,14 +256,12 @@ describe("Transcript", () => {
         <Transcript
           timeline={singleRunTimeline()}
           approvalBusy={null}
-          inputBusy={null}
           restoreState={{ status: "complete", sessionId: "session-1" }}
           olderHistory={olderHistory}
           onLoadOlderHistory={vi.fn()}
           onRetryRestore={vi.fn()}
           onStartNewSession={vi.fn()}
           onApproval={vi.fn()}
-          onInputSubmit={vi.fn()}
         />,
       );
       expect(withoutPage).not.toContain("load-older-history");
@@ -249,14 +279,12 @@ describe("Transcript", () => {
         <Transcript
           timeline={singleRunTimeline()}
           approvalBusy={null}
-          inputBusy={null}
           restoreState={{ status: "complete", sessionId: "session-1" }}
           olderHistory={olderHistory}
           onLoadOlderHistory={vi.fn()}
           onRetryRestore={vi.fn()}
           onStartNewSession={vi.fn()}
           onApproval={vi.fn()}
-          onInputSubmit={vi.fn()}
         />,
       );
 
@@ -320,12 +348,10 @@ describe("Transcript", () => {
       <Transcript
         timeline={timeline}
         approvalBusy={null}
-        inputBusy={null}
         restoreState={{ status: "complete", sessionId: "session-1" }}
         onRetryRestore={vi.fn()}
         onStartNewSession={vi.fn()}
         onApproval={vi.fn()}
-        onInputSubmit={vi.fn()}
       />,
     );
 

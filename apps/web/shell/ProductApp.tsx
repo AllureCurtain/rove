@@ -18,7 +18,7 @@ import {
 } from "react";
 
 import { Composer } from "../chat/Composer";
-import { PlanApprovalBar } from "../chat/PlanApprovalBar";
+import { PendingInteractionSlot } from "../chat/PendingInteractionSlot";
 import { QueuedPromptStack } from "../chat/QueuedPromptStack";
 import { TodoDock } from "../chat/TodoDock";
 import type {
@@ -531,6 +531,12 @@ function ServerProductApp({ draftStore }: {
         ? "error"
         : "idle";
   const busy = continuity.runState.busy;
+  // §6: the waiting input on this run — the pending-interaction slot shows at
+  // most one card, so the first unanswered request is the one it renders.
+  const waitingInput =
+    continuity.runState.transcriptInputs.find(
+      (input) => input.status === "waiting",
+    ) ?? null;
   const sessionCompaction = useSessionCompaction({
     sessionId: activeSession?.id ?? null,
     sessionStatus: activeSession?.status ?? null,
@@ -2141,7 +2147,6 @@ function ServerProductApp({ draftStore }: {
                               kind: "approval", jobId: activeJobId, runId: activeRunId, callId: tool.id,
                             }, trigger);
                           }}
-                          inputBusy={visible ? continuity.inputBusy : null}
                           restoreState={
                             visible && !warmingPane
                               ? transcriptRestoreState
@@ -2167,7 +2172,6 @@ function ServerProductApp({ draftStore }: {
                             void handleNewSession(displayWorkspace.id)
                           }
                           onApproval={continuity.approve}
-                          onInputSubmit={continuity.answer}
                           onStopSubagent={continuity.stopSubagent}
                           onRevertMutation={continuity.revertMutation}
                           onRetryMessage={handleRetryMessage}
@@ -2210,17 +2214,25 @@ function ServerProductApp({ draftStore }: {
                   {/* §6: the plan fold leads the stack — progress the run is
                       making belongs above the prompts still waiting for it. */}
                   <TodoDock plan={continuity.runState.plan} />
-                  {/* issue #30: a gated plan blocks the run's first step, so
-                      its bar leads the stack — above even the progress fold. */}
-                  <PlanApprovalBar
+                  {/* §6: one pending-interaction slot — a gated plan and a
+                      waiting input are mutually exclusive, never stacked. */}
+                  <PendingInteractionSlot
                     gate={continuity.runState.pendingPlanApproval}
-                    busy={continuity.planApprovalBusy}
-                    onDecision={(approvalId, mode) => {
+                    gateBusy={continuity.planApprovalBusy}
+                    onGateDecision={(approvalId, mode) => {
                       void continuity.approvePlan(approvalId, mode);
                       if (mode !== "reject") {
                         void server.changeDefaultApprovalPolicy(mode);
                       }
                     }}
+                    input={waitingInput}
+                    inputBusy={
+                      waitingInput != null &&
+                      continuity.inputBusy === waitingInput.id
+                    }
+                    onInputSubmit={(inputId, answer) =>
+                      void continuity.answer(inputId, answer)
+                    }
                   />
                   <QueuedPromptStack
                     messages={activeMessages}

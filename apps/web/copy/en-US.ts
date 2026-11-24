@@ -158,7 +158,6 @@ const enUS: CopyDictionary = {
     searchWorkspace: "Search sessions",
   },
   chat: {
-    responding: "Responding…",
     aborted: "(aborted)",
     thinking: "Thinking",
     thinkingStreaming: "Thinking…",
@@ -215,6 +214,10 @@ const enUS: CopyDictionary = {
     currentTurn: "Current turn",
     inputSubmitted: "Input submitted",
     inputClosed: "Input closed",
+    inputCardTitle: "Input needed",
+    inputCardSubmitting: "Submitting…",
+    inputCardPlaceholder: "Type your answer",
+    wizardOther: "Other",
     revokeTitle: "Revoke message",
     returnToLatest: "Return to latest",
     minimapLabel: "Conversation navigation",

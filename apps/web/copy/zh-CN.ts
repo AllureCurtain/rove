@@ -156,7 +156,6 @@ const zhCN = {
     searchWorkspace: "搜索会话",
   },
   chat: {
-    responding: "正在回复…",
     aborted: "(已中止)",
     thinking: "思考过程",
     thinkingStreaming: "正在思考…",
@@ -211,6 +210,10 @@ const zhCN = {
     currentTurn: "当前轮次",
     inputSubmitted: "输入已提交",
     inputClosed: "输入已关闭",
+    inputCardTitle: "等待输入",
+    inputCardSubmitting: "正在提交…",
+    inputCardPlaceholder: "输入你的回答",
+    wizardOther: "其他",
     revokeTitle: "撤销该消息",
     returnToLatest: "回到最新",
     minimapLabel: "会话导航",
