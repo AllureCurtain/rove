@@ -66,6 +66,8 @@ import {
   type ProductArtifactContentEnvelope,
   type ProductAttachmentUpload,
   type ProductFileContentEnvelope,
+  type ProductFileOpRequest,
+  type ProductFileOpResponse,
   type ProductFilesResponse,
   type ProductSessionsResponse,
   type ProductTranscriptResponse,
@@ -205,6 +207,15 @@ export interface ProductApiClient {
   workspaceFilePreviewUrl(workspaceId: string, path: string): string;
   fetchWorkspaceFileDownload(workspaceId: string, path: string): Promise<Blob>;
   fetchWorkspaceFilePreview(workspaceId: string, path: string): Promise<Blob>;
+  /**
+   * One workspace file operation (create/rename/delete) through the same
+   * authorized path a tool write uses. The response carries the
+   * `ToolMutation`-shaped record the server applied and durably logged.
+   */
+  applyWorkspaceFileOp(
+    workspaceId: string,
+    request: ProductFileOpRequest,
+  ): Promise<ProductFileOpResponse>;
   listSessionArtifacts(sessionId: string, includeSystem?: boolean): Promise<ProductArtifactsResponse>;
   getArtifactContent(sessionId: string, artifactId: string): Promise<ProductArtifactContentEnvelope>;
   artifactDownloadUrl(sessionId: string, artifactId: string): string;
@@ -904,6 +915,17 @@ export function createProductApiClient(
           `/product/workspaces/${encodeURIComponent(workspaceId)}/files/preview?${new URLSearchParams({ path }).toString()}`,
         ),
         "image/",
+      );
+    },
+
+    applyWorkspaceFileOp(workspaceId, request) {
+      return requestJson<ProductFileOpResponse>(
+        fetchImpl,
+        productUrl(
+          apiPrefix,
+          `/product/workspaces/${encodeURIComponent(workspaceId)}/files/ops`,
+        ),
+        jsonRequest("POST", JSON.stringify(request)),
       );
     },
 
