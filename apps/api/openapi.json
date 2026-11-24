@@ -985,6 +985,39 @@
         ],
         "type": "object"
       },
+      "CreateScheduledTaskRequest": {
+        "additionalProperties": false,
+        "description": "The task fields a client writes. `schedule` and `prompt` are required on\ncreate; an update carries only the fields it is changing.",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notify": {
+            "type": "boolean"
+          },
+          "product_session_id": {
+            "$ref": "#/components/schemas/ProductSessionId"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/ProductTaskSchedule"
+          }
+        },
+        "required": [
+          "product_session_id",
+          "prompt",
+          "schedule"
+        ],
+        "type": "object"
+      },
       "EvaluatorMode": {
         "description": "Whether semantic plan ambiguity may invoke the model evaluator.",
         "enum": [
@@ -5661,6 +5694,94 @@
         ],
         "type": "object"
       },
+      "ProductScheduledTask": {
+        "description": "One durable scheduled task.",
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "enabled": {
+            "description": "`false` suspends the task without deleting it; `next_fire_at` is still\nreported so the list shows when it *would* fire.",
+            "type": "boolean"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ProductScheduledTaskId"
+          },
+          "last_fired_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_fire_at": {
+            "description": "The next instant the scheduler will fire this task, or `None` when the\nschedule is exhausted (`once` already fired) or disabled.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notify": {
+            "description": "Opt-in: surface a completion signal through the browser-notification\npath when a run this task started finishes.",
+            "type": "boolean"
+          },
+          "product_session_id": {
+            "$ref": "#/components/schemas/ProductSessionId",
+            "description": "The session the task's prompt is enqueued into at fire time."
+          },
+          "prompt": {
+            "description": "The message text delivered at fire time. Verbatim, never rewritten.",
+            "type": "string"
+          },
+          "revision": {
+            "description": "Optimistic-concurrency token: incremented on every update and required on\n`expected_revision` updates so a stale edit cannot overwrite a newer one.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/ProductTaskSchedule"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "$ref": "#/components/schemas/ProductWorkspaceId",
+            "description": "The workspace the target session belongs to, denormalised so a workspace\nlisting does not have to join through the session."
+          }
+        },
+        "required": [
+          "id",
+          "product_session_id",
+          "workspace_id",
+          "prompt",
+          "schedule",
+          "enabled",
+          "notify",
+          "revision",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "ProductScheduledTaskId": {
+        "description": "Server-owned identity for one scheduled task bound to a product session.",
+        "format": "ulid",
+        "type": "string"
+      },
+      "ProductScheduledTasksResponse": {
+        "properties": {
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/ProductScheduledTask"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tasks"
+        ],
+        "type": "object"
+      },
       "ProductSearchHit": {
         "description": "One hit of a unified product search.\n\n`session_id` is on every hit because the workspace scope answers a question\na single session cannot: which sessions contain this term. The snippet is\nthe only body text that leaves the API, and it is bounded and redacted by\nthe same builder the session-scoped search uses.",
         "properties": {
@@ -6394,6 +6515,216 @@
           "unavailable"
         ],
         "type": "string"
+      },
+      "ProductTaskRun": {
+        "description": "One execution record: a scheduled instant the scheduler claimed, enqueued,\nand resolved. `message_id` is the durable successor the fire produced — the\nidempotency key the enqueue used — so a re-scan never enqueues twice.",
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fire_at": {
+            "description": "The scheduled instant this run covers; unique per task, which is what\nmakes a restart or a double-tick safe.",
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ProductTaskRunId"
+          },
+          "message_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProductControlId",
+                "description": "The enqueued message identity once delivery committed; `None` while the\nrun is still `pending` after a claim that never completed."
+              }
+            ]
+          },
+          "product_session_id": {
+            "$ref": "#/components/schemas/ProductSessionId"
+          },
+          "resolved_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProductTaskRunStatus"
+          },
+          "task_id": {
+            "$ref": "#/components/schemas/ProductScheduledTaskId"
+          }
+        },
+        "required": [
+          "id",
+          "task_id",
+          "product_session_id",
+          "fire_at",
+          "status",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "ProductTaskRunId": {
+        "description": "Server-owned identity for one scheduled-task execution record.",
+        "format": "ulid",
+        "type": "string"
+      },
+      "ProductTaskRunStatus": {
+        "enum": [
+          "pending",
+          "enqueued",
+          "failed"
+        ],
+        "type": "string"
+      },
+      "ProductTaskRunsResponse": {
+        "properties": {
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/ProductTaskRun"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "runs"
+        ],
+        "type": "object"
+      },
+      "ProductTaskSchedule": {
+        "description": "The fire schedule one task runs on.\n\nThe spec is a compact sum type so the stored column is self-describing and a\nclient-side picker can round-trip the same shape the API validates. `once`,\n`interval`, `daily`, and `weekly` cover every named kind the picker offers;\n`cron` accepts a documented five-field subset (`minute hour day-of-month\nmonth day-of-week`, each `*`, `*/N`, a single value, or a comma list) that the\nAPI evaluates in UTC — it exists so an expression the named kinds cannot\nreach is still representable without a full cron grammar. Timezone is never\nstored: every field is read in UTC and the picker renders local time, so a\nschedule means the same instant wherever the console is opened.\n\n`interval` is minutes between fire instants; `daily`/`weekly` name a\nwall-clock `hour`/`minute` in UTC; `weekly` adds `weekdays` (`0` = Sunday …\n`6` = Saturday). `hour`/`minute`/`weekday` are `Option`s on `once`/`interval`\nso the storage shape is one struct rather than one variant per kind.",
+        "oneOf": [
+          {
+            "description": "Fire exactly once at the RFC3339 instant `at`, then the task is done.",
+            "properties": {
+              "at": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "once"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "at",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Fire every `every_minutes` minutes, anchored on the task's creation.",
+            "properties": {
+              "every_minutes": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "interval"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "every_minutes",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Fire every day at `hour:minute` UTC.",
+            "properties": {
+              "hour": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "daily"
+                ],
+                "type": "string"
+              },
+              "minute": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "hour",
+              "minute",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Fire on each `weekdays` entry at `hour:minute` UTC. `0` is Sunday.",
+            "properties": {
+              "hour": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "weekly"
+                ],
+                "type": "string"
+              },
+              "minute": {
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "weekdays": {
+                "items": {
+                  "format": "int32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "hour",
+              "minute",
+              "weekdays",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A five-field cron expression over the documented subset, evaluated in UTC.",
+            "properties": {
+              "expression": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "cron"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "expression",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "ProductThemePreference": {
         "enum": [
@@ -10812,6 +11143,49 @@
         },
         "type": "object"
       },
+      "UpdateScheduledTaskRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "expected_revision": {
+            "description": "Required CAS token: the update is refused when it does not match the\nstored `revision`, which is what makes a stale form a typed conflict.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "notify": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "prompt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "schedule": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProductTaskSchedule"
+              }
+            ]
+          }
+        },
+        "required": [
+          "expected_revision"
+        ],
+        "type": "object"
+      },
       "Usage": {
         "description": "Token usage from a single model call.",
         "properties": {
@@ -13890,6 +14264,543 @@
               }
             },
             "description": "Product resume health read failed"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/scheduled-tasks": {
+      "get": {
+        "operationId": "list_scheduled_tasks",
+        "parameters": [
+          {
+            "description": "When present, restricts the list to one session's tasks. Omit for the\nwhole catalog (bounded at `MAX_SCHEDULED_TASKS`).",
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ProductSessionId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductScheduledTasksResponse"
+                }
+              }
+            },
+            "description": "Scheduled tasks"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid query"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product store operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      },
+      "post": {
+        "operationId": "create_scheduled_task",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateScheduledTaskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductScheduledTask"
+                }
+              }
+            },
+            "description": "Idempotent replay"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductScheduledTask"
+                }
+              }
+            },
+            "description": "Task scheduled"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid input"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product session not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Idempotency conflict or catalog full"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product store operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/scheduled-tasks/{task_id}": {
+      "delete": {
+        "operationId": "delete_scheduled_task",
+        "parameters": [
+          {
+            "description": "Scheduled task ULID",
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Task deleted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Scheduled task not found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product store operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      },
+      "get": {
+        "operationId": "get_scheduled_task",
+        "parameters": [
+          {
+            "description": "Scheduled task ULID",
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductScheduledTask"
+                }
+              }
+            },
+            "description": "Scheduled task"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Scheduled task not found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product store operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      },
+      "patch": {
+        "operationId": "update_scheduled_task",
+        "parameters": [
+          {
+            "description": "Scheduled task ULID",
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateScheduledTaskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductScheduledTask"
+                }
+              }
+            },
+            "description": "Task updated"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid input"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Scheduled task not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Revision conflict"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product store operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/scheduled-tasks/{task_id}/run-now": {
+      "post": {
+        "operationId": "run_scheduled_task_now",
+        "parameters": [
+          {
+            "description": "Scheduled task ULID",
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductTaskRun"
+                }
+              }
+            },
+            "description": "Fire enqueued"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Scheduled task not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Task disabled or session cannot accept a message"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product store operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/scheduled-tasks/{task_id}/runs": {
+      "get": {
+        "operationId": "list_scheduled_task_runs",
+        "parameters": [
+          {
+            "description": "Scheduled task ULID",
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductTaskRunsResponse"
+                }
+              }
+            },
+            "description": "Task run history"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid limit"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Scheduled task not found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product store operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
           }
         },
         "security": [

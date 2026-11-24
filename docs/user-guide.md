@@ -107,6 +107,14 @@ Purpose: have the agent review current changes read-only, without modifying any 
 
 Steps: run `rove review` in the terminal (optionally with `--base <rev>` or `--commit <sha>`). The Web session's review pane lists finished reviews.
 
+## Scheduled tasks
+
+Purpose: enqueue a prompt into a session on a schedule — a one-shot reminder, a recurring check, or a cron-style job — without keeping the console open.
+
+Steps: open **Settings → Scheduled tasks**. Create a task with the prompt to send, the session to send it to, a schedule (`once`, `every N minutes`, `daily`, `weekly`, or a custom five-field cron expression), and whether to notify on completion. The list shows each task's schedule, next fire, and enabled switch; use **Run now** to fire immediately, the history drill-down for past runs, or **Delete** to remove it.
+
+At fire time the task's prompt lands in the session exactly like a queued follow-up message: if the session is idle it starts on its own; if a turn is running it waits in the successor queue; if the session needs attention it enqueues through the existing recovery path. Times are stored in UTC and shown in your local time. The API serves `GET`/`POST`/`PATCH`/`DELETE` `/product/scheduled-tasks` plus `GET …/runs` and `POST …/run-now`.
+
 ## Where data lives
 
 - Run records, memory, and session data live in the user data directory: `%LOCALAPPDATA%\rove` on Windows; `rove state paths` shows the resolved locations.

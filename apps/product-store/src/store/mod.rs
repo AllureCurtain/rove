@@ -6,6 +6,7 @@
 
 mod attachments;
 mod repository;
+mod schedule;
 mod schema;
 mod search;
 mod validation;
@@ -19,26 +20,27 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use crate::{
-    CommitProductRunBinding, CreateProductControlRequest, CreateProductForkRequest,
-    CreateProductMessageRequest, CreateProductProviderProfileRequest, CreateProductReviewRecord,
-    CreateProductSessionRequest, CreateProductWorkspaceRequest, CreateStagedAttachmentRequest,
-    M1BrowserMigrationPreflight, M1BrowserMigrationRequest, M1BrowserMigrationResponse,
-    PreparedM1BrowserMigration, ProductAttachmentId, ProductAttachmentRecord,
-    ProductAttachmentStatus, ProductControl, ProductControlId, ProductControlKind,
-    ProductControlStatus, ProductErrorCode, ProductEventPage, ProductFollowupTurnClaim,
-    ProductFork, ProductMessage, ProductMessageDelivery, ProductMessagePage,
-    ProductMessagePageQuery, ProductMessageSearchPage, ProductMessageSearchQuery,
-    ProductMessageSearchScope, ProductPreferences, ProductProviderProfile,
-    ProductProviderProfileId, ProductResumeHealth, ProductReview, ProductReviewFindingsQuery,
-    ProductReviewFindingsResponse, ProductReviewId, ProductSearchPage, ProductSearchQuery,
+    ClaimedTaskFire, CommitProductRunBinding, CreateProductControlRequest,
+    CreateProductForkRequest, CreateProductMessageRequest, CreateProductProviderProfileRequest,
+    CreateProductReviewRecord, CreateProductSessionRequest, CreateProductWorkspaceRequest,
+    CreateScheduledTaskRequest, CreateStagedAttachmentRequest, M1BrowserMigrationPreflight,
+    M1BrowserMigrationRequest, M1BrowserMigrationResponse, PreparedM1BrowserMigration,
+    ProductAttachmentId, ProductAttachmentRecord, ProductAttachmentStatus, ProductControl,
+    ProductControlId, ProductControlKind, ProductControlStatus, ProductErrorCode, ProductEventPage,
+    ProductFollowupTurnClaim, ProductFork, ProductMessage, ProductMessageDelivery,
+    ProductMessagePage, ProductMessagePageQuery, ProductMessageSearchPage,
+    ProductMessageSearchQuery, ProductMessageSearchScope, ProductPreferences,
+    ProductProviderProfile, ProductProviderProfileId, ProductResumeHealth, ProductReview,
+    ProductReviewFindingsQuery, ProductReviewFindingsResponse, ProductReviewId,
+    ProductScheduledTask, ProductScheduledTaskId, ProductSearchPage, ProductSearchQuery,
     ProductSession, ProductSessionContext, ProductSessionId, ProductSessionModelConfig,
     ProductSessionOutcome, ProductSessionPage, ProductSessionPageQuery, ProductSessionRecovery,
     ProductSessionRunBinding, ProductSessionRunModelView, ProductSessionStatus, ProductStore,
-    ProductStoreError, ProductTurnClaim, ProductTurnClaimId, ProductTurnControlFinish,
-    ProductWorkspace, ProductWorkspaceId, RecoverProductSessionOwnership,
-    UpdateProductPreferencesRequest, UpdateProductProviderProfileRequest,
+    ProductStoreError, ProductTaskRun, ProductTaskRunId, ProductTurnClaim, ProductTurnClaimId,
+    ProductTurnControlFinish, ProductWorkspace, ProductWorkspaceId, RecoverProductSessionOwnership,
+    TaskFireResolution, UpdateProductPreferencesRequest, UpdateProductProviderProfileRequest,
     UpdateProductSessionModelConfigRequest, UpdateProductSessionRequest,
-    VerifiedProductForkBoundary,
+    UpdateScheduledTaskRequest, VerifiedProductForkBoundary,
 };
 use rove_foundation::types::RunId;
 
@@ -854,6 +856,97 @@ impl ProductStore for SqliteProductStore {
             repository.attachment_statuses_for_session(&session_id, limit)
         })
         .await
+    }
+
+    async fn create_scheduled_task(
+        &self,
+        request: CreateScheduledTaskRequest,
+    ) -> Result<(ProductScheduledTask, bool), ProductStoreError> {
+        self.blocking(move |repository| repository.create_scheduled_task(request))
+            .await
+    }
+
+    async fn list_scheduled_tasks(&self) -> Result<Vec<ProductScheduledTask>, ProductStoreError> {
+        self.blocking(|repository| repository.list_scheduled_tasks())
+            .await
+    }
+
+    async fn list_scheduled_tasks_for_session(
+        &self,
+        session_id: &ProductSessionId,
+    ) -> Result<Vec<ProductScheduledTask>, ProductStoreError> {
+        let session_id = session_id.clone();
+        self.blocking(move |repository| repository.list_scheduled_tasks_for_session(&session_id))
+            .await
+    }
+
+    async fn get_scheduled_task(
+        &self,
+        task_id: &ProductScheduledTaskId,
+    ) -> Result<ProductScheduledTask, ProductStoreError> {
+        let task_id = task_id.clone();
+        self.blocking(move |repository| repository.get_scheduled_task(&task_id))
+            .await
+    }
+
+    async fn update_scheduled_task(
+        &self,
+        task_id: &ProductScheduledTaskId,
+        request: UpdateScheduledTaskRequest,
+    ) -> Result<ProductScheduledTask, ProductStoreError> {
+        let task_id = task_id.clone();
+        self.blocking(move |repository| repository.update_scheduled_task(&task_id, request))
+            .await
+    }
+
+    async fn delete_scheduled_task(
+        &self,
+        task_id: &ProductScheduledTaskId,
+    ) -> Result<(), ProductStoreError> {
+        let task_id = task_id.clone();
+        self.blocking(move |repository| repository.delete_scheduled_task(&task_id))
+            .await
+    }
+
+    async fn list_task_runs(
+        &self,
+        task_id: &ProductScheduledTaskId,
+        limit: usize,
+    ) -> Result<Vec<ProductTaskRun>, ProductStoreError> {
+        let task_id = task_id.clone();
+        self.blocking(move |repository| repository.list_task_runs(&task_id, limit))
+            .await
+    }
+
+    async fn claim_due_task_fires(
+        &self,
+        now: &str,
+        limit: usize,
+    ) -> Result<Vec<ClaimedTaskFire>, ProductStoreError> {
+        let now = now.to_string();
+        self.blocking(move |repository| repository.claim_due_task_fires(&now, limit))
+            .await
+    }
+
+    async fn resolve_task_fire(
+        &self,
+        run_id: &ProductTaskRunId,
+        outcome: TaskFireResolution,
+    ) -> Result<(), ProductStoreError> {
+        let run_id = run_id.clone();
+        self.blocking(move |repository| repository.resolve_task_fire(&run_id, outcome))
+            .await
+    }
+
+    async fn reserve_task_fire(
+        &self,
+        task_id: &ProductScheduledTaskId,
+        fire_at: &str,
+    ) -> Result<ProductTaskRunId, ProductStoreError> {
+        let task_id = task_id.clone();
+        let fire_at = fire_at.to_string();
+        self.blocking(move |repository| repository.reserve_task_fire(&task_id, &fire_at))
+            .await
     }
 }
 
