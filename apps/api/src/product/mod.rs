@@ -22,6 +22,7 @@ pub(crate) mod revert;
 pub(crate) mod review;
 pub(crate) mod routes;
 pub(crate) mod scheduled_tasks;
+pub(crate) mod session_tags;
 pub(crate) mod suggestions;
 pub(crate) mod trace_search;
 pub(crate) mod transcript;

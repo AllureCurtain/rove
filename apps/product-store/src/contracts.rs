@@ -1104,6 +1104,11 @@ pub struct ProductSession {
     /// When `last_outcome` was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_outcome_at: Option<String>,
+    /// Durable tags, normalized server-side (lowercase, trimmed, deduplicated,
+    /// sorted). Empty when the session carries none; absent on the wire for a
+    /// store that predates the field, which a client reads the same way.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -1786,6 +1791,37 @@ pub struct UpdateProductSessionRequest {
     pub title: Option<String>,
     #[serde(default)]
     pub archived: Option<bool>,
+}
+
+/// Longest accepted tag after normalization (trimmed, lowercased).
+///
+/// The cap keeps a tag a label rather than a second title field, and bounds
+/// the `(session, tag)` primary-key row so a pathological write cannot store
+/// an unbounded string per pair.
+pub const MAX_PRODUCT_SESSION_TAG_BYTES: usize = 64;
+
+/// Tags one session may carry. A session's tag set is written as a whole-set
+/// replace, so the cap bounds one request rather than a per-tag delta.
+pub const MAX_PRODUCT_SESSION_TAGS_PER_SESSION: usize = 32;
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProductSessionTagsResponse {
+    /// The stored set: normalized, deduplicated, sorted. Always present,
+    /// including for a session with no tags (`[]`).
+    pub tags: Vec<String>,
+}
+
+/// Whole-set replace for one session's tags.
+///
+/// The set is the unit of truth, not a per-tag add/remove delta: a replace is
+/// idempotent by construction, so a retried write lands on the same set and no
+/// `expected_revision` is needed. Entries are normalized server-side
+/// (lowercase, trimmed, deduplicated) and validated against
+/// [`MAX_PRODUCT_SESSION_TAG_BYTES`] / [`MAX_PRODUCT_SESSION_TAGS_PER_SESSION`].
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetProductSessionTagsRequest {
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -3294,6 +3330,24 @@ pub trait ProductStore: Send + Sync {
         request: UpdateProductSessionRequest,
     ) -> Result<ProductSession, ProductStoreError>;
     async fn delete_session(&self, session_id: &ProductSessionId) -> Result<(), ProductStoreError>;
+
+    /// Read one session's stored tag set: normalized, deduplicated, sorted.
+    async fn get_session_tags(
+        &self,
+        session_id: &ProductSessionId,
+    ) -> Result<Vec<String>, ProductStoreError>;
+
+    /// Replace one session's whole tag set in a single transaction.
+    ///
+    /// Whole-set replace is the contract: entries are normalized (lowercase,
+    /// trimmed, deduplicated, bounded) and the stored set is returned, so a
+    /// retried write lands on the same set rather than doubling a delta.
+    async fn set_session_tags(
+        &self,
+        session_id: &ProductSessionId,
+        tags: Vec<String>,
+    ) -> Result<Vec<String>, ProductStoreError>;
+
     async fn get_session_model_config(
         &self,
         session_id: &ProductSessionId,

@@ -180,6 +180,25 @@ impl ProductStore for SqliteProductStore {
             .await
     }
 
+    async fn get_session_tags(
+        &self,
+        session_id: &ProductSessionId,
+    ) -> Result<Vec<String>, ProductStoreError> {
+        let session_id = session_id.clone();
+        self.blocking(move |repository| repository.get_session_tags(&session_id))
+            .await
+    }
+
+    async fn set_session_tags(
+        &self,
+        session_id: &ProductSessionId,
+        tags: Vec<String>,
+    ) -> Result<Vec<String>, ProductStoreError> {
+        let session_id = session_id.clone();
+        self.blocking(move |repository| repository.set_session_tags(&session_id, tags))
+            .await
+    }
+
     async fn get_session_model_config(
         &self,
         session_id: &ProductSessionId,

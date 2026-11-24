@@ -1121,6 +1121,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/product/sessions/{session_id}/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_product_session_tags"];
+        put: operations["set_product_session_tags"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/product/sessions/{session_id}/transcript": {
         parameters: {
             query?: never;
@@ -3497,6 +3513,12 @@ export interface components {
             parent_session_id?: null | components["schemas"]["ProductSessionId"];
             runtime_binding?: null | components["schemas"]["ProductRuntimeBinding"];
             status: components["schemas"]["ProductSessionStatus"];
+            /**
+             * @description Durable tags, normalized server-side (lowercase, trimmed, deduplicated,
+             *     sorted). Empty when the session carries none; absent on the wire for a
+             *     store that predates the field, which a client reads the same way.
+             */
+            tags?: string[];
             title: string;
             updated_at: string;
             workspace_id: components["schemas"]["ProductWorkspaceId"];
@@ -3690,6 +3712,13 @@ export interface components {
         };
         /** @enum {string} */
         ProductSessionStatus: "idle" | "running" | "error" | "needs_attention" | "archived";
+        ProductSessionTagsResponse: {
+            /**
+             * @description The stored set: normalized, deduplicated, sorted. Always present,
+             *     including for a session with no tags (`[]`).
+             */
+            tags: string[];
+        };
         ProductSessionUsageResponse: {
             latest_context?: null | components["schemas"]["ProductContextOccupancy"];
             partial_reasons: string[];
@@ -4285,6 +4314,18 @@ export interface components {
          * @enum {string}
          */
         Sensitivity: "normal" | "sensitive";
+        /**
+         * @description Whole-set replace for one session's tags.
+         *
+         *     The set is the unit of truth, not a per-tag add/remove delta: a replace is
+         *     idempotent by construction, so a retried write lands on the same set and no
+         *     `expected_revision` is needed. Entries are normalized server-side
+         *     (lowercase, trimmed, deduplicated) and validated against
+         *     [`MAX_PRODUCT_SESSION_TAG_BYTES`] / [`MAX_PRODUCT_SESSION_TAGS_PER_SESSION`].
+         */
+        SetProductSessionTagsRequest: {
+            tags: string[];
+        };
         /**
          * @description Declared side effects.
          * @enum {string}
@@ -10268,6 +10309,119 @@ export interface operations {
                 };
             };
             /** @description Product session not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product store operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    get_product_session_tags: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product session id */
+                session_id: components["schemas"]["ProductSessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Stored tag set (normalized, deduplicated, sorted) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductSessionTagsResponse"];
+                };
+            };
+            /** @description Session not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product store operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    set_product_session_tags: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product session id */
+                session_id: components["schemas"]["ProductSessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetProductSessionTagsRequest"];
+            };
+        };
+        responses: {
+            /** @description Stored tag set after the whole-set replace */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductSessionTagsResponse"];
+                };
+            };
+            /** @description Invalid tag set */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Session not found */
             404: {
                 headers: {
                     [name: string]: unknown;
