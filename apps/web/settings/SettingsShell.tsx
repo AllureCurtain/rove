@@ -42,6 +42,7 @@ import { toApiProviderProfile } from "../state/product-types";
 import { SessionsSettings, WorkspaceSettings } from "./CatalogSettings";
 import { KeyboardSettings } from "./KeyboardSettings";
 import { MemorySettings } from "./MemorySettings";
+import { ScheduledTasksSettings } from "./ScheduledTasksSettings";
 import { UsageSettings } from "./UsageSettings";
 import { MCPSettings } from "./MCPSettings";
 import { ProjectTrustSettings } from "./ProjectTrustSettings";
@@ -279,6 +280,9 @@ export function SettingsShell(props: SettingsShellProps) {
             onRenameSession={onRenameSession}
             onDeleteSession={onDeleteSession}
           />
+        ) : null}
+        {section === "schedule" ? (
+          <ScheduledTasksSettings sessions={sessions} workspaces={workspaces} />
         ) : null}
         {section === "usage" ? <UsageSettings /> : null}
         {section === "keyboard" ? <KeyboardSettings /> : null}

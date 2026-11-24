@@ -532,6 +532,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/product/scheduled-tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_scheduled_tasks"];
+        put?: never;
+        post: operations["create_scheduled_task"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/scheduled-tasks/{task_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_scheduled_task"];
+        put?: never;
+        post?: never;
+        delete: operations["delete_scheduled_task"];
+        options?: never;
+        head?: never;
+        patch: operations["update_scheduled_task"];
+        trace?: never;
+    };
+    "/product/scheduled-tasks/{task_id}/run-now": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["run_scheduled_task_now"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/scheduled-tasks/{task_id}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_scheduled_task_runs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/product/search": {
         parameters: {
             query?: never;
@@ -1610,6 +1674,18 @@ export interface components {
             kind: components["schemas"]["ProductWorkspaceKind"];
             pinned?: boolean;
             root: string;
+        };
+        /**
+         * @description The task fields a client writes. `schedule` and `prompt` are required on
+         *     create; an update carries only the fields it is changing.
+         */
+        CreateScheduledTaskRequest: {
+            enabled?: boolean;
+            idempotency_key?: string | null;
+            notify?: boolean;
+            product_session_id: components["schemas"]["ProductSessionId"];
+            prompt: string;
+            schedule: components["schemas"]["ProductTaskSchedule"];
         };
         /**
          * @description Whether semantic plan ambiguity may invoke the model evaluator.
@@ -3178,6 +3254,52 @@ export interface components {
             product_store: components["schemas"]["ProductStoreStatus"];
             resume_health?: null | components["schemas"]["ProductResumeHealth"];
         };
+        /** @description One durable scheduled task. */
+        ProductScheduledTask: {
+            created_at: string;
+            /**
+             * @description `false` suspends the task without deleting it; `next_fire_at` is still
+             *     reported so the list shows when it *would* fire.
+             */
+            enabled: boolean;
+            id: components["schemas"]["ProductScheduledTaskId"];
+            last_fired_at?: string | null;
+            /**
+             * @description The next instant the scheduler will fire this task, or `None` when the
+             *     schedule is exhausted (`once` already fired) or disabled.
+             */
+            next_fire_at?: string | null;
+            /**
+             * @description Opt-in: surface a completion signal through the browser-notification
+             *     path when a run this task started finishes.
+             */
+            notify: boolean;
+            /** @description The session the task's prompt is enqueued into at fire time. */
+            product_session_id: components["schemas"]["ProductSessionId"];
+            /** @description The message text delivered at fire time. Verbatim, never rewritten. */
+            prompt: string;
+            /**
+             * Format: int64
+             * @description Optimistic-concurrency token: incremented on every update and required on
+             *     `expected_revision` updates so a stale edit cannot overwrite a newer one.
+             */
+            revision: number;
+            schedule: components["schemas"]["ProductTaskSchedule"];
+            updated_at: string;
+            /**
+             * @description The workspace the target session belongs to, denormalised so a workspace
+             *     listing does not have to join through the session.
+             */
+            workspace_id: components["schemas"]["ProductWorkspaceId"];
+        };
+        /**
+         * Format: ulid
+         * @description Server-owned identity for one scheduled task bound to a product session.
+         */
+        ProductScheduledTaskId: string;
+        ProductScheduledTasksResponse: {
+            tasks: components["schemas"]["ProductScheduledTask"][];
+        };
         /**
          * @description One hit of a unified product search.
          *
@@ -3460,6 +3582,83 @@ export interface components {
         };
         /** @enum {string} */
         ProductStoreStatus: "ready" | "unavailable";
+        /**
+         * @description One execution record: a scheduled instant the scheduler claimed, enqueued,
+         *     and resolved. `message_id` is the durable successor the fire produced — the
+         *     idempotency key the enqueue used — so a re-scan never enqueues twice.
+         */
+        ProductTaskRun: {
+            created_at: string;
+            error?: string | null;
+            /**
+             * @description The scheduled instant this run covers; unique per task, which is what
+             *     makes a restart or a double-tick safe.
+             */
+            fire_at: string;
+            id: components["schemas"]["ProductTaskRunId"];
+            message_id?: null | components["schemas"]["ProductControlId"];
+            product_session_id: components["schemas"]["ProductSessionId"];
+            resolved_at?: string | null;
+            status: components["schemas"]["ProductTaskRunStatus"];
+            task_id: components["schemas"]["ProductScheduledTaskId"];
+        };
+        /**
+         * Format: ulid
+         * @description Server-owned identity for one scheduled-task execution record.
+         */
+        ProductTaskRunId: string;
+        /** @enum {string} */
+        ProductTaskRunStatus: "pending" | "enqueued" | "failed";
+        ProductTaskRunsResponse: {
+            runs: components["schemas"]["ProductTaskRun"][];
+        };
+        /**
+         * @description The fire schedule one task runs on.
+         *
+         *     The spec is a compact sum type so the stored column is self-describing and a
+         *     client-side picker can round-trip the same shape the API validates. `once`,
+         *     `interval`, `daily`, and `weekly` cover every named kind the picker offers;
+         *     `cron` accepts a documented five-field subset (`minute hour day-of-month
+         *     month day-of-week`, each `*`, `*\/N`, a single value, or a comma list) that the
+         *     API evaluates in UTC — it exists so an expression the named kinds cannot
+         *     reach is still representable without a full cron grammar. Timezone is never
+         *     stored: every field is read in UTC and the picker renders local time, so a
+         *     schedule means the same instant wherever the console is opened.
+         *
+         *     `interval` is minutes between fire instants; `daily`/`weekly` name a
+         *     wall-clock `hour`/`minute` in UTC; `weekly` adds `weekdays` (`0` = Sunday …
+         *     `6` = Saturday). `hour`/`minute`/`weekday` are `Option`s on `once`/`interval`
+         *     so the storage shape is one struct rather than one variant per kind.
+         */
+        ProductTaskSchedule: {
+            at: string;
+            /** @enum {string} */
+            kind: "once";
+        } | {
+            /** Format: int32 */
+            every_minutes: number;
+            /** @enum {string} */
+            kind: "interval";
+        } | {
+            /** Format: int32 */
+            hour: number;
+            /** @enum {string} */
+            kind: "daily";
+            /** Format: int32 */
+            minute: number;
+        } | {
+            /** Format: int32 */
+            hour: number;
+            /** @enum {string} */
+            kind: "weekly";
+            /** Format: int32 */
+            minute: number;
+            weekdays: number[];
+        } | {
+            expression: string;
+            /** @enum {string} */
+            kind: "cron";
+        };
         /** @enum {string} */
         ProductThemePreference: "light" | "dark" | "system";
         ProductTranscriptFallback: {
@@ -4738,6 +4937,18 @@ export interface components {
         UpdateProductSessionRequest: {
             archived?: boolean | null;
             title?: string | null;
+        };
+        UpdateScheduledTaskRequest: {
+            enabled?: boolean | null;
+            /**
+             * Format: int64
+             * @description Required CAS token: the update is refused when it does not match the
+             *     stored `revision`, which is what makes a stale form a typed conflict.
+             */
+            expected_revision: number;
+            notify?: boolean | null;
+            prompt?: string | null;
+            schedule?: null | components["schemas"]["ProductTaskSchedule"];
         };
         /** @description Token usage from a single model call. */
         Usage: {
@@ -7081,6 +7292,427 @@ export interface operations {
             };
             /** @description Product resume health read failed */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    list_scheduled_tasks: {
+        parameters: {
+            query?: {
+                /**
+                 * @description When present, restricts the list to one session's tasks. Omit for the
+                 *     whole catalog (bounded at `MAX_SCHEDULED_TASKS`).
+                 */
+                session_id?: components["schemas"]["ProductSessionId"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scheduled tasks */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductScheduledTasksResponse"];
+                };
+            };
+            /** @description Invalid query */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product store operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    create_scheduled_task: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateScheduledTaskRequest"];
+            };
+        };
+        responses: {
+            /** @description Idempotent replay */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductScheduledTask"];
+                };
+            };
+            /** @description Task scheduled */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductScheduledTask"];
+                };
+            };
+            /** @description Invalid input */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product session not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Idempotency conflict or catalog full */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product store operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    get_scheduled_task: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Scheduled task ULID */
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scheduled task */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductScheduledTask"];
+                };
+            };
+            /** @description Scheduled task not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product store operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_scheduled_task: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Scheduled task ULID */
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Scheduled task not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product store operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    update_scheduled_task: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Scheduled task ULID */
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateScheduledTaskRequest"];
+            };
+        };
+        responses: {
+            /** @description Task updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductScheduledTask"];
+                };
+            };
+            /** @description Invalid input */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Scheduled task not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Revision conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product store operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    run_scheduled_task_now: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Scheduled task ULID */
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Fire enqueued */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductTaskRun"];
+                };
+            };
+            /** @description Scheduled task not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Task disabled or session cannot accept a message */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product store operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    list_scheduled_task_runs: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Scheduled task ULID */
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task run history */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductTaskRunsResponse"];
+                };
+            };
+            /** @description Invalid limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Scheduled task not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product store operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

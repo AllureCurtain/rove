@@ -311,6 +311,27 @@ export const MAX_PRODUCT_SEARCH_LIMIT = 100;
 
 export const PRODUCT_SEARCH_SOURCES = ["message", "trace"] as const;
 
+export const PRODUCT_TASK_SCHEDULE_KINDS = [
+  "once",
+  "interval",
+  "daily",
+  "weekly",
+  "cron",
+] as const;
+
+export const PRODUCT_TASK_RUN_STATUSES = [
+  "pending",
+  "enqueued",
+  "failed",
+] as const;
+
+export const MAX_SCHEDULED_TASK_PROMPT_BYTES = 32_768;
+
+export const MAX_SCHEDULED_TASK_CRON_BYTES = 128;
+
+/** Task-run history page bound the API accepts. */
+export const MAX_PRODUCT_TASK_RUN_HISTORY = 512;
+
 // ---- Wire contract types: aliases of the generated OpenAPI schemas ----
 
 export type ProductWorkspaceId = Schema<"ProductWorkspaceId">;
@@ -474,6 +495,17 @@ export type ProductSearchHit = Schema<"ProductSearchHit">;
 export type ProductSearchResponse = Schema<"ProductSearchResponse">;
 export type ProductControlStatusFilter = Schema<"ProductControlStatusFilter">;
 export type ProductJobStreamEvent = Schema<"JobStreamEvent">;
+export type ProductScheduledTaskId = Schema<"ProductScheduledTaskId">;
+export type ProductTaskRunId = Schema<"ProductTaskRunId">;
+export type ProductTaskSchedule = Schema<"ProductTaskSchedule">;
+export type ProductTaskScheduleKind = ProductTaskSchedule["kind"];
+export type ProductTaskRunStatus = Schema<"ProductTaskRunStatus">;
+export type ProductScheduledTask = Schema<"ProductScheduledTask">;
+export type ProductScheduledTasksResponse = Schema<"ProductScheduledTasksResponse">;
+export type ProductTaskRun = Schema<"ProductTaskRun">;
+export type ProductTaskRunsResponse = Schema<"ProductTaskRunsResponse">;
+export type CreateScheduledTaskRequest = Schema<"CreateScheduledTaskRequest">;
+export type UpdateScheduledTaskRequest = Schema<"UpdateScheduledTaskRequest">;
 
 // ---- Const arrays asserted exact against their generated unions ----
 type _AssertPRODUCT_SESSION_STATUSESExact = AssertExact<
@@ -767,6 +799,22 @@ type _AssertPRODUCT_MESSAGE_STATUSESExact = AssertExact<
 type _AssertPRODUCT_SEARCH_SOURCESExact = AssertExact<
   [(typeof PRODUCT_SEARCH_SOURCES)[number]] extends [Schema<"ProductSearchSource">]
     ? [Schema<"ProductSearchSource">] extends [(typeof PRODUCT_SEARCH_SOURCES)[number]]
+      ? true
+      : false
+    : false
+>;
+
+type _AssertPRODUCT_TASK_SCHEDULE_KINDSExact = AssertExact<
+  [(typeof PRODUCT_TASK_SCHEDULE_KINDS)[number]] extends [ProductTaskScheduleKind]
+    ? [ProductTaskScheduleKind] extends [(typeof PRODUCT_TASK_SCHEDULE_KINDS)[number]]
+      ? true
+      : false
+    : false
+>;
+
+type _AssertPRODUCT_TASK_RUN_STATUSESExact = AssertExact<
+  [(typeof PRODUCT_TASK_RUN_STATUSES)[number]] extends [Schema<"ProductTaskRunStatus">]
+    ? [Schema<"ProductTaskRunStatus">] extends [(typeof PRODUCT_TASK_RUN_STATUSES)[number]]
       ? true
       : false
     : false
@@ -2283,8 +2331,7 @@ export function parseReorderProductMessagesRequest(
 export function parseOnboardProductProviderRequest(
   value: unknown,
   path = "provider onboarding request",
-): OnboardProductProviderRequest {
-  const record = expectRecord(value, path);
+): OnboardProductProviderRequest {  const record = expectRecord(value, path);
   expectOnlyKeys(
     record,
     [
@@ -2336,5 +2383,195 @@ export function parseOnboardProductProviderRequest(
     "expected_revision",
     optionalString(record, "expected_revision", path, { nonEmpty: true }),
   );
+  return request;
+}
+
+// ---- Scheduled tasks (U9+U14) ----
+//
+// The schedule spec is a tagged union the server validates field-by-field; the
+// client mirror exists so a form cannot submit a spec the API would refuse —
+// a `weekly` without weekdays, an `interval` below the one-minute floor, a
+// `cron` field outside the documented subset — and so the picker's two-way
+// visual mapping can rely on the same bounds the store enforces.
+
+const MIN_TASK_INTERVAL_MINUTES = 1;
+const MAX_TASK_INTERVAL_MINUTES = 366 * 24 * 60;
+
+function expectClockTime(
+  hour: unknown,
+  minute: unknown,
+  path: string,
+): { hour: number; minute: number } {
+  const parsedHour = expectInteger(hour, `${path}.hour`, { min: 0, max: 23 });
+  const parsedMinute = expectInteger(minute, `${path}.minute`, {
+    min: 0,
+    max: 59,
+  });
+  return { hour: parsedHour, minute: parsedMinute };
+}
+
+const CRON_FIELD_BOUNDS = [
+  { min: 0, max: 59 },
+  { min: 0, max: 23 },
+  { min: 1, max: 31 },
+  { min: 1, max: 12 },
+  { min: 0, max: 6 },
+] as const;
+
+/**
+ * Refuse a cron expression outside the documented subset before it leaves the
+ * client: five whitespace-separated fields, each `*`, `*\/N`, a single in-range
+ * value, or a comma list of single values. This mirrors `CronSchedule::parse`
+ * in the store so the picker's "custom" field can flag a typo as a form error
+ * instead of a 400.
+ */
+export function isValidTaskCronExpression(expression: string): boolean {
+  const fields = expression.trim().split(/\s+/u);
+  if (fields.length !== 5) {
+    return false;
+  }
+  return fields.every((field, index) => {
+    const bounds = CRON_FIELD_BOUNDS[index]!;
+    if (field === "*") {
+      return true;
+    }
+    const step = /^\*\/(\d+)$/u.exec(field);
+    if (step) {
+      const value = Number(step[1]);
+      return Number.isSafeInteger(value) && value >= 1;
+    }
+    return field
+      .split(",")
+      .every((part) => {
+        if (!/^\d+$/u.test(part)) {
+          return false;
+        }
+        const value = Number(part);
+        return value >= bounds.min && value <= bounds.max;
+      });
+  });
+}
+
+export function parseProductTaskSchedule(
+  value: unknown,
+  path = "task schedule",
+): ProductTaskSchedule {
+  const record = expectRecord(value, path);
+  const kind = expectEnum(record.kind, PRODUCT_TASK_SCHEDULE_KINDS, `${path}.kind`);
+  switch (kind) {
+    case "once": {
+      expectOnlyKeys(record, ["kind", "at"], path);
+      return { kind, at: expectRfc3339Timestamp(record.at, `${path}.at`) };
+    }
+    case "interval": {
+      expectOnlyKeys(record, ["kind", "every_minutes"], path);
+      return {
+        kind,
+        every_minutes: expectInteger(record.every_minutes, `${path}.every_minutes`, {
+          min: MIN_TASK_INTERVAL_MINUTES,
+          max: MAX_TASK_INTERVAL_MINUTES,
+        }),
+      };
+    }
+    case "daily": {
+      expectOnlyKeys(record, ["kind", "hour", "minute"], path);
+      const time = expectClockTime(record.hour, record.minute, path);
+      return { kind, ...time };
+    }
+    case "weekly": {
+      expectOnlyKeys(record, ["kind", "hour", "minute", "weekdays"], path);
+      const time = expectClockTime(record.hour, record.minute, path);
+      const weekdays = expectArray(
+        record.weekdays,
+        `${path}.weekdays`,
+        (item, itemPath) => expectInteger(item, itemPath, { min: 0, max: 6 }),
+        7,
+      );
+      if (weekdays.length === 0) {
+        return schemaError(`${path}.weekdays`, "a non-empty weekday list");
+      }
+      return { kind, ...time, weekdays };
+    }
+    case "cron": {
+      expectOnlyKeys(record, ["kind", "expression"], path);
+      const expression = expectString(record.expression, `${path}.expression`, {
+        nonEmpty: true,
+        maxBytes: MAX_SCHEDULED_TASK_CRON_BYTES,
+      });
+      if (!isValidTaskCronExpression(expression)) {
+        return schemaError(
+          `${path}.expression`,
+          "a five-field cron expression over the documented subset",
+        );
+      }
+      return { kind, expression: expression.trim() };
+    }
+  }
+}
+
+export function parseCreateScheduledTaskRequest(
+  value: unknown,
+  path = "create scheduled task request",
+): CreateScheduledTaskRequest {
+  const record = expectRecord(value, path);
+  expectOnlyKeys(
+    record,
+    ["product_session_id", "prompt", "schedule", "enabled", "notify", "idempotency_key"],
+    path,
+  );
+  const prompt = expectString(record.prompt, `${path}.prompt`, {
+    maxBytes: MAX_SCHEDULED_TASK_PROMPT_BYTES,
+  }).trim();
+  if (!prompt) {
+    return schemaError(`${path}.prompt`, "a non-empty string");
+  }
+  const request: CreateScheduledTaskRequest = {
+    product_session_id: expectId(record.product_session_id, `${path}.product_session_id`),
+    prompt,
+    schedule: parseProductTaskSchedule(record.schedule, `${path}.schedule`),
+  };
+  assignOptional(request, "enabled", optionalBoolean(record, "enabled", path));
+  assignOptional(request, "notify", optionalBoolean(record, "notify", path));
+  assignOptional(
+    request,
+    "idempotency_key",
+    optionalString(record, "idempotency_key", path, {
+      nonEmpty: true,
+      maxBytes: MAX_PRODUCT_CONTROL_IDEMPOTENCY_KEY_BYTES,
+      noControlCharacters: true,
+    }),
+  );
+  return request;
+}
+
+export function parseUpdateScheduledTaskRequest(
+  value: unknown,
+  path = "update scheduled task request",
+): UpdateScheduledTaskRequest {
+  const record = expectRecord(value, path);
+  expectOnlyKeys(
+    record,
+    ["expected_revision", "prompt", "schedule", "enabled", "notify"],
+    path,
+  );
+  const request: UpdateScheduledTaskRequest = {
+    expected_revision: expectInteger(record.expected_revision, `${path}.expected_revision`, {
+      min: 0,
+    }),
+  };
+  if (record.prompt !== undefined && record.prompt !== null) {
+    const prompt = expectString(record.prompt, `${path}.prompt`, {
+      maxBytes: MAX_SCHEDULED_TASK_PROMPT_BYTES,
+    }).trim();
+    if (!prompt) {
+      return schemaError(`${path}.prompt`, "a non-empty string");
+    }
+    request.prompt = prompt;
+  }
+  if (record.schedule !== undefined && record.schedule !== null) {
+    request.schedule = parseProductTaskSchedule(record.schedule, `${path}.schedule`);
+  }
+  assignOptional(request, "enabled", optionalBoolean(record, "enabled", path));
+  assignOptional(request, "notify", optionalBoolean(record, "notify", path));
   return request;
 }

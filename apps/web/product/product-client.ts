@@ -1,4 +1,5 @@
 import {
+  MAX_PRODUCT_TASK_RUN_HISTORY,
   MAX_PRODUCT_TRANSCRIPT_PAGE_RUNS,
   MAX_PENDING_PRODUCT_MESSAGES,
   MAX_PRODUCT_SEARCH_LIMIT,
@@ -8,6 +9,7 @@ import {
   parseCreateProductControlRequest,
   parseCreateProductMessageRequest,
   parseCreateProductReviewRequest,
+  parseCreateScheduledTaskRequest,
   parseM1BrowserMigrationRequest,
   parseOnboardProductProviderRequest,
   parseProductProviderProfileRequest,
@@ -15,12 +17,14 @@ import {
   parseReorderProductMessagesRequest,
   parseProductTranscriptResponse,
   parseUpdateProductPreferencesRequest,
+  parseUpdateScheduledTaskRequest,
   type CreateProductProviderProfileRequest,
   type CreateProductControlRequest,
   type CreateProductForkRequest,
   type CreateProductReviewRequest,
   type CreateProductSessionRequest,
   type CreateProductWorkspaceRequest,
+  type CreateScheduledTaskRequest,
   type M1BrowserMigrationRequest,
   type M1BrowserMigrationResponse,
   type ProductPreferences,
@@ -42,6 +46,10 @@ import {
   type ProductProviderProfilesResponse,
   type ProductReview,
   type ProductReviewFindingsResponse,
+  type ProductScheduledTask,
+  type ProductScheduledTasksResponse,
+  type ProductTaskRun,
+  type ProductTaskRunsResponse,
   type ProductRuntimeInfo,
   type ProductReviewsResponse,
   type ProductSession,
@@ -71,6 +79,7 @@ import {
   type UpdateProductProviderProfileRequest,
   type UpdateProductSessionModelConfigRequest,
   type UpdateProductSessionRequest,
+  type UpdateScheduledTaskRequest,
 } from "./product-api-types";
 import { STREAM_EVENT_CONTRACT_VERSION } from "../lib/rove-types";
 import {
@@ -357,6 +366,34 @@ export interface ProductApiClient {
   updatePreferences(
     request: UpdateProductPreferencesRequest,
   ): Promise<ProductPreferences>;
+  /**
+   * U9+U14: the scheduled-task catalog. `sessionId` restricts the list to one
+   * session's tasks; omitted lists every task (the catalog is bounded
+   * server-side, so there is no cursor).
+   */
+  listScheduledTasks(query?: {
+    sessionId?: string;
+  }): Promise<ProductScheduledTasksResponse>;
+  createScheduledTask(
+    request: CreateScheduledTaskRequest,
+  ): Promise<ProductScheduledTask>;
+  getScheduledTask(taskId: string): Promise<ProductScheduledTask>;
+  updateScheduledTask(
+    taskId: string,
+    request: UpdateScheduledTaskRequest,
+  ): Promise<ProductScheduledTask>;
+  deleteScheduledTask(taskId: string): Promise<void>;
+  /**
+   * Reserve a fire at the current instant and enqueue the prompt through the
+   * same successor-queue path the scheduler uses. The response is the run
+   * record (202): `pending` while the enqueue is still resolving, `enqueued`
+   * once the successor exists.
+   */
+  runScheduledTaskNow(taskId: string): Promise<ProductTaskRun>;
+  listScheduledTaskRuns(
+    taskId: string,
+    query?: { limit?: number },
+  ): Promise<ProductTaskRunsResponse>;
   migrateM1BrowserState(
     exact: ExactM1BrowserMigrationBody,
     options?: ProductApiRequestOptions,
@@ -1474,6 +1511,100 @@ export function createProductApiClient(
         fetchImpl,
         productUrl(apiPrefix, "/product/preferences"),
         jsonRequest("PUT", JSON.stringify(request))
+      );
+    },
+
+    listScheduledTasks(query) {
+      const params = new URLSearchParams();
+      if (query?.sessionId) {
+        params.set("session_id", query.sessionId);
+      }
+      const encoded = params.toString();
+      return requestJson<ProductScheduledTasksResponse>(
+        fetchImpl,
+        productUrl(
+          apiPrefix,
+          `/product/scheduled-tasks${encoded ? `?${encoded}` : ""}`,
+        ),
+        undefined
+      );
+    },
+
+    async createScheduledTask(input) {
+      const request = parseCreateScheduledTaskRequest(input);
+      return requestJson<ProductScheduledTask>(
+        fetchImpl,
+        productUrl(apiPrefix, "/product/scheduled-tasks"),
+        jsonRequest("POST", JSON.stringify(request))
+      );
+    },
+
+    getScheduledTask(taskId) {
+      return requestJson<ProductScheduledTask>(
+        fetchImpl,
+        productUrl(
+          apiPrefix,
+          `/product/scheduled-tasks/${encodeURIComponent(taskId)}`,
+        ),
+        undefined
+      );
+    },
+
+    async updateScheduledTask(taskId, input) {
+      const request = parseUpdateScheduledTaskRequest(input);
+      return requestJson<ProductScheduledTask>(
+        fetchImpl,
+        productUrl(
+          apiPrefix,
+          `/product/scheduled-tasks/${encodeURIComponent(taskId)}`,
+        ),
+        jsonRequest("PATCH", JSON.stringify(request))
+      );
+    },
+
+    deleteScheduledTask(taskId) {
+      return requestNoContent(
+        fetchImpl,
+        productUrl(
+          apiPrefix,
+          `/product/scheduled-tasks/${encodeURIComponent(taskId)}`,
+        ),
+      );
+    },
+
+    runScheduledTaskNow(taskId) {
+      return requestJson<ProductTaskRun>(
+        fetchImpl,
+        productUrl(
+          apiPrefix,
+          `/product/scheduled-tasks/${encodeURIComponent(taskId)}/run-now`,
+        ),
+        jsonRequest("POST", "{}")
+      );
+    },
+
+    listScheduledTaskRuns(taskId, query) {
+      const params = new URLSearchParams();
+      if (query?.limit !== undefined) {
+        if (
+          !Number.isSafeInteger(query.limit) ||
+          query.limit < 1 ||
+          query.limit > MAX_PRODUCT_TASK_RUN_HISTORY
+        ) {
+          throw new RangeError(
+            `task run limit must be between 1 and ${MAX_PRODUCT_TASK_RUN_HISTORY}`,
+          );
+        }
+        params.set("limit", String(query.limit));
+      }
+      const encoded = params.toString();
+      return requestJson<ProductTaskRunsResponse>(
+        fetchImpl,
+        productUrl(
+          apiPrefix,
+          `/product/scheduled-tasks/${encodeURIComponent(taskId)}/runs${encoded ? `?${encoded}` : ""}`,
+        ),
+        undefined
       );
     },
 
