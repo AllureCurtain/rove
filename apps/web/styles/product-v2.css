@@ -3072,6 +3072,95 @@ html[data-reading-resizing="true"] * {
   justify-content: flex-start;
 }
 
+/* §6: each plan step doubles as a review row — the comment affordance sits on
+   the row's trailing edge and opens an inline note that rides the reject. */
+.product-app-frame[data-ui-version="v2"] .plan-approval-bar__step {
+  display: grid;
+  gap: 4px;
+}
+
+.product-app-frame[data-ui-version="v2"] .plan-approval-bar__step-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .plan-approval-bar__step-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.product-app-frame[data-ui-version="v2"] .plan-approval-bar__comment-toggle {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--v2-radius-sm);
+  background: transparent;
+  color: var(--v2-ink-3);
+  cursor: pointer;
+  opacity: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .plan-approval-bar__step-row:hover .plan-approval-bar__comment-toggle,
+.product-app-frame[data-ui-version="v2"] .plan-approval-bar__comment-toggle:focus-visible,
+.product-app-frame[data-ui-version="v2"] .plan-approval-bar__comment-toggle[aria-expanded="true"],
+.product-app-frame[data-ui-version="v2"] .plan-approval-bar__comment-toggle:has(.plan-approval-bar__comment-dot) {
+  opacity: 1;
+}
+
+.product-app-frame[data-ui-version="v2"] .plan-approval-bar__comment-toggle:hover {
+  background: var(--v2-surface-hover);
+  color: var(--v2-ink-2);
+}
+
+.product-app-frame[data-ui-version="v2"] .plan-approval-bar__comment-toggle:focus-visible {
+  outline: 2px solid var(--v2-signal);
+  outline-offset: -2px;
+}
+
+.product-app-frame[data-ui-version="v2"] .plan-approval-bar__comment-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--v2-signal);
+}
+
+.product-app-frame[data-ui-version="v2"] .plan-approval-bar__comment-input,
+.product-app-frame[data-ui-version="v2"] .plan-approval-bar__feedback {
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--v2-border);
+  border-radius: var(--v2-radius-sm);
+  background: var(--v2-surface);
+  color: var(--v2-ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .plan-approval-bar__feedback {
+  resize: vertical;
+  min-height: 44px;
+  line-height: 1.5;
+}
+
+.product-app-frame[data-ui-version="v2"] .plan-approval-bar__comment-input::placeholder,
+.product-app-frame[data-ui-version="v2"] .plan-approval-bar__feedback::placeholder {
+  color: var(--v2-ink-3);
+}
+
 /* §6: the pending-input plate shares the plan-approval bar's slot — one
    pending interaction owns the composer plate at a time, so both cards read
    as the same sunken strip above the shell. */

@@ -6,6 +6,7 @@ import {
   createRunController,
   describeError,
   isRunControllerInactive,
+  type PlanReviewSubmission,
 } from "../api/run-controller";
 import {
   createWorkbenchState,
@@ -1394,7 +1395,7 @@ export function useSessionContinuity({
    * session/job/run currency guard and in-flight dedup.
    */
   const approvePlan = useCallback(
-    async (approvalId: string, mode: string) => {
+    async (approvalId: string, mode: string, review?: PlanReviewSubmission) => {
       const { activeSession: session, runState: state } = approvalContextRef.current;
       const controller = controllerRef.current;
       if (!session || focusedSessionRef.current !== session.id || !controller ||
@@ -1415,7 +1416,7 @@ export function useSessionContinuity({
           current.runState.activeRunId === state.activeRunId;
       };
       try {
-        await controller.approvePlan(state.activeJobId, approvalId, mode, state.activeRunId);
+        await controller.approvePlan(state.activeJobId, approvalId, mode, state.activeRunId, review);
         if (isCurrent()) void refreshStatusesRef.current();
       } catch (error) {
         if (isCurrent() && !isRunControllerInactive(error)) {

@@ -330,11 +330,30 @@ describe("plan approval authority", () => {
     const first = controller.approvePlan("job-1", "approval-1", "auto", "run-1");
     await controller.approvePlan("job-1", "approval-1", "auto", "run-1");
     expect(client.submitPlanApproval).toHaveBeenCalledTimes(1);
-    expect(client.submitPlanApproval).toHaveBeenCalledWith("job-1", "approval-1", "auto");
+    expect(client.submitPlanApproval).toHaveBeenCalledWith("job-1", "approval-1", "auto", undefined);
     expect(dispatch).not.toHaveBeenCalled();
     pending.resolve(snapshot("running", 2));
     await first;
     expect(dispatch.mock.calls.map(([action]) => action.type)).toEqual(["job_state_synced"]);
+  });
+
+  it("forwards reviewer feedback and step comments on a reject", async () => {
+    const { controller } = await observed();
+    const pending = deferred<ReturnType<typeof snapshot>>();
+    client.submitPlanApproval.mockReturnValue(pending.promise);
+    const review = {
+      feedback: "plan misses the rollback step",
+      stepComments: [{ step_id: "1", comment: "also read the migration" }],
+    };
+    const request = controller.approvePlan("job-1", "approval-1", "reject", "run-1", review);
+    expect(client.submitPlanApproval).toHaveBeenCalledWith(
+      "job-1",
+      "approval-1",
+      "reject",
+      review,
+    );
+    pending.resolve(snapshot("running", 2));
+    await request;
   });
 
   it("rejects a stale run before POST and drops a late response after close", async () => {

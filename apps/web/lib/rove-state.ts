@@ -1515,18 +1515,30 @@ function applyStreamEvent(
           `${event.plan.steps.length} step(s) awaiting approval`,
         ),
       };
-    case "plan_approval_resolved":
+    case "plan_approval_resolved": {
+      // A rejected gate may carry the reviewer's feedback and per-step notes —
+      // surface them on the same trace row so the rejection's review stays
+      // visible in the run evidence rather than disappearing with the bar.
+      const reviewDetail = (() => {
+        if (event.approved_policy) return `approved (${event.approved_policy})`;
+        const feedback = event.feedback;
+        if (!feedback) return "rejected";
+        const parts = [
+          ...(feedback.feedback ? [feedback.feedback] : []),
+          ...(feedback.step_comments ?? []).map(
+            (comment) => `step ${comment.step_id}: ${comment.comment}`,
+          ),
+        ];
+        return parts.length ? `rejected — ${parts.join("; ")}` : "rejected";
+      })();
       return {
         ...next,
         pendingPlanApproval: state.pendingPlanApproval?.approvalId === event.approval_id
           ? null
           : state.pendingPlanApproval,
-        trace: prependTrace(
-          state.trace,
-          event.type,
-          event.approved_policy ? `approved (${event.approved_policy})` : "rejected",
-        ),
+        trace: prependTrace(state.trace, event.type, truncate(reviewDetail, 220)),
       };
+    }
     case "plan_created":
       return {
         ...next,

@@ -2145,6 +2145,19 @@ export interface components {
          * @enum {string}
          */
         PlanAmbiguityKind: "remaining_work_may_be_unnecessary" | "plan_assumption_may_be_invalid" | "recoverable_alternative_may_exist" | "goal_may_be_partially_satisfied" | "remaining_dependencies_may_need_reordering";
+        /**
+         * @description Reviewer feedback carried on a rejected plan gate.
+         *
+         *     `feedback` is free text on the plan as a whole; `step_comments` are the
+         *     per-step notes the interface collected. Both optional because a bare reject
+         *     (no review) is still a valid answer — the fields exist so a rejection that
+         *     *did* carry review can land on the `PlanApprovalResolved` event instead of
+         *     being dropped at the gate.
+         */
+        PlanApprovalFeedback: {
+            feedback?: string | null;
+            step_comments?: components["schemas"]["PlanStepComment"][];
+        };
         /** @description Rule-first decision made after a terminal step record. */
         PlanDecision: {
             decision_id: string;
@@ -2212,6 +2225,18 @@ export interface components {
             done: boolean;
             id: string;
             title: string;
+        };
+        /**
+         * @description A per-step note the interface attached to a plan-gate answer.
+         *
+         *     `step_id` matches the drafted plan's `PlanStep.id` — the durable handle the
+         *     interface rendered, not a positional index — and `comment` is the reviewer's
+         *     free-text remark on that step. Carried verbatim on the resolved decision so
+         *     the trace and report record exactly what was sent back.
+         */
+        PlanStepComment: {
+            comment: string;
+            step_id: string;
         };
         /**
          * @description Bounded procedure material supplied to one execution boundary.
@@ -4193,6 +4218,7 @@ export interface components {
             approval_id: string;
             /** @description The approval mode the run continues under, or `null` on reject. */
             approved_policy?: string | null;
+            feedback?: null | components["schemas"]["PlanApprovalFeedback"];
             /** @enum {string} */
             type: "plan_approval_resolved";
         } | (components["schemas"]["PlanIdentity"] & {
@@ -4331,12 +4357,25 @@ export interface components {
         /** @description Decision submitted to a pending plan gate. */
         SubmitPlanApprovalRequest: {
             /**
+             * @description Optional free-text review on the plan as a whole. Only meaningful on
+             *     `mode: "reject"` — the server carries it onto the resolved event so the
+             *     rejection's review is recorded on the trace instead of dropped. Ignored
+             *     on an approve, where the mode itself is the whole answer.
+             */
+            feedback?: string | null;
+            /**
              * @description `"reject"` refuses the plan outright. Any of the offered modes
              *     (`"ask"`, `"auto"`) approves it and sets the run's approval policy for
              *     the plan's steps — the approve-mode split.
              * @example auto
              */
             mode: string;
+            /**
+             * @description Optional per-step notes keyed by the drafted step's `id`. Rides the
+             *     same reject-only channel as `feedback`; each entry lands verbatim on
+             *     the resolved event.
+             */
+            step_comments?: components["schemas"]["PlanStepComment"][] | null;
         };
         TaskPlan: {
             current_step: number;
