@@ -57,6 +57,11 @@ const UNMOCKED_PRODUCT_PATHS = [
   "/product/workspaces/{workspace_id}/files/preview",
   "/product/workspaces/{workspace_id}/previews",
   "/product/workspaces/{workspace_id}/previews/{preview_id}",
+  // Scheduled tasks: settings-only CRUD with no e2e drive yet.
+  "/product/scheduled-tasks",
+  "/product/scheduled-tasks/{task_id}",
+  "/product/scheduled-tasks/{task_id}/run-now",
+  "/product/scheduled-tasks/{task_id}/runs",
   // Control-plane routes driven only through the generic followups path today.
   "/product/sessions/{session_id}/controls",
   "/product/sessions/{session_id}/controls/{control_id}/revoke",
