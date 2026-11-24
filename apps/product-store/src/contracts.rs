@@ -1696,6 +1696,30 @@ pub struct ProductSessionCompaction {
 /// durable artifacts, which are already exposed by the transcript routes.
 pub const PRODUCT_COMPACTION_SUMMARY_EXCERPT_CHARS: usize = 400;
 
+/// Model-predicted follow-up prompts for one product session turn boundary.
+///
+/// Suggestions are a hint, never a fact: the prediction call is best-effort, so
+/// an absent provider, a failure, or unparseable output all answer the same
+/// way — `suggestions` is empty rather than an error. `usage` is the token cost
+/// of the prediction call itself when the provider reported it, returned so the
+/// caller can show that suggestions are not free.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProductSessionFollowupSuggestions {
+    pub product_session_id: ProductSessionId,
+    /// Up to [`PRODUCT_FOLLOWUP_SUGGESTION_MAX`] validated prompt strings.
+    pub suggestions: Vec<String>,
+    /// Token usage the prediction call reported, when it reported any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<ProductUsage>,
+}
+
+/// The most follow-up suggestions one response may carry — the row stays a
+/// hint, never a menu.
+pub const PRODUCT_FOLLOWUP_SUGGESTION_MAX: usize = 3;
+/// Characters one suggestion may keep after validation. Longer model output is
+/// truncated rather than dropped: the text is already a suggestion.
+pub const PRODUCT_FOLLOWUP_SUGGESTION_MAX_CHARS: usize = 200;
+
 const fn default_product_max_steps() -> u32 {
     DEFAULT_PRODUCT_MAX_STEPS
 }

@@ -2892,6 +2892,7 @@ async fn api_exposes_openapi_json_for_all_routes() {
         ("/product/sessions/{session_id}/usage", "get"),
         ("/product/usage", "get"),
         ("/product/sessions/{session_id}/compact", "post"),
+        ("/product/sessions/{session_id}/suggest-followups", "post"),
         ("/product/sessions/{session_id}/reviews", "post"),
         ("/product/sessions/{session_id}/reviews", "get"),
         ("/product/reviews/{review_id}", "get"),
@@ -3109,6 +3110,7 @@ async fn api_exposes_openapi_json_for_all_routes() {
         ("/product/sessions/{session_id}/usage", "get"),
         ("/product/usage", "get"),
         ("/product/sessions/{session_id}/compact", "post"),
+        ("/product/sessions/{session_id}/suggest-followups", "post"),
         ("/product/sessions/{session_id}/reviews", "post"),
         ("/product/sessions/{session_id}/reviews", "get"),
         ("/product/reviews/{review_id}", "get"),
@@ -17833,6 +17835,75 @@ async fn product_session_compaction_fails_closed_for_a_revoked_workspace() {
         "idle",
     )
     .await;
+}
+
+// ─── U15: model-predicted follow-up suggestions ─────────────────────────────
+//
+// `POST /product/sessions/{session_id}/suggest-followups` asks the session's own
+// provider for up to three short follow-up prompts and answers them for the
+// composer bubbles. The contract being pinned here is the fail-silent envelope:
+// a session with no turn, a busy session, or a provider that cannot answer all
+// report `suggestions: []` inside a 200 — an absent suggestion is never a
+// user-facing error — while an unknown session stays a typed 404.
+
+async fn suggest_product_session_followups(
+    app: &axum::Router,
+    session_id: &str,
+) -> axum::response::Response {
+    post_json(
+        app,
+        &format!("/product/sessions/{session_id}/suggest-followups"),
+        serde_json::json!({}),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn product_session_suggestions_answer_the_model_predictions() {
+    // The fake profile's suggestion script is a real JSON array, so the route
+    // exercises the same parse and validation a provider answer would.
+    let fixture = CompactionFixture::start("Suggested session", Some("suggest me")).await;
+
+    let response = suggest_product_session_followups(&fixture.app, &fixture.session_id).await;
+    let status = response.status();
+    let body: serde_json::Value = decode_json(response).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["product_session_id"], fixture.session_id);
+    let suggestions = body["suggestions"].as_array().expect("suggestions array");
+    assert_eq!(suggestions.len(), 3, "{body}");
+    assert!(
+        suggestions
+            .iter()
+            .all(|s| s.as_str().is_some_and(|s| !s.is_empty())),
+        "{body}"
+    );
+    // The fake client reports zeroed usage; the field must still be honest —
+    // present because a usage event was reported, not invented.
+    assert_eq!(body["usage"]["total_tokens"], 0, "{body}");
+}
+
+#[tokio::test]
+async fn product_session_suggestions_are_empty_before_any_turn() {
+    let fixture = CompactionFixture::start("Fresh session", None).await;
+
+    let response = suggest_product_session_followups(&fixture.app, &fixture.session_id).await;
+    let status = response.status();
+    let body: serde_json::Value = decode_json(response).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["suggestions"], serde_json::json!([]));
+    assert!(body["usage"].is_null(), "{body}");
+}
+
+#[tokio::test]
+async fn product_session_suggestions_reject_an_unknown_session() {
+    let fixture = CompactionFixture::start("Unknown suggestion", None).await;
+    let unknown = ProductSessionId::new().to_string();
+
+    let response = suggest_product_session_followups(&fixture.app, &unknown).await;
+    let status = response.status();
+    let error: serde_json::Value = decode_json(response).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{error}");
+    assert_eq!(error["code"], "product_not_found");
 }
 
 async fn post_json(
