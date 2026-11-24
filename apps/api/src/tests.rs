@@ -1063,6 +1063,7 @@ async fn submit_input_conflicts_when_responder_was_dropped() {
     let input_id = CallId::new();
     let request = UserInputRequest {
         prompt: "Which branch?".to_string(),
+        options: None,
     };
     index
         .record_pending_input(input_id, record.job_id, record.run_id, &request.prompt)
@@ -1272,6 +1273,7 @@ async fn api_input_registration_cancellation_marks_late_sqlite_insert_cancelled(
                 input_id,
                 UserInputRequest {
                     prompt: "blocked registration".to_string(),
+                    options: None,
                 },
             )
             .await
@@ -1386,6 +1388,7 @@ async fn api_interaction_registration_fails_closed_when_initial_sqlite_insert_fa
         input_id,
         UserInputRequest {
             prompt: "blocked input".to_string(),
+            options: None,
         },
     )
     .await;

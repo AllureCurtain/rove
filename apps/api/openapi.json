@@ -2255,6 +2255,16 @@
             "format": "ulid",
             "type": "string"
           },
+          "options": {
+            "description": "Optional single-choice options the tool offered. The answer stays a\nplain string — a picked option submits its label.",
+            "items": {
+              "$ref": "#/components/schemas/UserInputOption"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "prompt": {
             "type": "string"
           }
@@ -8674,6 +8684,16 @@
                 "format": "ulid",
                 "type": "string"
               },
+              "options": {
+                "description": "Optional single-choice options offered by the tool call. Additive:\nolder traces decode to `None` and an options-carrying event still\nreads as a plain input request to a consumer that ignores the field.",
+                "items": {
+                  "$ref": "#/components/schemas/UserInputOption"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
               "prompt": {
                 "type": "string"
               },
@@ -10582,6 +10602,28 @@
           "prompt_tokens",
           "completion_tokens",
           "total_tokens"
+        ],
+        "type": "object"
+      },
+      "UserInputOption": {
+        "description": "One selectable answer offered alongside a user-input prompt.\n\nCarried from the `request_input` tool args through the pending-input\ncontract so an interface can render a choice list instead of a bare text\nfield. `id` is the stable machine handle; `label` is what the interface\nshows (and what a pick sends back as the answer string); `description`\nadds optional per-option detail.",
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
         ],
         "type": "object"
       },

@@ -516,6 +516,7 @@ pub(crate) fn run_tool_turn<'a>(
                             yield ToolTurnItem::Event(StreamEvent::InputNeeded {
                                 input_id: input.input_id,
                                 prompt: input.request.prompt,
+                                options: input.request.options,
                             });
                             let _ = input.acknowledged.send(());
                         }
@@ -602,6 +603,7 @@ pub(crate) fn run_tool_turn<'a>(
                                     yield ToolTurnItem::Event(StreamEvent::InputNeeded {
                                         input_id: input.input_id,
                                         prompt: input.request.prompt,
+                                        options: input.request.options,
                                     });
                                     let _ = input.acknowledged.send(());
                                 }

@@ -396,6 +396,7 @@ pub(crate) async fn pending_inputs_response(record: &JobRecord) -> Vec<PendingIn
         .map(|(input_id, pending)| PendingInputResponse {
             input_id: *input_id,
             prompt: pending.request.prompt.clone(),
+            options: pending.request.options.clone(),
         })
         .collect()
 }

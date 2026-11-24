@@ -299,10 +299,29 @@ pub trait PlanApprovalProvider: Send + Sync {
     }
 }
 
+/// One selectable answer offered alongside a user-input prompt.
+///
+/// Carried from the `request_input` tool args through the pending-input
+/// contract so an interface can render a choice list instead of a bare text
+/// field. `id` is the stable machine handle; `label` is what the interface
+/// shows (and what a pick sends back as the answer string); `description`
+/// adds optional per-option detail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct UserInputOption {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
 /// User input request sent from a tool to an interface.
 #[derive(Debug, Clone)]
 pub struct UserInputRequest {
     pub prompt: String,
+    /// Optional single-choice options. When absent the interface renders the
+    /// historical free-text field; when present the answer is still the
+    /// submitted string — an option pick fills it with the option's label.
+    pub options: Option<Vec<UserInputOption>>,
 }
 
 /// A registered input request whose interface response can be awaited later.
@@ -342,7 +361,7 @@ pub trait UserInputProvider: Send + Sync {
     /// answerable. This default keeps direct callers working with two-phase
     /// providers.
     async fn request_input(&self, request: UserInputRequest) -> Result<String, ToolError> {
-        crate::user_input::request_input(self, request.prompt).await
+        crate::user_input::request_input_with_options(self, request.prompt, request.options).await
     }
 
     /// Registers an answerable request without waiting for the answer itself.

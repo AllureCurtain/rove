@@ -818,6 +818,7 @@ impl Tool for PublicProviderInputTool {
         let answer = provider
             .request_input(UserInputRequest {
                 prompt: prompt.to_string(),
+                options: None,
             })
             .await?;
         Ok(ToolOutput::text(answer))

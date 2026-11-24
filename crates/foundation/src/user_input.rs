@@ -2,7 +2,7 @@ use std::future::Future;
 
 use tokio::sync::{mpsc, oneshot};
 
-use crate::types::{UserInputProvider, UserInputRequest};
+use crate::types::{UserInputOption, UserInputProvider, UserInputRequest};
 use rove_core::{CallId, ToolError};
 
 /// Registered input passed from a tool execution to the Core event stream.
@@ -46,12 +46,27 @@ pub async fn request_input<P>(provider: &P, prompt: String) -> Result<String, To
 where
     P: UserInputProvider + ?Sized,
 {
+    request_input_with_options(provider, prompt, None).await
+}
+
+/// Two-phase request that also carries the model's offered options. The
+/// legacy [`request_input`] path delegates here with no options so providers
+/// that predate the options contract keep working unchanged.
+#[doc(hidden)]
+pub async fn request_input_with_options<P>(
+    provider: &P,
+    prompt: String,
+    options: Option<Vec<UserInputOption>>,
+) -> Result<String, ToolError>
+where
+    P: UserInputProvider + ?Sized,
+{
     let execution = INPUT_EXECUTION_CONTEXT.try_with(Clone::clone).ok();
     let input_id = execution
         .as_ref()
         .map(|execution| execution.call_id)
         .unwrap_or_default();
-    let request = UserInputRequest { prompt };
+    let request = UserInputRequest { prompt, options };
     let pending = provider.begin_input(input_id, request.clone()).await?;
 
     if let Some(events) = execution.and_then(|execution| execution.events) {

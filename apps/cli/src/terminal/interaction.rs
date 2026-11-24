@@ -313,6 +313,7 @@ mod tests {
     fn input_request() -> UserInputRequest {
         UserInputRequest {
             prompt: "Which branch?".to_string(),
+            options: None,
         }
     }
 
@@ -350,6 +351,7 @@ mod tests {
                     expected_first_id,
                     UserInputRequest {
                         prompt: "Which branch?".to_string(),
+                        options: None,
                     },
                 )
                 .await?
@@ -380,6 +382,7 @@ mod tests {
                     expected_second_id,
                     UserInputRequest {
                         prompt: "Which branch?".to_string(),
+                        options: None,
                     },
                 )
                 .await?

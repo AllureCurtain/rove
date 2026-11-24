@@ -57,6 +57,7 @@ mod tests {
     fn prompt_for_input_returns_answer_without_line_ending() {
         let request = UserInputRequest {
             prompt: "Which branch should I use?".to_string(),
+            options: None,
         };
         let mut input = Cursor::new(b"use main\r\n".to_vec());
         let mut output = Vec::new();

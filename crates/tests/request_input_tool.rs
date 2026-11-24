@@ -5,7 +5,8 @@ use rove_core::Tool;
 use rove_core::ToolError;
 use rove_foundation::root::Workspace;
 use rove_foundation::types::{
-    ApprovalPolicy, CallId, PendingUserInput, ToolContext, UserInputProvider, UserInputRequest,
+    ApprovalPolicy, CallId, PendingUserInput, ToolContext, UserInputOption, UserInputProvider,
+    UserInputRequest,
 };
 use rove_state::memory::paths::MemoryPaths;
 use rove_tools::request_input::RequestInputTool;
@@ -14,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 struct StaticInputProvider {
     answer: &'static str,
-    prompts: Arc<Mutex<Vec<String>>>,
+    requests: Arc<Mutex<Vec<UserInputRequest>>>,
 }
 
 struct LegacyInputProvider;
@@ -47,7 +48,7 @@ impl UserInputProvider for StaticInputProvider {
         _input_id: CallId,
         request: UserInputRequest,
     ) -> Result<PendingUserInput, ToolError> {
-        self.prompts.lock().unwrap().push(request.prompt);
+        self.requests.lock().unwrap().push(request);
         let answer = self.answer.to_string();
         Ok(PendingUserInput::new(async move { Ok(answer) }))
     }
@@ -61,6 +62,11 @@ fn request_input_tool_schema_exposes_prompt_input() {
     assert!(!schema.destructive);
     assert_eq!(schema.parameters["required"][0], "prompt");
     assert_eq!(schema.parameters["properties"]["prompt"]["type"], "string");
+    assert_eq!(schema.parameters["properties"]["options"]["type"], "array");
+    assert_eq!(
+        schema.parameters["properties"]["options"]["items"]["required"],
+        serde_json::json!(["id", "label"])
+    );
 }
 
 #[tokio::test]
@@ -68,6 +74,7 @@ async fn legacy_one_phase_provider_implementations_remain_source_compatible() {
     let answer = LegacyInputProvider
         .request_input(UserInputRequest {
             prompt: "Which branch?".to_string(),
+            options: None,
         })
         .await
         .unwrap();
@@ -116,10 +123,10 @@ async fn request_input_tool_explains_interactive_provider_requirement() {
 async fn request_input_tool_returns_interactive_provider_answer() {
     let tmp = tempfile::TempDir::new().unwrap();
     let workspace = Workspace::detect(tmp.path()).unwrap();
-    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let requests = Arc::new(Mutex::new(Vec::new()));
     let provider = Arc::new(StaticInputProvider {
         answer: "Use main.",
-        prompts: prompts.clone(),
+        requests: requests.clone(),
     });
     let ctx = tool_context(&workspace, Some(provider));
 
@@ -132,8 +139,77 @@ async fn request_input_tool_returns_interactive_provider_answer() {
         .unwrap();
 
     assert_eq!(output.content, "Use main.");
+    let captured = requests.lock().unwrap();
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0].prompt, "Which branch should I use?");
+    assert_eq!(captured[0].options, None);
+}
+
+#[tokio::test]
+async fn request_input_tool_passes_options_to_provider() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let workspace = Workspace::detect(tmp.path()).unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let provider = Arc::new(StaticInputProvider {
+        answer: "Fast",
+        requests: requests.clone(),
+    });
+    let ctx = tool_context(&workspace, Some(provider));
+
+    let output = RequestInputTool
+        .execute(
+            serde_json::json!({
+                "prompt": "Which mode?",
+                "options": [
+                    {"id": "fast", "label": "Fast"},
+                    {"id": "safe", "label": "Safe", "description": "Review each step"}
+                ]
+            }),
+            &ctx,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(output.content, "Fast");
+    let captured = requests.lock().unwrap();
     assert_eq!(
-        prompts.lock().unwrap().as_slice(),
-        ["Which branch should I use?"]
+        captured[0].options,
+        Some(vec![
+            UserInputOption {
+                id: "fast".to_string(),
+                label: "Fast".to_string(),
+                description: None,
+            },
+            UserInputOption {
+                id: "safe".to_string(),
+                label: "Safe".to_string(),
+                description: Some("Review each step".to_string()),
+            },
+        ])
     );
+}
+
+#[tokio::test]
+async fn request_input_tool_rejects_malformed_options() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let workspace = Workspace::detect(tmp.path()).unwrap();
+    let ctx = tool_context(&workspace, None);
+
+    for args in [
+        serde_json::json!({"prompt": "p", "options": "not-an-array"}),
+        serde_json::json!({"prompt": "p", "options": [{"label": "missing id"}]}),
+        serde_json::json!({"prompt": "p", "options": [{"id": "a", "label": "A"}, {"id": "a", "label": "dup"}]}),
+    ] {
+        let err = RequestInputTool
+            .execute(args.clone(), &ctx)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ToolError::InvalidArgs { .. } | ToolError::InvalidInput { .. }
+            ),
+            "unexpected error for {args}: {err:?}"
+        );
+    }
 }
