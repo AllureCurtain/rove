@@ -379,6 +379,7 @@ export type ProductUsageDay = Schema<"ProductUsageDay">;
 export type ProductModelUsage = Schema<"ProductModelUsage">;
 export type ProductUsageResponse = Schema<"ProductUsageResponse">;
 export type ProductSessionCompaction = Schema<"ProductSessionCompaction">;
+export type ProductSessionFollowupSuggestions = Schema<"ProductSessionFollowupSuggestions">;
 export type ProductFileKind = Schema<"ProductFileKind">;
 export type ProductFileEntry = Schema<"ProductFileEntry">;
 export type ProductFilesResponse = Schema<"ProductFilesResponse">;

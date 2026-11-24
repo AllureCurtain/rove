@@ -225,6 +225,7 @@ const zhCN = {
     minimapMarker: "第 {{n}} 个标记，共 {{total}} 个：{{role}}",
     deliveryThisTurn: "当前回合",
     deliveryNextTurn: "下一回合",
+    suggestionLabel: "后续建议",
     statusJoiningTurn: "等待回合内接管",
     statusJoinedTurn: "已并入当前回合",
     statusNextTurn: "已排定为下一回合",
@@ -754,6 +755,9 @@ const zhCN = {
       completionNotifications: "完成时发送系统通知",
       completionNotificationsDesc:
         "会话在后台完成或等待处理时，通过系统通知提醒你。首次开启时浏览器会请求通知权限。",
+      suggestFollowups: "后续提示建议",
+      suggestFollowupsDesc:
+        "回合结束后让模型预测几条后续提示词，以气泡形式显示在输入框上方。每次预测都是一次真实的模型调用，会消耗 token；不需要时可关闭。",
     },
     providers: {
       title: "模型服务",

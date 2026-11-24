@@ -1009,6 +1009,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/product/sessions/{session_id}/suggest-followups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["suggest_product_session_followups"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/product/sessions/{session_id}/transcript": {
         parameters: {
             query?: never;
@@ -3333,6 +3349,21 @@ export interface components {
             transcript: components["schemas"]["ProductTranscriptResponse"];
             usage: components["schemas"]["ProductSessionUsageResponse"];
             workspace: components["schemas"]["ProductExportWorkspace"];
+        };
+        /**
+         * @description Model-predicted follow-up prompts for one product session turn boundary.
+         *
+         *     Suggestions are a hint, never a fact: the prediction call is best-effort, so
+         *     an absent provider, a failure, or unparseable output all answer the same
+         *     way — `suggestions` is empty rather than an error. `usage` is the token cost
+         *     of the prediction call itself when the provider reported it, returned so the
+         *     caller can show that suggestions are not free.
+         */
+        ProductSessionFollowupSuggestions: {
+            product_session_id: components["schemas"]["ProductSessionId"];
+            /** @description Up to [`PRODUCT_FOLLOWUP_SUGGESTION_MAX`] validated prompt strings. */
+            suggestions: string[];
+            usage?: null | components["schemas"]["ProductUsage"];
         };
         /**
          * Format: ulid
@@ -9173,6 +9204,56 @@ export interface operations {
             };
             /** @description Idempotency or control-state conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product store operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    suggest_product_session_followups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product session ULID */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Model-predicted follow-up prompts for the session. Always a successful envelope — a session that is not idle, has no finished turn, or whose provider cannot answer reports `suggestions: []` rather than an error. `usage` carries the prediction call's token cost when the provider reported it. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductSessionFollowupSuggestions"];
+                };
+            };
+            /** @description Product session not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

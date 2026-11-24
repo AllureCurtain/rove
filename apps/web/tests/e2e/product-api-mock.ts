@@ -1172,6 +1172,25 @@ export async function installMockProductApi(
         ...state.compactionResult,
       });
     }
+    const suggestMatch = path.match(
+      /^\/product\/sessions\/([^/]+)\/suggest-followups$/u,
+    );
+    if (suggestMatch && method === "POST") {
+      const sessionId = decodeURIComponent(suggestMatch[1]!);
+      if (!state.sessions.some((session) => session.id === sessionId)) {
+        return json(
+          route,
+          { code: "product_not_found", error: "session not found" },
+          404,
+        );
+      }
+      // U15: the mock predicts nothing — an empty list is a legal answer, and
+      // e2e flows toggle the pref without needing a canned prediction.
+      return json(route, {
+        product_session_id: sessionId,
+        suggestions: [],
+      });
+    }
     const reorderMatch = path.match(
       /^\/product\/sessions\/([^/]+)\/messages\/reorder$/u,
     );

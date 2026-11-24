@@ -20,6 +20,7 @@ import {
 import { Composer } from "../chat/Composer";
 import { PendingInteractionSlot } from "../chat/PendingInteractionSlot";
 import { QueuedPromptStack } from "../chat/QueuedPromptStack";
+import { SessionSuggestions } from "../chat/SessionSuggestions";
 import { TodoDock } from "../chat/TodoDock";
 import type {
   ComposerCommand,
@@ -1002,6 +1003,22 @@ function ServerProductApp({ draftStore }: {
       {
         workspaceId: displayWorkspace?.id ?? "",
         productSessionId: HOME_COMPOSER_SESSION,
+      },
+      prompt,
+    );
+    composerRef.current?.focus();
+  }
+
+  /**
+   * U15: a predicted follow-up fills the session composer's own draft — the
+   * session binding, not the home one — and focuses it. Never sends; sends
+   * stay explicit like every other suggestion row.
+   */
+  function handleSessionSuggestion(prompt: string) {
+    draftStore.setText(
+      {
+        workspaceId: displayWorkspace?.id ?? "",
+        productSessionId: displaySession?.id ?? "",
       },
       prompt,
     );
@@ -2253,6 +2270,17 @@ function ServerProductApp({ draftStore }: {
                       void handleMoveQueuedMessage(messageId, direction)
                     }
                     loadAttachment={handleLoadAttachment}
+                  />
+                  <SessionSuggestions
+                    sessionId={displaySession.id}
+                    busy={busy}
+                    draftBinding={{
+                      store: draftStore,
+                      workspaceId: displayWorkspace.id,
+                      productSessionId: displaySession.id,
+                    }}
+                    fetchSuggestions={server.productClient.suggestFollowups}
+                    onPick={handleSessionSuggestion}
                   />
                   <Composer
                   draftBinding={{
