@@ -47,6 +47,7 @@ import {
   type ProductSessionModelConfig,
   type ProductSessionRunModelsResponse,
   type ProductSessionUsageResponse,
+  type ProductUsageResponse,
   type ProductSessionDiffResponse,
   type ProductMutationRevertResponse,
   type ProductAuthorizationsResponse,
@@ -182,6 +183,12 @@ export interface ProductApiClient {
   ): Promise<ProductSessionModelConfig>;
   listSessionRunModels(sessionId: string): Promise<ProductSessionRunModelsResponse>;
   getSessionUsage(sessionId: string): Promise<ProductSessionUsageResponse>;
+  /**
+   * Cross-session token/cost aggregate for the usage dashboard (U8).
+   * `range` is the `<Nd>` window the API accepts — `7d`/`30d`/`90d` from the
+   * settings range selector; omitted means the server's 30d default.
+   */
+  getProductUsage(range?: string): Promise<ProductUsageResponse>;
   listWorkspaceFiles(workspaceId: string, query?: { prefix?: string; cursor?: string; limit?: number }): Promise<ProductFilesResponse>;
   getWorkspaceFileContent(workspaceId: string, path: string): Promise<ProductFileContentEnvelope>;
   workspaceFileDownloadUrl(workspaceId: string, path: string): string;
@@ -1061,6 +1068,22 @@ export function createProductApiClient(
         productUrl(
           apiPrefix,
           `/product/sessions/${encodeURIComponent(sessionId)}/usage`,
+        ),
+        undefined
+      );
+    },
+
+    getProductUsage(range) {
+      const params = new URLSearchParams();
+      if (range !== undefined) {
+        params.set("range", range);
+      }
+      const encoded = params.toString();
+      return requestJson<ProductUsageResponse>(
+        fetchImpl,
+        productUrl(
+          apiPrefix,
+          `/product/usage${encoded ? `?${encoded}` : ""}`,
         ),
         undefined
       );

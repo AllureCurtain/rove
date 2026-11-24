@@ -42,6 +42,7 @@ import { toApiProviderProfile } from "../state/product-types";
 import { SessionsSettings, WorkspaceSettings } from "./CatalogSettings";
 import { KeyboardSettings } from "./KeyboardSettings";
 import { MemorySettings } from "./MemorySettings";
+import { UsageSettings } from "./UsageSettings";
 import { MCPSettings } from "./MCPSettings";
 import { ProjectTrustSettings } from "./ProjectTrustSettings";
 import { ProviderTrustPrompt } from "./ProviderTrustPrompt";
@@ -278,6 +279,7 @@ export function SettingsShell(props: SettingsShellProps) {
             onDeleteSession={onDeleteSession}
           />
         ) : null}
+        {section === "usage" ? <UsageSettings /> : null}
         {section === "keyboard" ? <KeyboardSettings /> : null}
         {section === "about" ? (
           <RuntimeSettings

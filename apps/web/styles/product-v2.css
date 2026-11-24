@@ -7667,3 +7667,179 @@ kbd[data-unbound="true"] {
   border-bottom: 1px solid var(--cp-border-soft);
   font-size: 12px;
 }
+
+/* ─── Usage dashboard (U8) ─── */
+
+.product-app-frame[data-ui-version="v2"] .usage-summary {
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-trend {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-trend__prompt {
+  fill: var(--v2-ink-3);
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-trend__completion {
+  fill: var(--v2-success);
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-trend__cached {
+  fill: var(--v2-info);
+  opacity: 0.55;
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-trend__empty {
+  fill: var(--v2-border-strong);
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  color: var(--v2-ink-3);
+  font-size: 10px;
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-legend > span[data-series]::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: var(--v2-radius-xs);
+  background: var(--v2-border-strong);
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-legend > span[data-series="prompt"]::before {
+  background: var(--v2-ink-3);
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-legend > span[data-series="completion"]::before {
+  background: var(--v2-success);
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-legend > span[data-series="cached"]::before {
+  background: var(--v2-info);
+  opacity: 0.55;
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-legend--heat {
+  gap: 4px;
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-legend--heat i {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--v2-radius-xs);
+  background: var(--v2-border-strong);
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-legend--heat i[data-level="1"] {
+  background: var(--v2-elev-2);
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-legend--heat i[data-level="2"] {
+  background: var(--v2-ink-3);
+  opacity: 0.45;
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-legend--heat i[data-level="3"] {
+  background: var(--v2-ink-3);
+  opacity: 0.7;
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-legend--heat i[data-level="4"] {
+  background: var(--v2-ink-3);
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-models {
+  display: grid;
+  gap: 8px;
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-model-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-model-row__label {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-model-row__label strong {
+  overflow: hidden;
+  color: var(--v2-ink-2);
+  font-size: 11px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-model-row__label span {
+  color: var(--v2-ink-3);
+  font-size: 10px;
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-model-row__bar {
+  height: 8px;
+  overflow: hidden;
+  border-radius: var(--v2-radius-pill, 999px);
+  background: var(--v2-surface-sunken);
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-model-row__bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--v2-ink-3);
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-model-row__cost {
+  min-width: 72px;
+  color: var(--v2-ink-3);
+  font-family: var(--cp-font-mono, monospace);
+  font-size: 10px;
+  text-align: right;
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-heatmap {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-heatmap__cell {
+  fill: var(--v2-border-strong);
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-heatmap__cell[data-level="1"] {
+  fill: var(--v2-elev-2);
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-heatmap__cell[data-level="2"] {
+  fill: var(--v2-ink-3);
+  fill-opacity: 0.45;
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-heatmap__cell[data-level="3"] {
+  fill: var(--v2-ink-3);
+  fill-opacity: 0.7;
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-heatmap__cell[data-level="4"] {
+  fill: var(--v2-ink-3);
+}
+
+.product-app-frame[data-ui-version="v2"] .usage-heatmap__cell--void {
+  fill: transparent;
+}

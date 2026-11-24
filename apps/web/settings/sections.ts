@@ -5,6 +5,7 @@ export const SETTINGS_SECTIONS = [
   { id: "workspace", label: "Workspace / Paths" },
   { id: "memory", label: "Memory" },
   { id: "sessions", label: "Sessions" },
+  { id: "usage", label: "Usage" },
   { id: "keyboard", label: "Keyboard shortcuts" },
   // Route compatibility only: hidden from navigation; renders General settings.
   { id: "advanced", label: "Advanced" },
@@ -25,6 +26,7 @@ export const SETTINGS_SECTION_COPY_KEYS: Record<SettingsSectionId, string> = {
   workspace: "settings.sectionWorkspace",
   memory: "settings.sectionMemory",
   sessions: "settings.sectionSessions",
+  usage: "settings.sectionUsage",
   keyboard: "settings.sectionKeyboard",
   advanced: "settings.sectionAdvanced",
   about: "settings.sectionAbout",

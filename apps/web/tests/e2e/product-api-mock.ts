@@ -1978,6 +1978,50 @@ export async function installMockProductApi(
         partial_reasons: [],
       });
     }
+    if (path === "/product/usage" && method === "GET") {
+      const end = new Date();
+      const days = Array.from({ length: 30 }, (_, index) => {
+        const date = new Date(
+          Date.UTC(
+            end.getUTCFullYear(),
+            end.getUTCMonth(),
+            end.getUTCDate() - (29 - index),
+          ),
+        );
+        return {
+          date: date.toISOString().slice(0, 10),
+          prompt_tokens: 0,
+          completion_tokens: 0,
+          cached_tokens: 0,
+          total_tokens: 0,
+        };
+      });
+      return json(route, {
+        start_date: days[0].date,
+        end_date: days[days.length - 1].date,
+        range_days: 30,
+        days,
+        models: [],
+        totals: {
+          prompt_tokens: 0,
+          completion_tokens: 0,
+          total_tokens: 0,
+          cached_tokens: 0,
+        },
+        totals_cost: {
+          currency: "USD",
+          availability: "local_zero",
+          total_usd: 0,
+          prompt_usd: 0,
+          completion_usd: 0,
+          cache_read_usd: 0,
+          pricing_source: "bundled",
+          pricing_version: "mock",
+        },
+        runs_counted: 0,
+        partial_reasons: [],
+      });
+    }
     const sessionExportMatch = path.match(
       /^\/product\/sessions\/([^/]+)\/export$/u,
     );

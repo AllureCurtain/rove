@@ -46,7 +46,7 @@ Steps:
 
 When a turn ends with an automatic execution summary, the conversation shows its recorded outcome with expandable **Execution details**. Successful results start collapsed; incomplete, failed or uncertain results show their details immediately. The label describes the recorded execution outcome, not an independent verification of correctness. Model answers stay unchanged, and the message copy action includes the original complete summary.
 
-Note: a pasted key crosses the browser exactly once — into the loopback onboarding endpoint — and lands in the OS credential store; it is never persisted in app state, shown again, or written to session records. Refreshing the page restores the conversation, and incomplete recovery is stated explicitly. Settings → General also offers a skin selector (graphite or warm).
+Note: a pasted key crosses the browser exactly once — into the loopback onboarding endpoint — and lands in the OS credential store; it is never persisted in app state, shown again, or written to session records. Refreshing the page restores the conversation, and incomplete recovery is stated explicitly. Settings → General also offers a skin selector (graphite or warm). Settings → Usage shows a cross-session dashboard — token trend, per-model totals, cost, and a 30-day heatmap — over a 7/30/90-day window; cost reports `unpriced` rather than estimating when no trusted rate exists.
 
 ## Desktop app (Windows)
 

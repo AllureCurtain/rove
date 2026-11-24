@@ -1041,6 +1041,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/product/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_product_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/product/workspace-picker": {
         parameters: {
             query?: never;
@@ -2876,6 +2892,23 @@ export interface components {
             supported_reasoning?: components["schemas"]["ProductReasoningPreference"][];
             supports_reasoning?: boolean;
         };
+        /** @description Token and cost totals for one model across every product session. */
+        ProductModelUsage: {
+            /** Format: int64 */
+            completion_tokens: number;
+            /**
+             * Format: double
+             * @description Summed only over runs whose pricing snapshot could compute a cost; the
+             *     response-level `totals_cost` still reports `unpriced` when any run could
+             *     not. A model with no priced runs serializes this field absent.
+             */
+            cost_usd?: number | null;
+            model: string;
+            /** Format: int64 */
+            prompt_tokens: number;
+            /** Format: int64 */
+            total_tokens: number;
+        };
         /** @enum {string} */
         ProductMutationRevertAction: "deleted_file" | "reverse_patched";
         ProductMutationRevertRequest: {
@@ -3468,6 +3501,58 @@ export interface components {
             prompt_tokens: number;
             /** Format: int32 */
             total_tokens: number;
+        };
+        /**
+         * @description One UTC day's token totals across every product session.
+         *
+         *     The same series feeds both the trend chart and the contribution heatmap —
+         *     they render one aggregation two ways, so the server emits it once.
+         */
+        ProductUsageDay: {
+            /** Format: int64 */
+            cached_tokens: number;
+            /** Format: int64 */
+            completion_tokens: number;
+            /** @description UTC calendar day, `YYYY-MM-DD`, taken from each run report's timestamp. */
+            date: string;
+            /** Format: int64 */
+            prompt_tokens: number;
+            /** Format: int64 */
+            total_tokens: number;
+        };
+        /** @description Cross-session usage aggregate over a bounded UTC-day window. */
+        ProductUsageResponse: {
+            /**
+             * @description Per-day totals, one entry per day in `[start_date, end_date]` — days
+             *     with no runs serialize as zero so the client never invents gaps.
+             */
+            days: components["schemas"]["ProductUsageDay"][];
+            /** @description Inclusive UTC end day of the window — always the day the request ran. */
+            end_date: string;
+            /**
+             * @description Per-model totals over the same window, sorted by `total_tokens`
+             *     descending so the heaviest model reads first.
+             */
+            models: components["schemas"]["ProductModelUsage"][];
+            /**
+             * @description Reports that were missing or unreadable, in the same style as the
+             *     per-session usage endpoint's `partial_reasons`.
+             */
+            partial_reasons: string[];
+            /**
+             * Format: int32
+             * @description Requested window length in days.
+             */
+            range_days: number;
+            /**
+             * Format: int64
+             * @description Number of runs whose report contributed to the aggregate.
+             */
+            runs_counted: number;
+            /** @description Inclusive UTC start day of the window, `YYYY-MM-DD`. */
+            start_date: string;
+            totals: components["schemas"]["ProductUsage"];
+            totals_cost?: null | components["schemas"]["ProductCostBreakdown"];
         };
         ProductWorkspace: {
             /** @description Canonical absolute execution root resolved by the server. */
@@ -9152,6 +9237,59 @@ export interface operations {
             };
             /** @description Product session not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product store or runtime report operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    get_product_usage: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Window like `30d` covering the last N UTC days including today.
+                 *     Defaults to `30d`; anything above 400 days is refused.
+                 */
+                range?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cross-session token and cost aggregate over a bounded day window */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductUsageResponse"];
+                };
+            };
+            /** @description Invalid range parameter */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
