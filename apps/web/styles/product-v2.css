@@ -6874,6 +6874,90 @@ body.is-resizing-column .product-app-frame[data-ui-version="v2"] .product-sideba
   width: 100%;
 }
 
+/* U6: the composition bar partitions the reported window into the build's
+   measured byte regions. The reserve span stays the track colour so the
+   unfilled remainder reads as headroom, not as a fourth used category. */
+.product-app-frame[data-ui-version="v2"] .context-usage__bar {
+  display: flex;
+  height: 8px;
+  margin-bottom: 10px;
+  border-radius: var(--v2-radius-pill, 999px);
+  overflow: hidden;
+  background: var(--v2-surface-sunken);
+}
+
+.product-app-frame[data-ui-version="v2"] .context-usage__segment {
+  display: block;
+  min-width: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .context-usage__segment[data-segment="system"] {
+  background: var(--v2-info);
+}
+
+.product-app-frame[data-ui-version="v2"] .context-usage__segment[data-segment="conversation"] {
+  background: var(--v2-ink-3);
+}
+
+.product-app-frame[data-ui-version="v2"] .context-usage__segment[data-segment="turn"] {
+  background: var(--v2-success);
+}
+
+.product-app-frame[data-ui-version="v2"] .context-usage__segment--reserve,
+.product-app-frame[data-ui-version="v2"] .context-usage__segment[data-segment="reserve"] {
+  background: transparent;
+}
+
+/* The drill-in opens below the totals: the segment rows repeat the bar's
+   colours as swatches so a row names the same region the bar coloured, and the
+   build identity sits under the same fold the token detail popover uses. */
+.product-app-frame[data-ui-version="v2"] .context-usage__segments {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--v2-border);
+}
+
+.product-app-frame[data-ui-version="v2"] .context-usage__segments > summary {
+  color: var(--v2-ink-3);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] .context-usage__segments > summary:hover {
+  color: var(--v2-ink);
+}
+
+.product-app-frame[data-ui-version="v2"] .context-usage__segments > .context-usage__facts {
+  margin-top: 8px;
+}
+
+.product-app-frame[data-ui-version="v2"] .context-usage__facts--build {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--v2-border);
+}
+
+.product-app-frame[data-ui-version="v2"] .context-usage__swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 2px;
+  vertical-align: baseline;
+}
+
+.product-app-frame[data-ui-version="v2"] .context-usage__swatch[data-segment="system"] {
+  background: var(--v2-info);
+}
+
+.product-app-frame[data-ui-version="v2"] .context-usage__swatch[data-segment="conversation"] {
+  background: var(--v2-ink-3);
+}
+
+.product-app-frame[data-ui-version="v2"] .context-usage__swatch[data-segment="turn"] {
+  background: var(--v2-success);
+}
+
 /* ─── Per-message token detail popover (U12) ─── */
 
 /* The root sits inline inside the hover furniture row; the panel itself opens

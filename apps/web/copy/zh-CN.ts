@@ -312,6 +312,15 @@ const zhCN = {
     contextTools: "上下文工具",
     usageShowRemaining: "显示剩余",
     usageShowUsed: "显示已用",
+    usageComposition: "提示词组成",
+    usageCompositionAria: "按实测字节划分的提示词组成",
+    usageSegment: {
+      system: "系统与指令",
+      conversation: "对话历史",
+      turn: "本轮",
+      reserve: "剩余窗口",
+    },
+    usageSegmentValue: "{{bytes}} · {{percent}}%",
     tokenDetail: {
       open: "Token 明细",
       title: "这条回复的 token 消耗",

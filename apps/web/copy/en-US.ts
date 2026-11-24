@@ -317,6 +317,15 @@ const enUS: CopyDictionary = {
     usageShowUsed: "Show used",
     usageModeRemaining: "{{n}} left",
     usageCache: "Cache hit {{percent}}%",
+    usageComposition: "Prompt composition",
+    usageCompositionAria: "How the prompt is composed, in measured bytes",
+    usageSegment: {
+      system: "System & instructions",
+      conversation: "Conversation",
+      turn: "This turn",
+      reserve: "Reserve",
+    },
+    usageSegmentValue: "{{bytes}} · {{percent}}%",
     tokenDetail: {
       open: "Token detail",
       title: "Token burn for this reply",
