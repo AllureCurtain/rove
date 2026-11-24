@@ -1,4 +1,4 @@
-import type { CreateJobRequest, JobStateResponse } from "../lib/rove-types";
+import type { CreateJobRequest, JobStateResponse, PlanStepComment } from "../lib/rove-types";
 import {
   cancelJob,
   createJob,
@@ -38,6 +38,16 @@ export function isTerminalStatus(status: string): boolean {
   );
 }
 
+/**
+ * The reviewer feedback a reject carries back to the gate — free text on the
+ * plan plus per-step comments keyed by the drafted step id. The server drops
+ * both on an approve, so callers only build one on the reject path.
+ */
+export interface PlanReviewSubmission {
+  feedback?: string;
+  stepComments?: PlanStepComment[];
+}
+
 export class RunControllerInactiveError extends Error {
   constructor() {
     super("run controller is no longer focused");
@@ -58,7 +68,7 @@ export interface RunController {
   attach(jobId: string, expectedRunId?: string | null): Promise<JobStateResponse>;
   cancel(jobId: string): Promise<void>;
   approve(jobId: string, callId: string, decision: "approve" | "reject", expectedRunId?: string): Promise<void>;
-  approvePlan(jobId: string, approvalId: string, mode: string, expectedRunId?: string): Promise<void>;
+  approvePlan(jobId: string, approvalId: string, mode: string, expectedRunId?: string, review?: PlanReviewSubmission): Promise<void>;
   answer(jobId: string, inputId: string, answer: string): Promise<void>;
   /** Stop one delegated child under a parent `task` call id. */
   stopSubagent(jobId: string, callId: string): Promise<void>;
@@ -301,7 +311,7 @@ export function createRunController(
       }
     },
 
-    async approvePlan(jobId, approvalId, mode, expectedRunId) {
+    async approvePlan(jobId, approvalId, mode, expectedRunId, review) {
       const expectedGeneration = generation;
       assertCurrent(expectedGeneration);
       if (!binding || binding.jobId !== jobId || !binding.runId ||
@@ -312,7 +322,7 @@ export function createRunController(
       if (approvalRequests.has(key)) return;
       approvalRequests.add(key);
       try {
-        const jobState = await approvalDeadline(submitPlanApproval(jobId, approvalId, mode));
+        const jobState = await approvalDeadline(submitPlanApproval(jobId, approvalId, mode, review));
         assertCurrent(expectedGeneration);
         // The POST response is a snapshot, not evidence that this window's
         // mode is the one that resolved the gate. No optimistic dispatch.

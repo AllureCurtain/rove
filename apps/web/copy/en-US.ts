@@ -181,6 +181,11 @@ const enUS: CopyDictionary = {
     planApprovalApproveAuto: "Approve · auto",
     planApprovalPersistHint:
       "The mode you approve with becomes your default approval policy.",
+    planFeedbackLabel: "Plan feedback",
+    planFeedbackPlaceholder: "Tell the run what to change…",
+    planFeedbackStepComment: "Comment on step {{step}}",
+    planFeedbackStepPlaceholder: "Comment on this step…",
+    planFeedbackSend: "Send feedback ({{count}})",
     stop: "Stop",
     placeholder: "Type a message",
     loadOlder: "Load {{n}} earlier turns",

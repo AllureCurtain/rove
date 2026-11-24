@@ -1,5 +1,6 @@
 "use client";
 
+import type { PlanReviewSubmission } from "../api/run-controller";
 import type { TranscriptInputView } from "../lib/rove-state";
 import { InputPlate } from "./InputPlate";
 import { PlanApprovalBar, type PlanApprovalGate, type PlanApprovalMode } from "./PlanApprovalBar";
@@ -22,7 +23,7 @@ export function PendingInteractionSlot({
 }: {
   gate: PlanApprovalGate | null;
   gateBusy: boolean;
-  onGateDecision: (approvalId: string, mode: "reject" | PlanApprovalMode) => void;
+  onGateDecision: (approvalId: string, mode: "reject" | PlanApprovalMode, review?: PlanReviewSubmission) => void;
   input: TranscriptInputView | null;
   inputBusy: boolean;
   onInputSubmit: (inputId: string, answer: string) => void;

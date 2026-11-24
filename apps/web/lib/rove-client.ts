@@ -8,6 +8,7 @@ import type {
   ListBenchRunsResponse,
   ListBenchSuitesResponse,
   ListRunsResponse,
+  PlanStepComment,
   ProviderModelsRequest,
   ProviderModelsResponse,
   ProviderTestRequest,
@@ -174,12 +175,15 @@ export async function submitApproval(
  * Resolve a pending plan-approval gate. `mode` is either `"reject"` or one of
  * the advertised `offered_modes` (`"ask"` / `"auto"`); the server refuses any
  * mode it did not advertise. A 404 `plan_approval_not_found` means the gate
- * already resolved elsewhere.
+ * already resolved elsewhere. `feedback`/`stepComments` are only sent on a
+ * reject — the server records them on the resolved event and ignores them on
+ * an approve.
  */
 export async function submitPlanApproval(
   jobId: string,
   approvalId: string,
   mode: string,
+  review?: { feedback?: string; stepComments?: PlanStepComment[] },
 ): Promise<JobStateResponse> {
   const response = await apiFetch(
     apiUrl(
@@ -190,7 +194,13 @@ export async function submitPlanApproval(
       headers: {
         "content-type": "application/json",
       },
-      body: JSON.stringify({ mode }),
+      body: JSON.stringify({
+        mode,
+        ...(review?.feedback ? { feedback: review.feedback } : {}),
+        ...(review?.stepComments?.length
+          ? { step_comments: review.stepComments }
+          : {}),
+      }),
     },
   );
   return parseJson<JobStateResponse>(response);

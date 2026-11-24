@@ -2222,8 +2222,8 @@ function ServerProductApp({ draftStore }: {
                   <PendingInteractionSlot
                     gate={continuity.runState.pendingPlanApproval}
                     gateBusy={continuity.planApprovalBusy}
-                    onGateDecision={(approvalId, mode) => {
-                      void continuity.approvePlan(approvalId, mode);
+                    onGateDecision={(approvalId, mode, review) => {
+                      void continuity.approvePlan(approvalId, mode, review);
                       if (mode !== "reject") {
                         void server.changeDefaultApprovalPolicy(mode);
                       }

@@ -27,6 +27,10 @@ export type PlanStep = Schema<"PlanStep">;
 
 export type TaskPlan = Schema<"TaskPlan">;
 
+export type PlanStepComment = Schema<"PlanStepComment">;
+
+export type PlanApprovalFeedback = Schema<"PlanApprovalFeedback">;
+
 export type StepRecordStatus = Schema<"StepRecordStatus">;
 
 export type StepCompletionBasis = Schema<"StepCompletionBasis">;
