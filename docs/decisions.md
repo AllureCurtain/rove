@@ -2,6 +2,14 @@
 
 New decisions go on top. Do not delete overturned decisions; mark them "superseded" and note which entry replaced them.
 
+## 2026-11-24 Cross-session usage aggregate reads report files, not a new table
+
+- Status: active
+- Decision: `GET /product/usage?range=<Nd>` answers a per-day/per-model token and cost rollup across every product session (default `30d`, capped at `400d`) by walking workspaces → sessions → run bindings → each run's durable `report.json`, grouped by the report's UTC timestamp day. No new ProductStore table or migration was added; contract types (`ProductUsageResponse`, `ProductUsageDay`, `ProductModelUsage`, `MAX_PRODUCT_USAGE_RANGE_DAYS`) live in `rove-product-store` beside the per-session usage response they mirror.
+- Why: run reports are already the canonical usage record — the per-session endpoint reads them the same way — so a cross-session aggregate is a read path over existing durability, not a second fact to keep consistent. Pricing follows the session rule: cost is computed only from the frozen per-run `PricingSnapshot` (falling back to bundled rates only for legacy bindings with no snapshot), `local_zero` stays `$0`, and any unpriced/missing run flips the envelope to `unpriced` with `total_usd: null` rather than estimating.
+- Rejected: a SQL aggregation table in ProductStore — it would duplicate canonical report facts into product control state, which the store's own contract forbids; per-session client-side fan-out — the client would need every session's binding list and would still hit the same report reads, plus drift from the server's grouping rules.
+- Boundary: the walk is bounded by `MAX_PRODUCT_WORKSPACES`/`MAX_PRODUCT_SESSIONS` and the `range ≤ 400d` cap; missing or unreadable reports land in `partial_reasons` and are excluded, matching the session endpoint's contract.
+
 ## 2026-11-14 Per-step model-turn default raised to 48 for exploratory models
 
 - Status: active

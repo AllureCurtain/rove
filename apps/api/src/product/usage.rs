@@ -4,8 +4,13 @@
 //! run binding. Cost uses the pricing snapshot frozen on the product run model
 //! row at claim/bind time so later rate-table edits never rewrite old runs.
 
+use std::collections::BTreeMap;
+
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Path, Query, State};
+use serde::Deserialize;
+use utoipa::IntoParams;
 
 use rove_foundation::types::{PromptCompactionMode, RunId};
 use rove_state::state::report::RunReport;
@@ -14,10 +19,12 @@ use rove_state::task_state::TaskState;
 use crate::docs;
 use crate::{ApiError, ApiErrorResponse, ApiState};
 use rove_product_store::pricing::{CostBreakdown, PricingAvailability, PricingSnapshot, round_usd};
+use rove_product_store::{MAX_PRODUCT_USAGE_RANGE_DAYS, ProductErrorCode};
 
 use super::{
-    ProductContextOccupancy, ProductCostBreakdown, ProductPricingAvailability, ProductRunUsage,
-    ProductSessionId, ProductSessionRunModelView, ProductSessionUsageResponse, ProductUsage,
+    ProductContextOccupancy, ProductCostBreakdown, ProductModelUsage, ProductPricingAvailability,
+    ProductRunUsage, ProductSessionId, ProductSessionRunModelView, ProductSessionUsageResponse,
+    ProductUsage, ProductUsageDay, ProductUsageResponse,
 };
 
 #[utoipa::path(
@@ -251,49 +258,11 @@ fn cost_for_run(
     report: &RunReport,
     extra_reasons: &mut Vec<String>,
 ) -> (Option<CostBreakdown>, Option<(String, String)>) {
-    if let Some(snapshot) = item.snapshot.as_ref() {
-        if let Some(availability) = snapshot.pricing_availability {
-            let pricing = PricingSnapshot {
-                source: snapshot.pricing_source.clone().unwrap_or_else(|| {
-                    rove_product_store::pricing::BUNDLED_PRICING_SOURCE.to_string()
-                }),
-                version: snapshot.pricing_version.clone().unwrap_or_else(|| {
-                    rove_product_store::pricing::BUNDLED_PRICING_VERSION.to_string()
-                }),
-                currency: snapshot.pricing_currency.clone().unwrap_or_else(|| {
-                    rove_product_store::pricing::BUNDLED_PRICING_CURRENCY.to_string()
-                }),
-                availability: match availability {
-                    ProductPricingAvailability::Priced => PricingAvailability::Priced,
-                    ProductPricingAvailability::LocalZero => PricingAvailability::LocalZero,
-                    ProductPricingAvailability::Unpriced => PricingAvailability::Unpriced,
-                },
-                per_mtok_prompt: snapshot.per_mtok_prompt,
-                per_mtok_completion: snapshot.per_mtok_completion,
-                per_mtok_cache_read: snapshot.per_mtok_cache_read,
-            };
-            return (
-                pricing.cost_for(&report.total_usage),
-                Some((pricing.source.clone(), pricing.version.clone())),
-            );
-        }
-        extra_reasons.push(format!(
-            "run {}: historical model snapshot has no pricing fields",
-            item.runtime_run_id
-        ));
-    } else {
-        extra_reasons.push(format!(
-            "run {}: product model snapshot missing; using live bundled rates",
-            item.runtime_run_id
-        ));
-    }
-
-    // Fallback only when no durable snapshot exists (legacy bindings). Still
-    // classify fake models as local-zero rather than inventing commercial rates.
-    let live = PricingSnapshot::bundled_for_model(&report.model_id);
-    (
-        live.cost_for(&report.total_usage),
-        Some((live.source.clone(), live.version.clone())),
+    cost_for_run_parts(
+        item.runtime_run_id,
+        item.snapshot.as_ref(),
+        report,
+        extra_reasons,
     )
 }
 
@@ -385,6 +354,372 @@ fn to_contract_cost(value: &CostBreakdown) -> ProductCostBreakdown {
         cache_read_usd: Some(round_usd(value.cache_read_usd)),
         pricing_source: None,
         pricing_version: None,
+    }
+}
+
+const DEFAULT_USAGE_RANGE_DAYS: u32 = 30;
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct ProductUsageQuery {
+    /// Window like `30d` covering the last N UTC days including today.
+    /// Defaults to `30d`; anything above 400 days is refused.
+    #[serde(default)]
+    pub range: Option<String>,
+}
+
+fn parse_usage_range_days(raw: Option<&str>) -> Result<u32, ApiError> {
+    let invalid = || {
+        ApiError::bad_request_with_code(
+            ProductErrorCode::ProductInvalidInput.as_str(),
+            "usage range must look like 30d and stay at or below 400d",
+        )
+    };
+    let Some(raw) = raw else {
+        return Ok(DEFAULT_USAGE_RANGE_DAYS);
+    };
+    let trimmed = raw.trim();
+    let digits = trimmed.strip_suffix('d').ok_or_else(invalid)?;
+    let days: u32 = digits.parse().map_err(|_| invalid())?;
+    if days == 0 || days > MAX_PRODUCT_USAGE_RANGE_DAYS {
+        return Err(invalid());
+    }
+    Ok(days)
+}
+
+#[utoipa::path(
+    get,
+    path = "/product/usage",
+    tag = docs::PRODUCT_TAG,
+    security(("BearerAuth" = [])),
+    params(ProductUsageQuery),
+    responses(
+        (status = 200, description = "Cross-session token and cost aggregate over a bounded day window", body = ProductUsageResponse),
+        (status = 400, description = "Invalid range parameter", body = ApiErrorResponse),
+        (status = 500, description = "Product store or runtime report operation failed", body = ApiErrorResponse),
+        (status = 503, description = "ProductStore is unavailable", body = ApiErrorResponse)
+    )
+)]
+pub(crate) async fn get_product_usage(
+    State(state): State<ApiState>,
+    query: Result<Query<ProductUsageQuery>, QueryRejection>,
+) -> Result<Json<ProductUsageResponse>, ApiError> {
+    let Query(query) = query.map_err(|_| {
+        ApiError::bad_request_with_code(
+            ProductErrorCode::ProductInvalidInput.as_str(),
+            "invalid usage query",
+        )
+    })?;
+    let range_days = parse_usage_range_days(query.range.as_deref())?;
+    Ok(Json(load_product_usage(&state, range_days).await?))
+}
+
+/// A run report plus the pricing/model facts aggregation needs, gathered from
+/// the same sources [`load_product_session_usage`] uses.
+struct UsageAggregateRun {
+    timestamp: String,
+    model: String,
+    usage: rove_models::Usage,
+    cost: Option<CostBreakdown>,
+    pricing_meta: Option<(String, String)>,
+}
+
+async fn load_product_usage(
+    state: &ApiState,
+    range_days: u32,
+) -> Result<ProductUsageResponse, ApiError> {
+    let store = state.product_store()?;
+    let workspaces = store.list_workspaces().await?;
+
+    let end_date = chrono::Utc::now().date_naive();
+    let start_date = end_date - chrono::Duration::days(i64::from(range_days - 1));
+
+    let mut runs = Vec::new();
+    let mut partial_reasons = Vec::new();
+
+    for workspace in workspaces {
+        let sessions = store.list_all_sessions(&workspace.id).await?;
+        if sessions.is_empty() {
+            continue;
+        }
+        let state_store = state.product_state_store_for_product_workspace(&workspace)?;
+        for session in sessions {
+            let bindings = store.list_run_bindings(&session.id).await?;
+            if bindings.is_empty() {
+                continue;
+            }
+            let run_models = store.list_session_run_models(&session.id).await?;
+            for binding in bindings {
+                let snapshot = run_models
+                    .iter()
+                    .find(|model| model.runtime_run_id == binding.runtime_run_id)
+                    .cloned();
+                let report = match state_store.load_report(binding.runtime_run_id).await {
+                    Ok(report) => report,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        partial_reasons.push(format!(
+                            "run {}: report.json missing",
+                            binding.runtime_run_id
+                        ));
+                        continue;
+                    }
+                    Err(error) => {
+                        partial_reasons.push(format!(
+                            "run {}: report.json unreadable ({error})",
+                            binding.runtime_run_id
+                        ));
+                        continue;
+                    }
+                };
+                let (cost, pricing_meta) = cost_for_run_parts(
+                    binding.runtime_run_id,
+                    snapshot.as_ref(),
+                    &report,
+                    &mut partial_reasons,
+                );
+                runs.push(UsageAggregateRun {
+                    timestamp: report.timestamp.clone(),
+                    model: snapshot
+                        .as_ref()
+                        .map(|snapshot| snapshot.model.clone())
+                        .unwrap_or_else(|| report.model_id.clone()),
+                    usage: report.total_usage,
+                    cost,
+                    pricing_meta,
+                });
+            }
+        }
+    }
+
+    Ok(aggregate_usage_runs(
+        runs,
+        start_date,
+        end_date,
+        range_days,
+        partial_reasons,
+    ))
+}
+
+/// [`cost_for_run`] split for the aggregate: the session path needs the
+/// `LoadedRun` wrapper for ordinals and context while this path only prices the
+/// report against the frozen snapshot, so the shared core takes the pieces.
+fn cost_for_run_parts(
+    runtime_run_id: RunId,
+    snapshot: Option<&ProductSessionRunModelView>,
+    report: &RunReport,
+    extra_reasons: &mut Vec<String>,
+) -> (Option<CostBreakdown>, Option<(String, String)>) {
+    if let Some(snapshot) = snapshot {
+        if let Some(availability) = snapshot.pricing_availability {
+            let pricing = PricingSnapshot {
+                source: snapshot.pricing_source.clone().unwrap_or_else(|| {
+                    rove_product_store::pricing::BUNDLED_PRICING_SOURCE.to_string()
+                }),
+                version: snapshot.pricing_version.clone().unwrap_or_else(|| {
+                    rove_product_store::pricing::BUNDLED_PRICING_VERSION.to_string()
+                }),
+                currency: snapshot.pricing_currency.clone().unwrap_or_else(|| {
+                    rove_product_store::pricing::BUNDLED_PRICING_CURRENCY.to_string()
+                }),
+                availability: match availability {
+                    ProductPricingAvailability::Priced => PricingAvailability::Priced,
+                    ProductPricingAvailability::LocalZero => PricingAvailability::LocalZero,
+                    ProductPricingAvailability::Unpriced => PricingAvailability::Unpriced,
+                },
+                per_mtok_prompt: snapshot.per_mtok_prompt,
+                per_mtok_completion: snapshot.per_mtok_completion,
+                per_mtok_cache_read: snapshot.per_mtok_cache_read,
+            };
+            return (
+                pricing.cost_for(&report.total_usage),
+                Some((pricing.source.clone(), pricing.version.clone())),
+            );
+        }
+        extra_reasons.push(format!(
+            "run {runtime_run_id}: historical model snapshot has no pricing fields"
+        ));
+    } else {
+        extra_reasons.push(format!(
+            "run {runtime_run_id}: product model snapshot missing; using live bundled rates"
+        ));
+    }
+
+    // Fallback only when no durable snapshot exists (legacy bindings). Still
+    // classify fake models as local-zero rather than inventing commercial rates.
+    let live = PricingSnapshot::bundled_for_model(&report.model_id);
+    (
+        live.cost_for(&report.total_usage),
+        Some((live.source.clone(), live.version.clone())),
+    )
+}
+
+/// Group loaded runs into the per-day series and per-model totals the usage
+/// dashboard renders. Pure so the grouping rules are unit-testable without a
+/// store or filesystem.
+fn aggregate_usage_runs(
+    runs: Vec<UsageAggregateRun>,
+    start_date: chrono::NaiveDate,
+    end_date: chrono::NaiveDate,
+    range_days: u32,
+    mut partial_reasons: Vec<String>,
+) -> ProductUsageResponse {
+    let mut days: BTreeMap<chrono::NaiveDate, ProductUsageDay> = BTreeMap::new();
+    let mut cursor = start_date;
+    while cursor <= end_date {
+        days.insert(
+            cursor,
+            ProductUsageDay {
+                date: cursor.format("%Y-%m-%d").to_string(),
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                cached_tokens: 0,
+                total_tokens: 0,
+            },
+        );
+        cursor += chrono::Duration::days(1);
+    }
+
+    let mut models: BTreeMap<String, ProductModelUsage> = BTreeMap::new();
+    let mut totals = ProductUsage::default();
+    let mut sum_cost: Option<CostBreakdown> = None;
+    let mut cost_incomplete = false;
+    let mut pricing_source: Option<String> = None;
+    let mut pricing_version: Option<String> = None;
+    let mut mixed_pricing_meta = false;
+    let mut runs_counted: u64 = 0;
+
+    for run in runs {
+        let Some(day) = chrono::DateTime::parse_from_rfc3339(&run.timestamp)
+            .ok()
+            .map(|stamp| stamp.date_naive())
+        else {
+            partial_reasons.push(format!(
+                "run report timestamp {} unreadable; excluded from day series",
+                run.timestamp
+            ));
+            continue;
+        };
+        if day < start_date || day > end_date {
+            continue;
+        }
+        runs_counted = runs_counted.saturating_add(1);
+
+        if let Some(entry) = days.get_mut(&day) {
+            entry.prompt_tokens = entry
+                .prompt_tokens
+                .saturating_add(u64::from(run.usage.prompt_tokens));
+            entry.completion_tokens = entry
+                .completion_tokens
+                .saturating_add(u64::from(run.usage.completion_tokens));
+            entry.cached_tokens = entry
+                .cached_tokens
+                .saturating_add(u64::from(run.usage.cached_tokens));
+            entry.total_tokens = entry
+                .total_tokens
+                .saturating_add(u64::from(run.usage.total_tokens));
+        }
+
+        let model_entry = models
+            .entry(run.model.clone())
+            .or_insert_with(|| ProductModelUsage {
+                model: run.model.clone(),
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                total_tokens: 0,
+                cost_usd: None,
+            });
+        model_entry.prompt_tokens = model_entry
+            .prompt_tokens
+            .saturating_add(u64::from(run.usage.prompt_tokens));
+        model_entry.completion_tokens = model_entry
+            .completion_tokens
+            .saturating_add(u64::from(run.usage.completion_tokens));
+        model_entry.total_tokens = model_entry
+            .total_tokens
+            .saturating_add(u64::from(run.usage.total_tokens));
+
+        totals.prompt_tokens = totals.prompt_tokens.saturating_add(run.usage.prompt_tokens);
+        totals.completion_tokens = totals
+            .completion_tokens
+            .saturating_add(run.usage.completion_tokens);
+        totals.total_tokens = totals.total_tokens.saturating_add(run.usage.total_tokens);
+        totals.cached_tokens = totals.cached_tokens.saturating_add(run.usage.cached_tokens);
+
+        match &run.cost {
+            Some(cost) => {
+                add_cost(&mut sum_cost, cost);
+                if let Some(model_cost) = model_entry.cost_usd.as_mut() {
+                    *model_cost = round_usd(*model_cost + cost.total_usd);
+                } else {
+                    model_entry.cost_usd = Some(round_usd(cost.total_usd));
+                }
+            }
+            None => cost_incomplete = true,
+        }
+
+        if let Some((source, version)) = run.pricing_meta {
+            match (&pricing_source, &pricing_version) {
+                (None, None) => {
+                    pricing_source = Some(source);
+                    pricing_version = Some(version);
+                }
+                (Some(existing_source), Some(existing_version))
+                    if existing_source == &source && existing_version == &version => {}
+                _ => mixed_pricing_meta = true,
+            }
+        }
+    }
+
+    let models: Vec<ProductModelUsage> = {
+        let mut values: Vec<ProductModelUsage> = models.into_values().collect();
+        values.sort_by(|a, b| {
+            b.total_tokens
+                .cmp(&a.total_tokens)
+                .then_with(|| a.model.cmp(&b.model))
+        });
+        values
+    };
+
+    let totals_cost = if cost_incomplete {
+        Some(ProductCostBreakdown {
+            currency: "USD".to_string(),
+            availability: ProductPricingAvailability::Unpriced,
+            total_usd: None,
+            prompt_usd: None,
+            completion_usd: None,
+            cache_read_usd: None,
+            pricing_source: if mixed_pricing_meta {
+                None
+            } else {
+                pricing_source
+            },
+            pricing_version: if mixed_pricing_meta {
+                None
+            } else {
+                pricing_version
+            },
+        })
+    } else {
+        sum_cost.map(|value| {
+            let mut contract = to_contract_cost(&value);
+            if !mixed_pricing_meta {
+                contract.pricing_source = pricing_source;
+                contract.pricing_version = pricing_version;
+            }
+            contract
+        })
+    };
+
+    ProductUsageResponse {
+        start_date: start_date.format("%Y-%m-%d").to_string(),
+        end_date: end_date.format("%Y-%m-%d").to_string(),
+        range_days,
+        days: days.into_values().collect(),
+        models,
+        totals,
+        totals_cost,
+        runs_counted,
+        partial_reasons,
     }
 }
 
@@ -629,5 +964,197 @@ mod tests {
             context.compaction_prompt_version.as_deref(),
             Some("rove.compaction.v3")
         );
+    }
+
+    fn aggregate_run(
+        model: &str,
+        timestamp: &str,
+        prompt: u32,
+        completion: u32,
+        cached: u32,
+        cost: Option<CostBreakdown>,
+    ) -> UsageAggregateRun {
+        UsageAggregateRun {
+            timestamp: timestamp.to_string(),
+            model: model.to_string(),
+            usage: Usage {
+                prompt_tokens: prompt,
+                completion_tokens: completion,
+                total_tokens: prompt + completion,
+                cached_tokens: cached,
+            },
+            cost,
+            pricing_meta: Some(("bundled".to_string(), "2026-08-05.1".to_string())),
+        }
+    }
+
+    fn priced_cost(total_usd: f64) -> Option<CostBreakdown> {
+        Some(CostBreakdown {
+            currency: "USD".to_string(),
+            prompt_usd: total_usd,
+            completion_usd: 0.0,
+            cache_read_usd: 0.0,
+            total_usd,
+            availability: PricingAvailability::Priced,
+        })
+    }
+
+    #[test]
+    fn usage_range_parsing_defaults_and_bounds() {
+        assert_eq!(parse_usage_range_days(None).unwrap(), 30);
+        assert_eq!(parse_usage_range_days(Some("7d")).unwrap(), 7);
+        assert_eq!(parse_usage_range_days(Some("400d")).unwrap(), 400);
+        assert!(parse_usage_range_days(Some("0d")).is_err());
+        assert!(parse_usage_range_days(Some("401d")).is_err());
+        assert!(parse_usage_range_days(Some("30")).is_err());
+        assert!(parse_usage_range_days(Some("abc")).is_err());
+        assert!(parse_usage_range_days(Some("-5d")).is_err());
+        assert!(parse_usage_range_days(Some("30x")).is_err());
+    }
+
+    #[test]
+    fn aggregate_groups_by_day_and_model_within_window() {
+        let start = chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+        let end = chrono::NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
+        let runs = vec![
+            aggregate_run(
+                "claude-sonnet-4-5",
+                "2026-11-20T10:00:00Z",
+                100,
+                50,
+                10,
+                priced_cost(0.01),
+            ),
+            aggregate_run(
+                "claude-haiku-4-5",
+                "2026-11-20T23:30:00Z",
+                200,
+                100,
+                0,
+                priced_cost(0.02),
+            ),
+            aggregate_run(
+                "claude-sonnet-4-5",
+                "2026-11-22T08:00:00Z",
+                300,
+                150,
+                20,
+                priced_cost(0.03),
+            ),
+            // Outside the window: excluded from every series and total.
+            aggregate_run(
+                "claude-sonnet-4-5",
+                "2026-11-10T00:00:00Z",
+                9_999,
+                9_999,
+                0,
+                priced_cost(9.99),
+            ),
+        ];
+        let response = aggregate_usage_runs(runs, start, end, 3, Vec::new());
+        assert_eq!(response.range_days, 3);
+        assert_eq!(response.start_date, "2026-11-20");
+        assert_eq!(response.end_date, "2026-11-22");
+        assert_eq!(response.days.len(), 3);
+        assert_eq!(response.runs_counted, 3);
+        // Empty middle day still serializes so the heatmap never invents gaps.
+        assert_eq!(response.days[1].date, "2026-11-21");
+        assert_eq!(response.days[1].total_tokens, 0);
+        assert_eq!(response.days[0].prompt_tokens, 300);
+        assert_eq!(response.days[0].total_tokens, 450);
+        assert_eq!(response.days[2].prompt_tokens, 300);
+        // Models sorted by total_tokens descending.
+        assert_eq!(response.models.len(), 2);
+        assert_eq!(response.models[0].model, "claude-sonnet-4-5");
+        assert_eq!(response.models[0].total_tokens, 600);
+        assert_eq!(response.models[0].cost_usd, Some(0.04));
+        assert_eq!(response.models[1].model, "claude-haiku-4-5");
+        assert_eq!(response.models[1].cost_usd, Some(0.02));
+        assert_eq!(response.totals.total_tokens, 900);
+        let cost = response.totals_cost.expect("priced envelope");
+        assert_eq!(cost.availability, ProductPricingAvailability::Priced);
+        assert_eq!(cost.total_usd, Some(0.06));
+        assert_eq!(cost.pricing_source.as_deref(), Some("bundled"));
+    }
+
+    #[test]
+    fn aggregate_unpriced_run_keeps_tokens_but_cost_unavailable() {
+        let start = chrono::NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
+        let runs = vec![
+            aggregate_run(
+                "claude-sonnet-4-5",
+                "2026-11-22T00:00:00Z",
+                100,
+                50,
+                0,
+                priced_cost(0.01),
+            ),
+            aggregate_run("mystery-x", "2026-11-22T01:00:00Z", 100, 50, 0, None),
+        ];
+        let response = aggregate_usage_runs(runs, start, start, 1, Vec::new());
+        assert_eq!(response.totals.total_tokens, 300);
+        let cost = response.totals_cost.expect("envelope");
+        assert_eq!(cost.availability, ProductPricingAvailability::Unpriced);
+        assert!(cost.total_usd.is_none());
+        // The priced model still reports its own sum under the unpriced
+        // envelope so the breakdown is not silently zeroed.
+        assert_eq!(response.models[0].cost_usd, Some(0.01));
+        assert!(response.models[1].cost_usd.is_none());
+    }
+
+    #[test]
+    fn aggregate_bad_timestamp_is_partial_not_counted() {
+        let start = chrono::NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
+        let runs = vec![
+            aggregate_run(
+                "claude-sonnet-4-5",
+                "not-a-timestamp",
+                100,
+                50,
+                0,
+                priced_cost(0.01),
+            ),
+            aggregate_run(
+                "claude-haiku-4-5",
+                "2026-11-22T00:00:00Z",
+                10,
+                5,
+                0,
+                priced_cost(0.001),
+            ),
+        ];
+        let response = aggregate_usage_runs(runs, start, start, 1, Vec::new());
+        assert_eq!(response.runs_counted, 1);
+        assert_eq!(response.totals.total_tokens, 15);
+        assert_eq!(response.partial_reasons.len(), 1);
+        // The counted run stayed priced: exclusion is not a missing price.
+        let cost = response.totals_cost.expect("envelope");
+        assert_eq!(cost.availability, ProductPricingAvailability::Priced);
+    }
+
+    #[test]
+    fn aggregate_local_zero_sums_to_zero_not_unpriced() {
+        let start = chrono::NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
+        let zero = Some(CostBreakdown {
+            currency: "USD".to_string(),
+            prompt_usd: 0.0,
+            completion_usd: 0.0,
+            cache_read_usd: 0.0,
+            total_usd: 0.0,
+            availability: PricingAvailability::LocalZero,
+        });
+        let runs = vec![aggregate_run(
+            "fake-raw",
+            "2026-11-22T00:00:00Z",
+            100,
+            50,
+            0,
+            zero,
+        )];
+        let response = aggregate_usage_runs(runs, start, start, 1, Vec::new());
+        let cost = response.totals_cost.expect("local zero");
+        assert_eq!(cost.availability, ProductPricingAvailability::LocalZero);
+        assert_eq!(cost.total_usd, Some(0.0));
+        assert_eq!(response.models[0].cost_usd, Some(0.0));
     }
 }

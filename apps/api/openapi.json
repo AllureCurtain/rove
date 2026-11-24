@@ -4778,6 +4778,44 @@
         ],
         "type": "object"
       },
+      "ProductModelUsage": {
+        "description": "Token and cost totals for one model across every product session.",
+        "properties": {
+          "completion_tokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cost_usd": {
+            "description": "Summed only over runs whose pricing snapshot could compute a cost; the\nresponse-level `totals_cost` still reports `unpriced` when any run could\nnot. A model with no priced runs serializes this field absent.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "model": {
+            "type": "string"
+          },
+          "prompt_tokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_tokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model",
+          "prompt_tokens",
+          "completion_tokens",
+          "total_tokens"
+        ],
+        "type": "object"
+      },
       "ProductMutationRevertAction": {
         "enum": [
           "deleted_file",
@@ -6600,6 +6638,113 @@
           "completion_tokens",
           "total_tokens",
           "cached_tokens"
+        ],
+        "type": "object"
+      },
+      "ProductUsageDay": {
+        "description": "One UTC day's token totals across every product session.\n\nThe same series feeds both the trend chart and the contribution heatmap —\nthey render one aggregation two ways, so the server emits it once.",
+        "properties": {
+          "cached_tokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "completion_tokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "date": {
+            "description": "UTC calendar day, `YYYY-MM-DD`, taken from each run report's timestamp.",
+            "type": "string"
+          },
+          "prompt_tokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_tokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "date",
+          "prompt_tokens",
+          "completion_tokens",
+          "cached_tokens",
+          "total_tokens"
+        ],
+        "type": "object"
+      },
+      "ProductUsageResponse": {
+        "description": "Cross-session usage aggregate over a bounded UTC-day window.",
+        "properties": {
+          "days": {
+            "description": "Per-day totals, one entry per day in `[start_date, end_date]` — days\nwith no runs serialize as zero so the client never invents gaps.",
+            "items": {
+              "$ref": "#/components/schemas/ProductUsageDay"
+            },
+            "type": "array"
+          },
+          "end_date": {
+            "description": "Inclusive UTC end day of the window — always the day the request ran.",
+            "type": "string"
+          },
+          "models": {
+            "description": "Per-model totals over the same window, sorted by `total_tokens`\ndescending so the heaviest model reads first.",
+            "items": {
+              "$ref": "#/components/schemas/ProductModelUsage"
+            },
+            "type": "array"
+          },
+          "partial_reasons": {
+            "description": "Reports that were missing or unreadable, in the same style as the\nper-session usage endpoint's `partial_reasons`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "range_days": {
+            "description": "Requested window length in days.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "runs_counted": {
+            "description": "Number of runs whose report contributed to the aggregate.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "start_date": {
+            "description": "Inclusive UTC start day of the window, `YYYY-MM-DD`.",
+            "type": "string"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/ProductUsage"
+          },
+          "totals_cost": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProductCostBreakdown"
+              }
+            ]
+          }
+        },
+        "required": [
+          "start_date",
+          "end_date",
+          "range_days",
+          "days",
+          "models",
+          "totals",
+          "runs_counted",
+          "partial_reasons"
         ],
         "type": "object"
       },
@@ -16672,6 +16817,72 @@
               }
             },
             "description": "Product session not found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product store or runtime report operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/usage": {
+      "get": {
+        "operationId": "get_product_usage",
+        "parameters": [
+          {
+            "description": "Window like `30d` covering the last N UTC days including today.\nDefaults to `30d`; anything above 400 days is refused.",
+            "in": "query",
+            "name": "range",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductUsageResponse"
+                }
+              }
+            },
+            "description": "Cross-session token and cost aggregate over a bounded day window"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid range parameter"
           },
           "500": {
             "content": {
