@@ -6,6 +6,8 @@
  * absent; the previous turn's usage stays up instead of flashing to zero.
  */
 
+import type { PromptBuildMetadata } from "../lib/rove-types";
+
 export const CONTEXT_WARN_REMAINING = 0.25;
 export const CONTEXT_DANGER_REMAINING = 0.1;
 
@@ -15,6 +17,12 @@ export interface ContextUsageInput {
   cachedTokens?: number;
   /** Model context window. Null when the descriptor does not publish one. */
   window: number | null;
+  /**
+   * The build identity of the message this usage belongs to, when the turn
+   * recorded one. U6's segmented popover reads its measured byte regions; a
+   * turn with no `prompt_built` identity leaves the popover without a bar.
+   */
+  promptBuild?: PromptBuildMetadata | null;
 }
 
 export interface ContextUsage {
@@ -30,6 +38,12 @@ export interface ContextUsage {
   tone: "neutral" | "warn" | "danger";
   /** Cache hit rate over cached plus uncached input, or null when undefined. */
   cacheRatio: number | null;
+  /**
+   * The prompt-build identity carried through from the usage-bearing message,
+   * or null when the turn recorded none — the popover's drill-in and segment
+   * bar read off it rather than re-deriving a build the run may not have kept.
+   */
+  promptBuild: PromptBuildMetadata | null;
 }
 
 export function contextUsage(input: ContextUsageInput): ContextUsage {
@@ -49,6 +63,7 @@ export function contextUsage(input: ContextUsageInput): ContextUsage {
     ratio,
     tone: toneFor(ratio),
     cacheRatio: cacheDenominator === 0 ? null : cached / cacheDenominator,
+    promptBuild: input.promptBuild ?? null,
   };
 }
 

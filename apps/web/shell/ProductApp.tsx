@@ -585,6 +585,9 @@ function ServerProductApp({ draftStore }: {
       completionTokens: usage.completion_tokens,
       cachedTokens: usage.cached_tokens,
       window: contextWindow,
+      // The same message carries the build that produced it (U6): the ring's
+      // popover reads its measured byte regions for the composition bar.
+      promptBuild: source?.promptBuild ?? null,
     });
   }, [continuity.runState.messages, contextWindow]);
   // W3: a queued message has been loaded into the composer for replacement.

@@ -635,6 +635,32 @@ describe("prompt-build decoding", () => {
     ).toBe("a".repeat(64));
   });
 
+  it("reads the byte regions the build measured, member by member", () => {
+    // Each region is `#[serde(default)]` on the wire: a build that recorded it
+    // carries the count, and one that predates the field arrives without it —
+    // absent stays absent rather than reading as a measured zero.
+    const metadata = readPromptBuildMetadata({
+      ...BUILD_WIRE_FIELDS,
+      stable_prefix_bytes: 2_000,
+      history_bytes: 6_000,
+      total_bytes: 10_000,
+    });
+    expect(metadata?.stable_prefix_bytes).toBe(2_000);
+    expect(metadata?.history_bytes).toBe(6_000);
+    expect(metadata?.total_bytes).toBe(10_000);
+    expect(
+      readPromptBuildMetadata({ ...BUILD_WIRE_FIELDS })?.total_bytes,
+    ).toBeUndefined();
+    // A region that is present but not a count refuses the record the way the
+    // strict parse would refuse it — one unusable member fails the whole build.
+    expect(
+      readPromptBuildMetadata({ ...BUILD_WIRE_FIELDS, history_bytes: "6000" }),
+    ).toBeNull();
+    expect(
+      readPromptBuildMetadata({ ...BUILD_WIRE_FIELDS, total_bytes: -1 }),
+    ).toBeNull();
+  });
+
   it("refuses the whole build when an optional identity member is unusable", () => {
     // The strict schema reads `prompt_cache_key` with `nonEmpty`, so a record
     // carrying an unusable one is refused *whole* there — the pruning facts beside

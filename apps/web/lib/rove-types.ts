@@ -110,6 +110,27 @@ export interface PromptBuildMetadata {
   included_history_messages: number;
   dropped_history_messages: number;
   /**
+   * Serialized bytes of the leading system-role block — the system prompt,
+   * working memory, and a compact summary when one was injected.
+   *
+   * `#[serde(default)]` on the Rust side means the wire always carries it for a
+   * build that recorded it; it is optional here only because a record from
+   * before the field existed, or one the live frame withheld, arrives without
+   * it. U6's composer ring reads it for the prompt-composition bar.
+   */
+  stable_prefix_bytes?: number;
+  /**
+   * Serialized bytes of the assistant and tool messages — the conversation the
+   * request carried, tool results included. Optional for the same reason as
+   * `stable_prefix_bytes`.
+   */
+  history_bytes?: number;
+  /**
+   * Serialized bytes of every message in the request, the total the byte
+   * regions partition. Optional for the same reason as `stable_prefix_bytes`.
+   */
+  total_bytes?: number;
+  /**
    * The server's own cache identity for this prompt.
    *
    * Absent when the runtime had none to report (`skip_serializing_if` on the
@@ -292,6 +313,26 @@ export function readPromptBuildMetadata(value: unknown): PromptBuildMetadata | n
     included_history_messages: includedHistoryMessages,
     dropped_history_messages: droppedHistoryMessages,
   };
+  // The byte regions are each `#[serde(default)]` on the wire — present on a
+  // build that recorded them, absent on one that predates the field. Each is
+  // read independently: an absent member stays absent rather than becoming a
+  // measured zero, while a member that is present but not a count withholds the
+  // whole record the way the strict parse would refuse it.
+  for (const key of [
+    "stable_prefix_bytes",
+    "history_bytes",
+    "total_bytes",
+  ] as const) {
+    const value = source[key];
+    if (value === undefined || value === null) {
+      continue;
+    }
+    const count = readWireCount(value);
+    if (count === null) {
+      return null;
+    }
+    metadata[key] = count;
+  }
   const cacheKey = readOptionalWireString(source.prompt_cache_key);
   if (cacheKey === null) {
     // Present but not a string the schema's `nonEmpty` rule accepts: the strict
