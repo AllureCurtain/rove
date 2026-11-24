@@ -3,6 +3,7 @@
 //! This module owns public contracts and routes, the SQLite ProductStore,
 //! browser migration coordination, and canonical-event transcript projection.
 
+pub(crate) mod annotations;
 pub(crate) mod artifacts;
 pub(crate) mod attachments;
 pub(crate) mod authorizations;

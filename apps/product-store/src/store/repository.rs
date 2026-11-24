@@ -12,35 +12,39 @@ use serde::de::DeserializeOwned;
 
 use crate::{
     ClaimedTaskFire, CommitProductRunBinding, CreateProductControlRequest,
-    CreateProductForkRequest, CreateProductMessageRequest, CreateProductProviderProfileRequest,
-    CreateProductReviewRecord, CreateProductSessionRequest, CreateProductWorkspaceRequest,
-    CreateScheduledTaskRequest, DEFAULT_PRODUCT_MAX_STEPS, M1BrowserMigrationPreflight,
-    M1BrowserMigrationResponse, M1MigrationDisposition, M1MigrationIssue, M1MigrationIssueCode,
-    M1PreferencesBaseline, M1ProviderProfileIdMapping, M1SessionIdMapping, M1WorkspaceIdMapping,
-    MAX_PENDING_MESSAGES_PER_SESSION, MAX_PRODUCT_EVENT_PAGE, MAX_PRODUCT_EVENTS_RETAINED,
-    MAX_PRODUCT_FORK_INHERITED_RUNS, MAX_PRODUCT_MAX_STEPS, MAX_PRODUCT_MESSAGE_PAGE_LIMIT,
-    MAX_PRODUCT_PROVIDER_PROFILES, MAX_PRODUCT_SESSIONS, MAX_PRODUCT_TEXT_BYTES,
-    MAX_PRODUCT_WORKSPACES, PreparedM1BrowserMigration, ProductApprovalPreference, ProductControl,
-    ProductControlId, ProductControlKind, ProductControlStatus, ProductErrorCode, ProductEvent,
-    ProductEventKind, ProductEventPage, ProductFollowupTurnClaim, ProductFork, ProductForkContext,
-    ProductForkId, ProductForkInheritedRun, ProductMessage, ProductMessageAttachmentRequest,
-    ProductMessageDelivery, ProductMessagePage, ProductMessagePageQuery, ProductMessageStatus,
-    ProductMigrationReceiptId, ProductPreferences, ProductPricingAvailability,
-    ProductProviderCredentialSource, ProductProviderProfile, ProductProviderProfileId,
-    ProductProviderSelection, ProductProviderType, ProductReasoningPreference, ProductResumeHealth,
-    ProductResumeHealthStatus, ProductReview, ProductReviewFinding, ProductReviewFindingsQuery,
-    ProductReviewFindingsResponse, ProductReviewId, ProductReviewStatus, ProductRuntimeBinding,
-    ProductScheduledTask, ProductScheduledTaskId, ProductSession, ProductSessionContext,
-    ProductSessionCursor, ProductSessionId, ProductSessionModelConfig, ProductSessionOutcome,
-    ProductSessionPage, ProductSessionPageQuery, ProductSessionRecovery, ProductSessionRunBinding,
+    CreateProductForkRequest, CreateProductMessageAnnotationRequest, CreateProductMessageRequest,
+    CreateProductProviderProfileRequest, CreateProductReviewRecord, CreateProductSessionRequest,
+    CreateProductWorkspaceRequest, CreateScheduledTaskRequest, DEFAULT_PRODUCT_MAX_STEPS,
+    M1BrowserMigrationPreflight, M1BrowserMigrationResponse, M1MigrationDisposition,
+    M1MigrationIssue, M1MigrationIssueCode, M1PreferencesBaseline, M1ProviderProfileIdMapping,
+    M1SessionIdMapping, M1WorkspaceIdMapping, MAX_PENDING_MESSAGES_PER_SESSION,
+    MAX_PRODUCT_ANNOTATION_ENTRY_ID_BYTES, MAX_PRODUCT_ANNOTATION_NOTE_BYTES,
+    MAX_PRODUCT_ANNOTATION_QUOTE_BYTES, MAX_PRODUCT_ANNOTATIONS_PER_SESSION,
+    MAX_PRODUCT_EVENT_PAGE, MAX_PRODUCT_EVENTS_RETAINED, MAX_PRODUCT_FORK_INHERITED_RUNS,
+    MAX_PRODUCT_MAX_STEPS, MAX_PRODUCT_MESSAGE_PAGE_LIMIT, MAX_PRODUCT_PROVIDER_PROFILES,
+    MAX_PRODUCT_SESSIONS, MAX_PRODUCT_TEXT_BYTES, MAX_PRODUCT_WORKSPACES,
+    PreparedM1BrowserMigration, ProductApprovalPreference, ProductControl, ProductControlId,
+    ProductControlKind, ProductControlStatus, ProductErrorCode, ProductEvent, ProductEventKind,
+    ProductEventPage, ProductFollowupTurnClaim, ProductFork, ProductForkContext, ProductForkId,
+    ProductForkInheritedRun, ProductMessage, ProductMessageAnnotation, ProductMessageAnnotationId,
+    ProductMessageAttachmentRequest, ProductMessageDelivery, ProductMessagePage,
+    ProductMessagePageQuery, ProductMessageStatus, ProductMigrationReceiptId, ProductPreferences,
+    ProductPricingAvailability, ProductProviderCredentialSource, ProductProviderProfile,
+    ProductProviderProfileId, ProductProviderSelection, ProductProviderType,
+    ProductReasoningPreference, ProductResumeHealth, ProductResumeHealthStatus, ProductReview,
+    ProductReviewFinding, ProductReviewFindingsQuery, ProductReviewFindingsResponse,
+    ProductReviewId, ProductReviewStatus, ProductRuntimeBinding, ProductScheduledTask,
+    ProductScheduledTaskId, ProductSession, ProductSessionContext, ProductSessionCursor,
+    ProductSessionId, ProductSessionModelConfig, ProductSessionOutcome, ProductSessionPage,
+    ProductSessionPageQuery, ProductSessionRecovery, ProductSessionRunBinding,
     ProductSessionRunModelView, ProductSessionStatus, ProductStoreError, ProductTaskRun,
     ProductTaskRunId, ProductTaskRunStatus, ProductThemePreference, ProductTurnClaim,
     ProductTurnClaimId, ProductTurnControlFinish, ProductWorkspace, ProductWorkspaceId,
     ProductWorkspaceKind, RecoverProductSessionOwnership, SESSION_RANK_ARCHIVED, SESSION_RANK_LIVE,
-    TaskFireResolution, UpdateProductPreferencesRequest, UpdateProductProviderProfileRequest,
-    UpdateProductSessionModelConfigRequest, UpdateProductSessionRequest,
-    UpdateScheduledTaskRequest, VerifiedM1SessionRunBinding, VerifiedProductForkBoundary,
-    m1_browser_migration_digest,
+    TaskFireResolution, UpdateProductMessageAnnotationRequest, UpdateProductPreferencesRequest,
+    UpdateProductProviderProfileRequest, UpdateProductSessionModelConfigRequest,
+    UpdateProductSessionRequest, UpdateScheduledTaskRequest, VerifiedM1SessionRunBinding,
+    VerifiedProductForkBoundary, m1_browser_migration_digest,
 };
 
 use super::schema::{ProductDatabase, storage_error};
@@ -4366,6 +4370,331 @@ impl ProductRepository {
             .map_err(storage_error)
             .and_then(|value| parse_product_id(&value, "task run id"))
     }
+
+    /// Persist one quote annotation.
+    ///
+    /// The idempotency shape mirrors the scheduled-task create: a keyed replay
+    /// of the identical body returns the existing row (`already_existed`), a
+    /// reused key over a different body is a `ProductControlConflict`, and an
+    /// unkeyed write always lands as a new row. The session gate runs first so
+    /// an annotation on a deleted or unknown session is a not-found, never an
+    /// orphan row.
+    pub(super) fn create_message_annotation(
+        &self,
+        session_id: &ProductSessionId,
+        request: CreateProductMessageAnnotationRequest,
+    ) -> Result<(ProductMessageAnnotation, bool), ProductStoreError> {
+        let entry_id = request.entry_id.trim();
+        validate_annotation_text("entry_id", entry_id, MAX_PRODUCT_ANNOTATION_ENTRY_ID_BYTES)?;
+        let quote = request.quote.trim();
+        validate_annotation_text("quote", quote, MAX_PRODUCT_ANNOTATION_QUOTE_BYTES)?;
+        let note = request.note.trim();
+        validate_annotation_text("note", note, MAX_PRODUCT_ANNOTATION_NOTE_BYTES)?;
+        if let Some(key) = request.idempotency_key.as_deref()
+            && (key.is_empty() || key.len() > 128)
+        {
+            return Err(invalid("idempotency_key must be 1..128 characters"));
+        }
+
+        let mut connection = self.database.connect()?;
+        let transaction = immediate_transaction(&mut connection)?;
+        get_session(&transaction, session_id)?;
+
+        if let Some(key) = request.idempotency_key.as_deref()
+            && let Some(existing) = transaction
+                .query_row(
+                    r#"
+                    SELECT annotation_id, request_digest FROM product_message_annotations
+                    WHERE product_session_id = ?1 AND idempotency_key = ?2
+                    "#,
+                    params![session_id.to_string(), key],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()
+                .map_err(storage_error)?
+        {
+            let digest = annotation_request_digest(entry_id, quote, note);
+            if existing.1 != digest {
+                return Err(ProductStoreError::new(
+                    ProductErrorCode::ProductControlConflict,
+                    "idempotency_key already exists with a different annotation",
+                ));
+            }
+            let annotation = get_message_annotation_in_transaction(
+                &transaction,
+                session_id,
+                &parse_product_id(&existing.0, "message annotation id")?,
+            )?;
+            transaction.commit().map_err(storage_error)?;
+            return Ok((annotation, true));
+        }
+
+        let count: i64 = transaction
+            .query_row(
+                "SELECT COUNT(*) FROM product_message_annotations WHERE product_session_id = ?1",
+                params![session_id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)?;
+        if count >= MAX_PRODUCT_ANNOTATIONS_PER_SESSION {
+            return Err(ProductStoreError::new(
+                ProductErrorCode::ProductControlRejected,
+                "session annotation list is full",
+            ));
+        }
+
+        let annotation_id = ProductMessageAnnotationId::new();
+        let digest = annotation_request_digest(entry_id, quote, note);
+        transaction
+            .execute(
+                r#"
+                INSERT INTO product_message_annotations(
+                    annotation_id, product_session_id, entry_id, quote, note,
+                    resolved_message_id, idempotency_key, request_digest, created_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8)
+                "#,
+                params![
+                    annotation_id.to_string(),
+                    session_id.to_string(),
+                    entry_id,
+                    quote,
+                    note,
+                    request.idempotency_key,
+                    digest,
+                    now_rfc3339(),
+                ],
+            )
+            .map_err(storage_error)?;
+        let annotation =
+            get_message_annotation_in_transaction(&transaction, session_id, &annotation_id)?;
+        transaction.commit().map_err(storage_error)?;
+        Ok((annotation, false))
+    }
+
+    /// One session's annotations, oldest first. Bounded at write time, so the
+    /// read never pages.
+    pub(super) fn list_message_annotations(
+        &self,
+        session_id: &ProductSessionId,
+    ) -> Result<Vec<ProductMessageAnnotation>, ProductStoreError> {
+        let connection = self.database.connect()?;
+        get_session(&connection, session_id)?;
+        let mut statement = connection
+            .prepare(
+                r#"
+                SELECT annotation_id, product_session_id, entry_id, quote, note,
+                       resolved_message_id, created_at
+                FROM product_message_annotations
+                WHERE product_session_id = ?1
+                ORDER BY created_at ASC, annotation_id ASC
+                "#,
+            )
+            .map_err(storage_error)?;
+        statement
+            .query_map(params![session_id.to_string()], raw_annotation_from_row)
+            .map_err(storage_error)?
+            .map(|row| {
+                row.map_err(storage_error)
+                    .and_then(RawMessageAnnotation::into_product)
+            })
+            .collect()
+    }
+
+    pub(super) fn get_message_annotation(
+        &self,
+        session_id: &ProductSessionId,
+        annotation_id: &ProductMessageAnnotationId,
+    ) -> Result<ProductMessageAnnotation, ProductStoreError> {
+        let connection = self.database.connect()?;
+        get_message_annotation_in_transaction(&connection, session_id, annotation_id)
+    }
+
+    /// Merge-update the note or the resolved-message marker. No CAS: the rows
+    /// are append-only notes and the only writers are the session owner's own
+    /// edits, so a lost-update token would cost a field without protecting
+    /// anything.
+    pub(super) fn update_message_annotation(
+        &self,
+        session_id: &ProductSessionId,
+        annotation_id: &ProductMessageAnnotationId,
+        request: UpdateProductMessageAnnotationRequest,
+    ) -> Result<ProductMessageAnnotation, ProductStoreError> {
+        let mut connection = self.database.connect()?;
+        let transaction = immediate_transaction(&mut connection)?;
+        let current =
+            get_message_annotation_in_transaction(&transaction, session_id, annotation_id)?;
+        let note = match request.note.as_deref() {
+            Some(value) => {
+                let trimmed = value.trim();
+                validate_annotation_text("note", trimmed, MAX_PRODUCT_ANNOTATION_NOTE_BYTES)?;
+                trimmed.to_string()
+            }
+            None => current.note.clone(),
+        };
+        let resolved_message_id = request
+            .resolved_message_id
+            .as_ref()
+            .map(|id| id.to_string())
+            .or_else(|| {
+                current
+                    .resolved_message_id
+                    .as_ref()
+                    .map(ToString::to_string)
+            });
+        transaction
+            .execute(
+                r#"
+                UPDATE product_message_annotations
+                SET note = ?1, resolved_message_id = ?2
+                WHERE annotation_id = ?3 AND product_session_id = ?4
+                "#,
+                params![
+                    note,
+                    resolved_message_id,
+                    annotation_id.to_string(),
+                    session_id.to_string(),
+                ],
+            )
+            .map_err(storage_error)?;
+        let annotation =
+            get_message_annotation_in_transaction(&transaction, session_id, annotation_id)?;
+        transaction.commit().map_err(storage_error)?;
+        Ok(annotation)
+    }
+
+    pub(super) fn delete_message_annotation(
+        &self,
+        session_id: &ProductSessionId,
+        annotation_id: &ProductMessageAnnotationId,
+    ) -> Result<(), ProductStoreError> {
+        let connection = self.database.connect()?;
+        let removed = connection
+            .execute(
+                r#"
+                DELETE FROM product_message_annotations
+                WHERE annotation_id = ?1 AND product_session_id = ?2
+                "#,
+                params![annotation_id.to_string(), session_id.to_string()],
+            )
+            .map_err(storage_error)?;
+        if removed == 0 {
+            return Err(not_found("message annotation was not found"));
+        }
+        Ok(())
+    }
+}
+
+/// One annotation row scoped to its session, or the not-found error the route
+/// maps to 404. Scoping the read by `(annotation_id, product_session_id)` is
+/// what makes an id lifted from a sibling session answer "not found" rather
+/// than leaking the row.
+fn get_message_annotation_in_transaction(
+    connection: &Connection,
+    session_id: &ProductSessionId,
+    annotation_id: &ProductMessageAnnotationId,
+) -> Result<ProductMessageAnnotation, ProductStoreError> {
+    connection
+        .query_row(
+            r#"
+            SELECT annotation_id, product_session_id, entry_id, quote, note,
+                   resolved_message_id, created_at
+            FROM product_message_annotations
+            WHERE annotation_id = ?1 AND product_session_id = ?2
+            "#,
+            params![annotation_id.to_string(), session_id.to_string()],
+            raw_annotation_from_row,
+        )
+        .optional()
+        .map_err(storage_error)?
+        .ok_or_else(|| not_found("message annotation was not found"))?
+        .into_product()
+}
+
+/// A stored annotation row before id parsing.
+#[derive(Debug)]
+struct RawMessageAnnotation {
+    id: String,
+    product_session_id: String,
+    entry_id: String,
+    quote: String,
+    note: String,
+    resolved_message_id: Option<String>,
+    created_at: String,
+}
+
+impl RawMessageAnnotation {
+    fn into_product(self) -> Result<ProductMessageAnnotation, ProductStoreError> {
+        Ok(ProductMessageAnnotation {
+            id: parse_product_id(&self.id, "message annotation id")?,
+            product_session_id: parse_product_id(
+                &self.product_session_id,
+                "annotation session id",
+            )?,
+            entry_id: self.entry_id,
+            quote: self.quote,
+            note: self.note,
+            resolved_message_id: self
+                .resolved_message_id
+                .as_deref()
+                .map(|value| parse_product_id(value, "resolved message id"))
+                .transpose()?,
+            created_at: self.created_at,
+        })
+    }
+}
+
+fn raw_annotation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawMessageAnnotation> {
+    Ok(RawMessageAnnotation {
+        id: row.get(0)?,
+        product_session_id: row.get(1)?,
+        entry_id: row.get(2)?,
+        quote: row.get(3)?,
+        note: row.get(4)?,
+        resolved_message_id: row.get(5)?,
+        created_at: row.get(6)?,
+    })
+}
+
+/// Non-empty, bounded free text. Control characters other than the whitespace
+/// a multi-line note needs are refused — the quote is a verbatim user
+/// selection and the note is user prose, so neither carries a terminal escape.
+fn validate_annotation_text(
+    field: &'static str,
+    value: &str,
+    max_bytes: usize,
+) -> Result<(), ProductStoreError> {
+    if value.is_empty() {
+        return Err(invalid(format!("annotation {field} must not be empty")));
+    }
+    if value.len() > max_bytes {
+        return Err(invalid(format!(
+            "annotation {field} exceeds the {max_bytes} byte limit"
+        )));
+    }
+    if value
+        .chars()
+        .any(|c| char::is_control(c) && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(invalid(format!(
+            "annotation {field} contains control characters"
+        )));
+    }
+    Ok(())
+}
+
+/// The idempotency digest of an annotation create: the body minus the key, so
+/// a replay over a different quote or note is a conflict rather than a silent
+/// replay.
+fn annotation_request_digest(entry_id: &str, quote: &str, note: &str) -> String {
+    rove_foundation::prompt_metadata::stable_hash(&format!(
+        "entry:{}:{}:quote:{}:{}:note:{}:{}",
+        entry_id.len(),
+        entry_id,
+        quote.len(),
+        quote,
+        note.len(),
+        note,
+    ))
 }
 
 /// Boolean columns are `INTEGER` in SQLite; this is the one place the Rust

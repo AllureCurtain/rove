@@ -4557,3 +4557,232 @@ async fn a_disabled_task_never_fires_and_an_exhausted_once_stops() {
     // The stored row still reports when it *would* fire so the list can show it.
     assert!(task.next_fire_at.is_some());
 }
+
+// --- Quote annotations (U10) -------------------------------------------------
+
+use crate::{
+    CreateProductMessageAnnotationRequest, ProductMessageAnnotationId,
+    UpdateProductMessageAnnotationRequest,
+};
+
+fn annotation_request() -> CreateProductMessageAnnotationRequest {
+    CreateProductMessageAnnotationRequest {
+        entry_id: "run:run_1:message:3:msg_1".to_string(),
+        quote: "the model's answer span".to_string(),
+        note: "why this approach?".to_string(),
+        idempotency_key: None,
+    }
+}
+
+#[tokio::test]
+async fn message_annotation_crud_is_session_scoped() {
+    let temp = TempDir::new().unwrap();
+    let store = open_store(&temp);
+    let (_workspace, session) = create_workspace_and_session(&store, &temp).await;
+
+    let (annotation, replayed) = store
+        .create_message_annotation(&session.id, annotation_request())
+        .await
+        .unwrap();
+    assert!(!replayed);
+    assert_eq!(annotation.product_session_id, session.id);
+    assert_eq!(annotation.entry_id, "run:run_1:message:3:msg_1");
+    assert_eq!(annotation.quote, "the model's answer span");
+    assert_eq!(annotation.note, "why this approach?");
+    assert_eq!(annotation.resolved_message_id, None);
+
+    // The list is oldest-first and session-scoped.
+    let listed = store.list_message_annotations(&session.id).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, annotation.id);
+
+    // Update note + resolved marker merge into the same row.
+    let message_id = crate::ProductControlId::new();
+    let updated = store
+        .update_message_annotation(
+            &session.id,
+            &annotation.id,
+            UpdateProductMessageAnnotationRequest {
+                note: Some("edited note".to_string()),
+                resolved_message_id: Some(message_id.clone()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.note, "edited note");
+    assert_eq!(updated.resolved_message_id, Some(message_id));
+
+    // An id from another session is a not-found, never a cross-session leak.
+    let (_workspace_b, session_b) = {
+        let other = TempDir::new().unwrap();
+        let root = temp.path().join("workspace-b");
+        fs::create_dir_all(&root).unwrap();
+        let workspace_b = store
+            .create_workspace(CreateProductWorkspaceRequest {
+                root,
+                kind: ProductWorkspaceKind::Folder,
+                display_name: Some("Other".to_string()),
+                pinned: false,
+            })
+            .await
+            .unwrap();
+        let session_b = store
+            .create_session(CreateProductSessionRequest {
+                workspace_id: workspace_b.id.clone(),
+                title: Some("Other session".to_string()),
+            })
+            .await
+            .unwrap();
+        let _ = other;
+        (workspace_b, session_b)
+    };
+    assert_eq!(
+        store
+            .get_message_annotation(&session_b.id, &annotation.id)
+            .await
+            .unwrap_err()
+            .code,
+        ProductErrorCode::ProductNotFound
+    );
+    assert_eq!(
+        store
+            .list_message_annotations(&session_b.id)
+            .await
+            .unwrap()
+            .len(),
+        0
+    );
+
+    store
+        .delete_message_annotation(&session.id, &annotation.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .get_message_annotation(&session.id, &annotation.id)
+            .await
+            .unwrap_err()
+            .code,
+        ProductErrorCode::ProductNotFound
+    );
+    // A second delete is a typed not-found, not a silent success.
+    assert_eq!(
+        store
+            .delete_message_annotation(&session.id, &annotation.id)
+            .await
+            .unwrap_err()
+            .code,
+        ProductErrorCode::ProductNotFound
+    );
+    // An unknown annotation id is the same typed error.
+    assert_eq!(
+        store
+            .delete_message_annotation(&session.id, &ProductMessageAnnotationId::new())
+            .await
+            .unwrap_err()
+            .code,
+        ProductErrorCode::ProductNotFound
+    );
+}
+
+#[tokio::test]
+async fn message_annotation_idempotency_replays_and_conflicts() {
+    let temp = TempDir::new().unwrap();
+    let store = open_store(&temp);
+    let (_workspace, session) = create_workspace_and_session(&store, &temp).await;
+
+    let keyed = CreateProductMessageAnnotationRequest {
+        idempotency_key: Some("anno-key-1".to_string()),
+        ..annotation_request()
+    };
+    let (first, first_replayed) = store
+        .create_message_annotation(&session.id, keyed)
+        .await
+        .unwrap();
+    let (second, second_replayed) = store
+        .create_message_annotation(
+            &session.id,
+            CreateProductMessageAnnotationRequest {
+                idempotency_key: Some("anno-key-1".to_string()),
+                ..annotation_request()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!first_replayed && second_replayed);
+    assert_eq!(first.id, second.id);
+    assert_eq!(
+        store
+            .list_message_annotations(&session.id)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // The same key over a different body is a typed conflict, not a replay.
+    let error = store
+        .create_message_annotation(
+            &session.id,
+            CreateProductMessageAnnotationRequest {
+                idempotency_key: Some("anno-key-1".to_string()),
+                note: "a different note".to_string(),
+                ..annotation_request()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ProductErrorCode::ProductControlConflict);
+}
+
+#[tokio::test]
+async fn message_annotation_input_is_bounded() {
+    let temp = TempDir::new().unwrap();
+    let store = open_store(&temp);
+    let (_workspace, session) = create_workspace_and_session(&store, &temp).await;
+
+    for request in [
+        CreateProductMessageAnnotationRequest {
+            entry_id: String::new(),
+            ..annotation_request()
+        },
+        CreateProductMessageAnnotationRequest {
+            quote: "   ".to_string(),
+            ..annotation_request()
+        },
+        CreateProductMessageAnnotationRequest {
+            note: "x".repeat(4_001),
+            ..annotation_request()
+        },
+        CreateProductMessageAnnotationRequest {
+            quote: "x".repeat(4_001),
+            ..annotation_request()
+        },
+        CreateProductMessageAnnotationRequest {
+            entry_id: "x".repeat(513),
+            ..annotation_request()
+        },
+        CreateProductMessageAnnotationRequest {
+            note: "bad\u{7}control".to_string(),
+            ..annotation_request()
+        },
+    ] {
+        assert_eq!(
+            store
+                .create_message_annotation(&session.id, request)
+                .await
+                .unwrap_err()
+                .code,
+            ProductErrorCode::ProductInvalidInput
+        );
+    }
+    // An annotation on a session that does not exist is a not-found, not a row.
+    assert_eq!(
+        store
+            .create_message_annotation(&crate::ProductSessionId::new(), annotation_request(),)
+            .await
+            .unwrap_err()
+            .code,
+        ProductErrorCode::ProductNotFound
+    );
+}
