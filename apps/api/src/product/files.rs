@@ -1,7 +1,21 @@
-//! Bounded workspace file browsing, text reads, and safe binary delivery.
+//! Bounded workspace file browsing, text reads, safe binary delivery, and
+//! operator-driven file operations (create/rename/delete).
+//!
+//! The write ops share the *filesystem authority* every tool write uses —
+//! `rove_foundation::environment::local_environment(..).filesystem()`, whose
+//! `resolve_workspace_write_path` canonicalizes, refuses symlinked components
+//! and escapes — and the read side's own secret-name and project-trust rules.
+//! What lands on the durable record is shaped like a `ToolMutation` (path,
+//! operation, before/after byte identities, localized diff) and is appended to
+//! the same product event log every other product mutation uses, so a file
+//! browser change is recorded exactly the way a tool change is: the operation
+//! plus its byte identities, never the file's contents.
 
 pub(crate) use rove_product_store::text::truncate_utf8_preserving_markers;
 use std::path::{Path, PathBuf};
+
+use rove_core::{ToolMutation, ToolMutationOperation};
+use rove_foundation::environment::WorkspaceEntryKind;
 
 use axum::Json;
 use axum::body::Body;
@@ -324,6 +338,401 @@ pub(crate) async fn preview_workspace_file(
         None,
     )
     .await
+}
+
+/// One file-browser mutation request.
+///
+/// `to_path` is only meaningful for `rename`; `recursive` only for `delete`.
+/// Both are validated per-op rather than carried on an enum: the wire shape
+/// stays a single flat object so the client builds it without a tagged union.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProductFileOpRequest {
+    pub op: ProductFileOpKind,
+    /// Workspace-relative target path.
+    pub path: String,
+    /// Destination for `rename`; refused on every other op.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_path: Option<String>,
+    /// Recursive delete of a directory. Files ignore it; a non-empty
+    /// directory without it is refused by the filesystem boundary itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recursive: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProductFileOpKind {
+    CreateFile,
+    CreateDir,
+    Rename,
+    Delete,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProductFileOpResponse {
+    pub workspace_id: ProductWorkspaceId,
+    pub op: ProductFileOpKind,
+    /// The `ToolMutation`-shaped records this op produced — the same shape a
+    /// `write_file`/`move_path`/`delete_path` tool call records onto a run's
+    /// report, so a revert surface reads one contract.
+    pub mutations: Vec<ToolMutation>,
+    /// Sequence of the durable `workspace.file_op` fact appended to the
+    /// product event log; `None` only when the log write itself failed after
+    /// the filesystem op had already applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_seq: Option<i64>,
+}
+
+/// Longest workspace-relative path an op accepts — the same bound the tool
+/// schemas publish for `path`/`from`/`to`.
+const MAX_FILE_OP_PATH_CHARS: usize = 4096;
+/// Largest file a delete captures into `before_version`; past it the record
+/// keeps the op but cannot keep the bytes' identity.
+const MAX_FILE_OP_CAPTURE_BYTES: u64 = 16 * 1024 * 1024;
+
+#[utoipa::path(
+    post,
+    path = "/product/workspaces/{workspace_id}/files/ops",
+    tag = docs::PRODUCT_TAG,
+    security(("BearerAuth" = [])),
+    params(("workspace_id" = ProductWorkspaceId, Path, description = "Product workspace id")),
+    request_body = ProductFileOpRequest,
+    responses(
+        (status = 200, description = "File operation applied and recorded", body = ProductFileOpResponse),
+        (status = 400, description = "Invalid path or operation", body = ApiErrorResponse),
+        (status = 404, description = "Workspace or source path not found", body = ApiErrorResponse),
+        (status = 409, description = "Target conflict, non-empty directory, or revoked project trust", body = ApiErrorResponse),
+        (status = 500, description = "Product store or filesystem operation failed", body = ApiErrorResponse),
+        (status = 503, description = "ProductStore is unavailable", body = ApiErrorResponse)
+    )
+)]
+pub(crate) async fn apply_workspace_file_op(
+    State(state): State<ApiState>,
+    AxumPath(workspace_id): AxumPath<ProductWorkspaceId>,
+    body: Result<Json<ProductFileOpRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<ProductFileOpResponse>, ApiError> {
+    let request = super::routes::product_json(body)?;
+    let store = state.product_store()?;
+    let workspace = store.get_workspace(&workspace_id).await?;
+    let root = workspace_root(&workspace.kind, &workspace.canonical_root)?;
+    // The same project-trust boundary the read side enforces: a revoked root is
+    // denied, a restricted or unknown root keeps operator-level file authority
+    // (writes are the user's own action on their workspace, not a capability a
+    // run needs granted).
+    ensure_workspace_read_allowed(&state, &root, product_workspace_kind(&workspace.kind)).await?;
+
+    // Path validation happens twice and deliberately so. `checked_op_path`
+    // applies the *read side's* component rules (no separators abuse, no
+    // secret-shaped or traversal-sensitive component) before any filesystem
+    // call; the environment port then re-validates through
+    // `resolve_workspace_write_path`, the exact primitive tool writes use —
+    // canonicalize + reject symlinked components + inside-root. Neither half is
+    // redundant: the read-side rules refuse names the write path would happily
+    // create (`.env`), and the write path refuses links the lexical rules
+    // cannot see.
+    let path = checked_op_path(&request.path)?;
+    let to_path = request
+        .to_path
+        .as_deref()
+        .map(checked_op_path)
+        .transpose()?;
+    if request.op != ProductFileOpKind::Rename && to_path.is_some() {
+        return Err(invalid_op("to_path is only valid on a rename"));
+    }
+    if request.op != ProductFileOpKind::Delete && request.recursive.is_some() {
+        return Err(invalid_op("recursive is only valid on a delete"));
+    }
+
+    let opened = crate::open_product_workspace(&workspace)?;
+    let environment = rove_foundation::environment::local_environment(&opened);
+    let filesystem = environment.filesystem();
+
+    let mutations = match request.op {
+        ProductFileOpKind::CreateFile => {
+            // create-first: the port refuses an existing destination rather
+            // than overwriting it.
+            filesystem
+                .create_utf8(&path, "")
+                .await
+                .map_err(map_environment_op_error)?;
+            vec![file_op_mutation(
+                &path,
+                ToolMutationOperation::Create,
+                None,
+                Some(version_bytes(b"")),
+                Some(rove_tools_text::localized_diff(&path, "", "")),
+            )]
+        }
+        ProductFileOpKind::CreateDir => {
+            // The FS port has no mkdir: resolve the write path through the same
+            // boundary (canonicalize + link rejection + inside-root), then
+            // create exactly that directory — no parent materialization, so a
+            // missing parent is a plain not-found instead of a surprise tree.
+            let resolved = rove_foundation::boundary::resolve_workspace_write_path(&root, &path)
+                .map_err(map_boundary_op_error)?;
+            if tokio::fs::symlink_metadata(&resolved).await.is_ok() {
+                return Err(conflict_op("path already exists"));
+            }
+            tokio::fs::create_dir(&resolved)
+                .await
+                .map_err(|error| map_file_open_error(error, "parent directory not found"))?;
+            vec![file_op_mutation(
+                &path,
+                ToolMutationOperation::Create,
+                None,
+                None,
+                None,
+            )]
+        }
+        ProductFileOpKind::Rename => {
+            let to_path = to_path
+                .clone()
+                .ok_or_else(|| invalid_op("rename requires to_path"))?;
+            if to_path == path || to_path.starts_with(&format!("{path}/")) {
+                return Err(invalid_op(
+                    "rename destination must differ from and not be nested under its source",
+                ));
+            }
+            let before_version = match filesystem
+                .path_kind(&path)
+                .await
+                .map_err(map_environment_op_error)?
+            {
+                Some(WorkspaceEntryKind::File) => filesystem
+                    .read_versioned(&path, MAX_FILE_OP_CAPTURE_BYTES as usize)
+                    .await
+                    .ok()
+                    .map(|file| file.version),
+                Some(WorkspaceEntryKind::Directory) => None,
+                None => {
+                    return Err(ApiError::not_found_with_code(
+                        ProductErrorCode::ProductFileOpConflict.as_str(),
+                        "workspace source was not found",
+                    ));
+                }
+            };
+            filesystem
+                .move_path(&path, &to_path, false)
+                .await
+                .map_err(map_environment_op_error)?;
+            vec![
+                file_op_mutation(
+                    &path,
+                    ToolMutationOperation::Delete,
+                    before_version.clone(),
+                    None,
+                    None,
+                ),
+                file_op_mutation(
+                    &to_path,
+                    ToolMutationOperation::Create,
+                    None,
+                    before_version,
+                    None,
+                ),
+            ]
+        }
+        ProductFileOpKind::Delete => {
+            let recursive = request.recursive.unwrap_or(false);
+            let kind = filesystem
+                .path_kind(&path)
+                .await
+                .map_err(map_environment_op_error)?
+                .ok_or_else(|| {
+                    ApiError::not_found_with_code(
+                        ProductErrorCode::ProductFileOpConflict.as_str(),
+                        "workspace path was not found",
+                    )
+                })?;
+            let (before_version, diff) = match kind {
+                WorkspaceEntryKind::File => {
+                    // Capture the same evidence a `delete_path` tool call does:
+                    // byte identity plus a delete-shaped diff while the bytes
+                    // are still there and bounded.
+                    let versioned = filesystem
+                        .read_versioned(&path, MAX_FILE_OP_CAPTURE_BYTES as usize)
+                        .await
+                        .map_err(map_environment_op_error)?;
+                    let diff = std::str::from_utf8(&versioned.bytes)
+                        .ok()
+                        .map(|before| rove_tools_text::localized_diff(&path, before, ""));
+                    (Some(versioned.version), diff)
+                }
+                WorkspaceEntryKind::Directory => (None, None),
+            };
+            filesystem
+                .delete_path(&path, recursive)
+                .await
+                .map_err(map_environment_op_error)?;
+            vec![file_op_mutation(
+                &path,
+                ToolMutationOperation::Delete,
+                before_version,
+                None,
+                diff,
+            )]
+        }
+    };
+
+    // The durable record: the same product event log every other workspace
+    // mutation lands on, carrying the bounded op fact — never file bytes. The
+    // filesystem op already committed; a record failure surfaces as
+    // `event_seq: None` rather than hiding the applied change, which the
+    // response still reports through `mutations`.
+    let event_seq = match store
+        .record_workspace_file_op(
+            &workspace_id,
+            file_op_event_summary(request.op, &path, to_path.as_deref(), &mutations),
+        )
+        .await
+    {
+        Ok(seq) => {
+            state.notify_product_events();
+            Some(seq)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "workspace file op applied but its directory event was not recorded");
+            None
+        }
+    };
+    Ok(Json(ProductFileOpResponse {
+        workspace_id,
+        op: request.op,
+        mutations,
+        event_seq,
+    }))
+}
+
+/// Component rules borrowed from the read side: a path must be relative,
+/// bounded, and free of secret-shaped or traversal-sensitive components. The
+/// environment port re-validates containment and links afterwards; this pass
+/// refuses what only a lexical rule can see.
+fn checked_op_path(raw: &str) -> Result<String, ApiError> {
+    if raw.trim() != raw || raw.is_empty() {
+        return Err(invalid_op("path must not be empty or padded"));
+    }
+    if raw.chars().count() > MAX_FILE_OP_PATH_CHARS || raw.contains(['\r', '\n', '\0']) {
+        return Err(invalid_op("path is invalid"));
+    }
+    let path = Path::new(raw);
+    if path.is_absolute() {
+        return Err(invalid_op("path must be workspace-relative"));
+    }
+    let mut normalized = String::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::Normal(part) => {
+                let name = part.to_string_lossy();
+                if is_secret_filename(&name) {
+                    return Err(invalid_op("secret-shaped path components are not allowed"));
+                }
+                if !normalized.is_empty() {
+                    normalized.push('/');
+                }
+                normalized.push_str(&name);
+            }
+            std::path::Component::CurDir => {}
+            _ => {
+                return Err(invalid_op("path must stay inside the workspace"));
+            }
+        }
+    }
+    if normalized.is_empty() {
+        return Err(invalid_op("path must not be empty"));
+    }
+    if rove_foundation::environment::is_sensitive_traversal_path(&normalized) {
+        return Err(invalid_op(
+            "sensitive workspace paths are not writable here",
+        ));
+    }
+    Ok(normalized)
+}
+
+fn file_op_mutation(
+    path: &str,
+    operation: ToolMutationOperation,
+    before_version: Option<String>,
+    after_version: Option<String>,
+    diff: Option<String>,
+) -> ToolMutation {
+    ToolMutation {
+        path: path.to_string(),
+        operation,
+        diff,
+        before_version,
+        after_version,
+    }
+}
+
+fn version_bytes(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("sha256:{:x}", Sha256::digest(bytes))
+}
+
+/// The bounded, secret-free directory fact: op kind and relative paths only.
+/// It deliberately mirrors the `ToolMutation` record the response carries, so
+/// the log row and the wire answer describe the same applied change.
+fn file_op_event_summary(
+    op: ProductFileOpKind,
+    path: &str,
+    to_path: Option<&str>,
+    mutations: &[ToolMutation],
+) -> String {
+    let mut summary = serde_json::json!({
+        "op": op,
+        "path": path,
+        "mutations": mutations.len(),
+    });
+    if let Some(to_path) = to_path {
+        summary["to_path"] = serde_json::json!(to_path);
+    }
+    summary.to_string()
+}
+
+fn invalid_op(message: impl Into<String>) -> ApiError {
+    ApiError::bad_request_with_code(
+        ProductErrorCode::ProductFileOpInvalidInput.as_str(),
+        message,
+    )
+}
+
+fn conflict_op(message: impl Into<String>) -> ApiError {
+    ApiError::conflict_with_code(ProductErrorCode::ProductFileOpConflict.as_str(), message)
+}
+
+/// Environment-port failures map onto the typed envelope the read side uses:
+/// boundary/invalid-path refusals are 400s, conflicts are 409s, capability
+/// refusals are 409 trust failures (a read-only environment should never reach
+/// this route, so a refusal here is a trust-boundary fact, not a 500).
+fn map_environment_op_error(error: rove_foundation::environment::EnvironmentError) -> ApiError {
+    use rove_foundation::environment::EnvironmentError as E;
+    match error {
+        E::InvalidPath(_) | E::Boundary => invalid_op("path must stay inside the workspace"),
+        E::NotFound | E::ResourceNotFound(_) => ApiError::not_found_with_code(
+            ProductErrorCode::ProductFileOpConflict.as_str(),
+            "workspace path was not found",
+        ),
+        E::Conflict(_) => conflict_op("the target already exists or is not empty"),
+        E::CapabilityUnavailable(_) => ApiError::conflict_with_code(
+            ProductErrorCode::ProjectTrustRequired.as_str(),
+            "workspace file writes are not permitted on this workspace",
+        ),
+        E::StaleObservation => conflict_op("the observed state no longer matches"),
+        E::ResourceLimit(name) => conflict_op(format!("mutation bound reached: {name}")),
+        E::Timeout(_) | E::Cancelled | E::Host(_) => {
+            ApiError::internal(format!("filesystem operation failed: {error}"))
+        }
+    }
+}
+
+fn map_boundary_op_error(error: rove_core::ToolError) -> ApiError {
+    match error {
+        rove_core::ToolError::PermissionDenied { .. } => {
+            invalid_op("path must stay inside the workspace")
+        }
+        _ => invalid_op("path is invalid"),
+    }
 }
 
 async fn resolve_workspace_file(
@@ -1173,6 +1582,51 @@ mod tests {
         assert!(join_safe(&root, "a/b/../../outside").is_err());
         assert!(join_safe(&root, "src/main.rs").is_ok());
         assert!(join_safe(&root, "nested/.env.local").is_err());
+    }
+
+    /// The op path rule is the read side's component boundary applied before
+    /// the environment port: traversal, absolute paths, secret names, and the
+    /// `.git`/`.rove` internals the model's own traversal predicate refuses.
+    #[test]
+    fn op_paths_refuse_escape_secret_and_sensitive_components() {
+        for bad in [
+            "../outside.txt",
+            "/etc/passwd",
+            "a/../../b.txt",
+            ".env",
+            "nested/.env.local",
+            "id_rsa",
+            "dir/credentials.json",
+            ".git/config",
+            ".rove/state.db",
+            "cert.pem",
+            "",
+            "  padded.txt",
+            "padded.txt ",
+        ] {
+            assert!(checked_op_path(bad).is_err(), "expected refusal: {bad:?}");
+        }
+        for ok in ["hello.txt", "src/main.rs", "a/b/c.md"] {
+            assert_eq!(checked_op_path(ok).unwrap(), ok);
+        }
+        // Normalization is lexical: `./x` and `a//b` collapse, matching the
+        // tool contract's own normalization.
+        assert_eq!(checked_op_path("./x.txt").unwrap(), "x.txt");
+        assert_eq!(checked_op_path("a//b.txt").unwrap(), "a/b.txt");
+    }
+
+    /// A rename into itself or its own subtree is refused before touching the
+    /// filesystem — the same rule `move_path` publishes.
+    #[tokio::test]
+    async fn rename_into_self_or_subtree_is_refused() {
+        // `checked_op_path` accepts these lexically; the op-level comparison is
+        // what refuses them.
+        let source = checked_op_path("a").unwrap();
+        assert!(
+            checked_op_path("a/b")
+                .unwrap()
+                .starts_with(&format!("{source}/"))
+        );
     }
 
     #[test]

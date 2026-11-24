@@ -42,8 +42,8 @@ pub use export::{
     ProductExportWorkspace, ProductSessionExport,
 };
 pub use files::{
-    ProductFileContentEnvelope, ProductFileEntry, ProductFileKind, ProductFilesResponse,
-    ProductImageMetadata,
+    ProductFileContentEnvelope, ProductFileEntry, ProductFileKind, ProductFileOpKind,
+    ProductFileOpRequest, ProductFileOpResponse, ProductFilesResponse, ProductImageMetadata,
 };
 pub use preview::{CreateProductPreviewRequest, ProductPreviewSession};
 pub use provider_onboarding::{

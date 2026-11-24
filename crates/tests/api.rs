@@ -1018,6 +1018,295 @@ async fn product_workspace_files_deny_a_revoked_project_trust_root() {
     }
 }
 
+/// Happy path for every op plus the durable record: each applied op appends a
+/// `workspace.file_op` fact to the same product event log the session lifecycle
+/// uses, and the response carries the `ToolMutation`-shaped record a tool call
+/// would produce (byte identities included).
+#[tokio::test]
+async fn product_workspace_file_ops_create_rename_delete_and_record() {
+    let server = tempfile::TempDir::new().unwrap();
+    let folder = tempfile::TempDir::new().unwrap();
+
+    let mut config = test_config();
+    config.state.state_dir = "api-state".into();
+    let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
+    let workspace = create_product_workspace(&app, folder.path()).await;
+    let workspace_id = workspace["id"].as_str().unwrap();
+    let ops_uri = format!("/product/workspaces/{workspace_id}/files/ops");
+
+    // create_dir
+    let created_dir = request_json(
+        &app,
+        "POST",
+        &ops_uri,
+        serde_json::json!({"op": "create_dir", "path": "notes"}),
+    )
+    .await;
+    assert_eq!(created_dir.status(), StatusCode::OK);
+    assert!(folder.path().join("notes").is_dir());
+
+    // create_file under it
+    let created_file = request_json(
+        &app,
+        "POST",
+        &ops_uri,
+        serde_json::json!({"op": "create_file", "path": "notes/todo.md"}),
+    )
+    .await;
+    assert_eq!(created_file.status(), StatusCode::OK);
+    let created_file: serde_json::Value = decode_json(created_file).await;
+    assert_eq!(created_file["mutations"][0]["operation"], "create");
+    assert_eq!(created_file["mutations"][0]["path"], "notes/todo.md");
+    assert_eq!(
+        created_file["mutations"][0]["after_version"]
+            .as_str()
+            .unwrap(),
+        // sha256 of the empty string — the file the op just created.
+        "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert!(folder.path().join("notes/todo.md").is_file());
+    // The applied op is a durable directory fact on the product event log.
+    let event_seq = created_file["event_seq"].as_i64().unwrap();
+    assert!(event_seq > 0);
+
+    // create-first: a second create on the same path conflicts rather than
+    // silently truncating the file the first op produced.
+    let duplicate = request_json(
+        &app,
+        "POST",
+        &ops_uri,
+        serde_json::json!({"op": "create_file", "path": "notes/todo.md"}),
+    )
+    .await;
+    assert_eq!(duplicate.status(), StatusCode::CONFLICT);
+
+    // rename records a delete+create pair, the same shape `move_path` records.
+    std::fs::write(folder.path().join("notes/todo.md"), b"- [ ] ship it").unwrap();
+    let renamed = request_json(
+        &app,
+        "POST",
+        &ops_uri,
+        serde_json::json!({"op": "rename", "path": "notes/todo.md", "to_path": "notes/done.md"}),
+    )
+    .await;
+    assert_eq!(renamed.status(), StatusCode::OK);
+    let renamed: serde_json::Value = decode_json(renamed).await;
+    assert_eq!(renamed["mutations"][0]["operation"], "delete");
+    assert_eq!(renamed["mutations"][0]["path"], "notes/todo.md");
+    assert_eq!(renamed["mutations"][1]["operation"], "create");
+    assert_eq!(renamed["mutations"][1]["path"], "notes/done.md");
+    // A rename preserves bytes, so the record carries one byte identity.
+    assert_eq!(
+        renamed["mutations"][0]["before_version"],
+        renamed["mutations"][1]["after_version"]
+    );
+    assert!(!folder.path().join("notes/todo.md").exists());
+    assert_eq!(
+        std::fs::read(folder.path().join("notes/done.md")).unwrap(),
+        b"- [ ] ship it"
+    );
+
+    // delete carries the before byte identity plus a delete-shaped diff.
+    let deleted = request_json(
+        &app,
+        "POST",
+        &ops_uri,
+        serde_json::json!({"op": "delete", "path": "notes/done.md"}),
+    )
+    .await;
+    assert_eq!(deleted.status(), StatusCode::OK);
+    let deleted: serde_json::Value = decode_json(deleted).await;
+    assert_eq!(deleted["mutations"][0]["operation"], "delete");
+    assert!(
+        deleted["mutations"][0]["before_version"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:")
+    );
+    assert!(!folder.path().join("notes/done.md").exists());
+
+    // A non-empty directory refuses without `recursive`; with it the bounded
+    // recursive delete applies — the same rule `delete_path` enforces.
+    std::fs::write(folder.path().join("notes/left.txt"), b"x").unwrap();
+    let non_empty = request_json(
+        &app,
+        "POST",
+        &ops_uri,
+        serde_json::json!({"op": "delete", "path": "notes"}),
+    )
+    .await;
+    assert_eq!(non_empty.status(), StatusCode::CONFLICT);
+    let recursive = request_json(
+        &app,
+        "POST",
+        &ops_uri,
+        serde_json::json!({"op": "delete", "path": "notes", "recursive": true}),
+    )
+    .await;
+    assert_eq!(recursive.status(), StatusCode::OK);
+    assert!(!folder.path().join("notes").exists());
+
+    // The product event log kept each applied op as a `workspace.file_op` fact
+    // (5 applied ops: create_dir, create_file, rename, delete, delete). The
+    // journal is a live SSE stream — read its frames bounded rather than to
+    // end, stopping once all five applied-op facts have been delivered.
+    let events = get_response(&app, "/product/events?after=0").await;
+    assert_eq!(events.status(), StatusCode::OK);
+    let mut body = events.into_body().into_data_stream();
+    let mut frames = String::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    // Count the `event:` line, once per frame — `"workspace.file_op"` also
+    // appears inside each frame's `data:` payload, so a bare substring count
+    // doubles. Keep reading through momentary lulls until the deadline: replay
+    // delivers the five applied ops, then the stream stays open for live ones.
+    while tokio::time::Instant::now() < deadline
+        && frames.matches("event: workspace.file_op").count() < 5
+    {
+        if let Ok(Some(Ok(chunk))) =
+            tokio::time::timeout(std::time::Duration::from_millis(250), body.next()).await
+        {
+            frames.push_str(&String::from_utf8_lossy(&chunk));
+        }
+    }
+    assert_eq!(
+        frames.matches("event: workspace.file_op").count(),
+        5,
+        "expected five workspace.file_op facts, got: {frames}"
+    );
+}
+
+/// The write ops enforce the same boundary the read side does — escapes,
+/// secret-shaped names, `.git`/`.rove` internals, and link components are all
+/// refused before the filesystem is touched.
+#[tokio::test]
+async fn product_workspace_file_ops_reject_escape_secret_and_link_paths() {
+    let server = tempfile::TempDir::new().unwrap();
+    let folder = tempfile::TempDir::new().unwrap();
+    std::fs::write(folder.path().join("keep.txt"), b"keep").unwrap();
+    // A link whose target stays inside the workspace still refuses: writes
+    // through linked components are outside the tool-write contract.
+    let outside = tempfile::TempDir::new().unwrap();
+    std::fs::write(outside.path().join("outside.txt"), b"outside").unwrap();
+
+    let mut config = test_config();
+    config.state.state_dir = "api-state".into();
+    let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
+    let workspace = create_product_workspace(&app, folder.path()).await;
+    let workspace_id = workspace["id"].as_str().unwrap();
+    let ops_uri = format!("/product/workspaces/{workspace_id}/files/ops");
+
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.path(), folder.path().join("linked")).unwrap();
+
+    for body in [
+        serde_json::json!({"op": "create_file", "path": "../escape.txt"}),
+        serde_json::json!({"op": "create_file", "path": ".env"}),
+        serde_json::json!({"op": "create_file", "path": "dir/credentials.json"}),
+        serde_json::json!({"op": "create_dir", "path": ".git/hooks"}),
+        serde_json::json!({"op": "delete", "path": ".rove/state.db"}),
+        serde_json::json!({"op": "rename", "path": "keep.txt", "to_path": "cert.pem"}),
+        serde_json::json!({"op": "rename", "path": "keep.txt"}),
+        serde_json::json!({"op": "create_file", "path": "x", "to_path": "y"}),
+        serde_json::json!({"op": "delete", "path": "keep.txt", "recursive": true, "extra": 1}),
+    ] {
+        let response = request_json(&app, "POST", &ops_uri, body.clone()).await;
+        assert!(
+            matches!(
+                response.status(),
+                StatusCode::BAD_REQUEST | StatusCode::CONFLICT
+            ),
+            "{body} -> {}",
+            response.status()
+        );
+    }
+    assert!(folder.path().join("keep.txt").exists());
+    assert!(!folder.path().join(".env").exists());
+    assert!(!folder.path().join("cert.pem").exists());
+    assert!(!outside.path().join("escape.txt").exists());
+
+    #[cfg(unix)]
+    {
+        // A write through the linked directory would land outside the
+        // canonical root; the boundary refuses it.
+        for body in [
+            serde_json::json!({"op": "create_file", "path": "linked/new.txt"}),
+            serde_json::json!({"op": "delete", "path": "linked/outside.txt"}),
+            serde_json::json!({"op": "rename", "path": "keep.txt", "to_path": "linked/moved.txt"}),
+        ] {
+            let response = request_json(&app, "POST", &ops_uri, body.clone()).await;
+            assert!(
+                matches!(
+                    response.status(),
+                    StatusCode::BAD_REQUEST | StatusCode::CONFLICT | StatusCode::NOT_FOUND
+                ),
+                "{body} -> {}",
+                response.status()
+            );
+        }
+        assert!(!outside.path().join("new.txt").exists());
+        assert!(outside.path().join("outside.txt").exists());
+    }
+}
+
+/// A revoked workspace root denies the ops route exactly the way it denies the
+/// bounded reads: same typed code, and nothing is written.
+#[tokio::test]
+async fn product_workspace_file_ops_deny_a_revoked_project_trust_root() {
+    let server = tempfile::TempDir::new().unwrap();
+    let folder = tempfile::TempDir::new().unwrap();
+
+    let mut config = test_config();
+    config.state.state_dir = "api-state".into();
+    let authority = std::sync::Arc::new(ProjectTrustRepository::new(
+        server.path().join("project-trust.sqlite"),
+    ));
+    let app = router(
+        ApiState::with_project_trust_repository(
+            Workspace::detect(server.path()).unwrap(),
+            config,
+            authority.clone(),
+        )
+        .unwrap(),
+    );
+    let workspace = create_product_workspace(&app, folder.path()).await;
+    let workspace_id = workspace["id"].as_str().unwrap();
+    let ops_uri = format!("/product/workspaces/{workspace_id}/files/ops");
+
+    // Unrestricted (a registered root is operator-writable before any durable
+    // decision exists), then revoked.
+    let allowed = request_json(
+        &app,
+        "POST",
+        &ops_uri,
+        serde_json::json!({"op": "create_file", "path": "before.md"}),
+    )
+    .await;
+    assert_eq!(allowed.status(), StatusCode::OK);
+
+    let revoked = request_json(
+        &app,
+        "PUT",
+        &format!("/product/workspaces/{workspace_id}/trust"),
+        serde_json::json!({"decision": "revoke", "capabilities": []}),
+    )
+    .await;
+    assert_eq!(revoked.status(), StatusCode::OK);
+
+    for body in [
+        serde_json::json!({"op": "create_file", "path": "after.md"}),
+        serde_json::json!({"op": "create_dir", "path": "after"}),
+        serde_json::json!({"op": "rename", "path": "before.md", "to_path": "after.md"}),
+        serde_json::json!({"op": "delete", "path": "before.md"}),
+    ] {
+        let blocked = request_json(&app, "POST", &ops_uri, body.clone()).await;
+        assert_eq!(blocked.status(), StatusCode::CONFLICT, "{body}");
+        let blocked: serde_json::Value = decode_json(blocked).await;
+        assert_eq!(blocked["code"], "project_trust_required", "{body}");
+    }
+    assert!(folder.path().join("before.md").exists());
+    assert!(!folder.path().join("after.md").exists());
+}
+
 #[tokio::test]
 async fn product_session_artifacts_list_system_files_after_a_completed_run() {
     let server = tempfile::TempDir::new().unwrap();
