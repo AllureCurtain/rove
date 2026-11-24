@@ -6779,6 +6779,77 @@ body.is-resizing-column .product-app-frame[data-ui-version="v2"] .product-sideba
   width: 100%;
 }
 
+/* ─── Per-message token detail popover (U12) ─── */
+
+/* The root sits inline inside the hover furniture row; the panel itself opens
+   upward toward the bubble it describes, the same way the composer popover
+   opens upward toward the transcript. */
+.product-app-frame[data-ui-version="v2"] .token-detail-root {
+  position: relative;
+  display: inline-flex;
+}
+
+.product-app-frame[data-ui-version="v2"] .token-detail-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: var(--z-popover);
+  min-width: 220px;
+  border: 1px solid var(--v2-border);
+  border-radius: var(--v2-radius-sm);
+  background: var(--v2-surface-raised);
+  box-shadow: var(--v2-shadow-md, 0 8px 24px rgb(var(--v2-elev-ch, 22 35 43) / 0.16));
+  padding: 10px 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .token-detail__facts {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .token-detail__facts > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.product-app-frame[data-ui-version="v2"] .token-detail__facts dt {
+  color: var(--v2-ink-3);
+  font-size: 11px;
+}
+
+.product-app-frame[data-ui-version="v2"] .token-detail__facts dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--v2-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The build identity and pruning facts sit behind one fold: identities are
+   for chasing a trace, not for the glance the open panel answers. */
+.product-app-frame[data-ui-version="v2"] .token-detail__more {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--v2-border);
+}
+
+.product-app-frame[data-ui-version="v2"] .token-detail__more > summary {
+  color: var(--v2-ink-3);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] .token-detail__more > summary:hover {
+  color: var(--v2-ink);
+}
+
+.product-app-frame[data-ui-version="v2"] .token-detail__more > .token-detail__facts {
+  margin-top: 8px;
+}
+
 /* ─── Composer trigger menu (W10) ─── */
 
 .product-app-frame[data-ui-version="v2"] .composer-menu {
