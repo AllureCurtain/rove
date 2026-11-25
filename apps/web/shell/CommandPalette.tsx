@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { useActiveMarker } from "../lib/active-marker";
 import {
   buildCommandGroups,
   firstEnabledCommandId,
@@ -52,6 +53,13 @@ export function CommandPalette({
   );
   const items = useMemo(() => flattenCommandGroups(groups), [groups]);
   const selected = items.find((item) => item.entry.id === selectedId) ?? null;
+
+  // The sliding accent bar beside the selected option: one bar per palette
+  // instance, traveling between rows as the selection moves.
+  const listMarker = useActiveMarker<HTMLDivElement>({
+    activeSelector: '[data-selected="true"]',
+    enabled: open,
+  });
 
   // Opening hands focus to the input: the next action after ⌘K is typing. A
   // fresh open also starts from an empty query rather than the last search.
@@ -167,10 +175,16 @@ export function CommandPalette({
         />
 
         <div
+          ref={listMarker.containerRef}
           className="command-palette__list"
           id="command-palette-list"
           role="listbox"
         >
+          {listMarker.visible ? (
+            // The bar is pure presentation: selection semantics live on the
+            // options and `aria-activedescendant`.
+            <div ref={listMarker.markerRef} className="active-marker" aria-hidden="true" />
+          ) : null}
           {items.length === 0 ? (
             <p className="command-palette__empty" role="status">
               {labels.empty}

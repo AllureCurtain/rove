@@ -96,6 +96,9 @@
   --motion-duration-collapse: 180ms;
   --motion-ease-in-out: ease-in-out;
   --motion-ease-emphasized: cubic-bezier(0.16, 1, 0.3, 1);
+  /* Traveling-element curve for the active-row accent marker: fast attack and
+     a quick settle with no overshoot, unlike `-emphasized`'s long tail. */
+  --motion-ease-marker: cubic-bezier(0.2, 0.9, 0.25, 1);
   --sidebar-nav-width: 275px;
 
   --bg: var(--v2-bg);
@@ -6492,6 +6495,7 @@ body.is-resizing-column .product-app-frame[data-ui-version="v2"] .product-sideba
 }
 
 .product-app-frame[data-ui-version="v2"] .command-palette__list {
+  position: relative;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -7360,6 +7364,33 @@ body.is-resizing-column .product-app-frame[data-ui-version="v2"] .product-sideba
 
 .product-app-frame[data-ui-version="v2"] .token-detail__more > .token-detail__facts {
   margin-top: 8px;
+}
+
+/* ─── Active-row accent marker ───
+ *
+ * One absolutely-positioned bar per keyboard-driven option list (composer
+ * trigger menu, command palette). `lib/active-marker.ts` measures the active
+ * row and writes `transform: translateY()` + `height` inline; the transition
+ * here is what makes the bar slide and stretch between rows instead of
+ * appearing in place. A freshly mounted bar adopts its first position with the
+ * transition suppressed inline (Chromium starts a transition even when the
+ * first write lands in the mount commit), and the global reduced-motion
+ * wildcard collapses the travel to a jump. */
+
+.product-app-frame[data-ui-version="v2"] .active-marker {
+  position: absolute;
+  top: 0;
+  left: 2px;
+  width: 2px;
+  margin: 0;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  background: var(--v2-signal);
+  transition:
+    transform var(--motion-duration-slow) var(--motion-ease-marker),
+    height var(--motion-duration-slow) var(--motion-ease-marker);
+  /* The bar is an overlay on the row tint, never a hit target. */
+  pointer-events: none;
 }
 
 /* ─── Composer trigger menu (W10) ─── */
