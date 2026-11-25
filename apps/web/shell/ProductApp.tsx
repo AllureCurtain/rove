@@ -63,6 +63,7 @@ import {
   selectTranscriptTimeline,
   type TranscriptRunGroup,
 } from "../lib/rove-state";
+import { installLiveAnimations } from "../lib/live-animations";
 import { installScrollbarReveal } from "../lib/scrollbar-reveal";
 import { DRAWER_MEDIA_QUERY } from "../lib/viewport-breakpoints";
 import {
@@ -931,6 +932,12 @@ function ServerProductApp({ draftStore }: {
   // one capture-phase listener at the root, marking whichever element scrolled
   // and clearing the mark once it has been quiet.
   useEffect(() => installScrollbarReveal(document), []);
+
+  // Running indicators (status dots, spinners) tick on one shared compositor
+  // beat instead of independent CSS animations; a no-op under reduced motion,
+  // where the stylesheet's static rendering is the intended output. The shell
+  // is client-only ("use client"), so `document` always exists here.
+  useEffect(() => installLiveAnimations(document), []);
 
   function closeInspector() {
     panel.close();
