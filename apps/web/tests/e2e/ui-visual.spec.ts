@@ -51,6 +51,25 @@ test("visual: slash menu and file mention menu", async ({ page }) => {
   await expect(page.locator(".composer-menu")).toBeVisible();
   await shot(page, "07-slash-menu");
 
+  // The accent bar rides the keyboard-active row inside the trigger menu.
+  const marker = page.locator(".composer-menu .active-marker");
+  await expect(marker).toBeVisible();
+  const activeRow = page.locator('.composer-menu [role="option"][data-active="true"]').first();
+  const rowBox = await activeRow.boundingBox();
+  const markerBox = await marker.boundingBox();
+  expect(rowBox).not.toBeNull();
+  expect(markerBox).not.toBeNull();
+  expect(markerBox!.width).toBe(2);
+  expect(markerBox!.y).toBeGreaterThan(rowBox!.y);
+  expect(markerBox!.y + markerBox!.height).toBeLessThan(rowBox!.y + rowBox!.height);
+  await page.keyboard.press("ArrowDown");
+  const movedRow = page.locator('.composer-menu [role="option"][data-active="true"]').first();
+  await expect.poll(async () => {
+    const bar = await marker.boundingBox();
+    const row = await movedRow.boundingBox();
+    return bar !== null && row !== null && bar.y > row.y && bar.y < row.y + row.height;
+  }).toBe(true);
+
   await composer(page).fill("");
   await composer(page).pressSequentially("@src", { delay: 40 });
   // The files endpoint is not mocked: the menu must show its empty note.

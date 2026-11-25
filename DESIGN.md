@@ -43,6 +43,8 @@ The default skin is a near-monochrome console: the page is pure white (`--cp-bg:
 - Shell dimensions use tokens: `--sidebar-nav-width` (left rail, resizable 240–520px, default 275px; bounds in `shell/use-sidebar-width.ts`), `--work-panel-request`/`--work-panel-resolved` (right panel width resolved against the shared 450px conversation floor), `--topbar-height` (46px; shared by the conversation top bar and the work-panel header). The legacy `--sidebar-width`/`--inspector-width` pair in `tokens.css` is not redefined in the v2 block — no v2 rule consumes it.
 - Motion:
   - Durations only via `var(--motion-duration-*)`; easings only via `var(--motion-ease-*)`, `linear`, or `steps(...)`.
+  - `--motion-ease-marker` is the traveling-element curve (fast attack, quick settle, no overshoot). It belongs to elements that move between resting positions a selection already occupies — the active-row accent bar in keyboard-driven option lists — not to entrances, which use `-out`/`-emphasized`.
+  - Keyboard-driven option lists (composer trigger menu, command palette) mark the active row with one shared sliding accent bar per list, positioned by `lib/active-marker.ts` against the `[data-active]`/`[data-selected]` row. The bar is never per-row and never appears/disappears in place while the selection moves.
   - `pnpm lint:style-tokens` enforces this.
   - For a genuine exception, add a `style-token: allow` comment next to the declaration and explain why.
 

@@ -56,6 +56,7 @@ import {
 } from "./composer-files";
 import type { ContextUsage } from "./context-usage";
 import { ContextUsageRing } from "./ContextUsageRing";
+import { useActiveMarker } from "../lib/active-marker";
 import {
   useSendKeyPreference,
   type SendKeyPreference,
@@ -689,6 +690,12 @@ export function Composer({
     setActiveIndex(0);
   }, [menuItems]);
 
+  // The sliding accent bar beside the active option. One hook instance per
+  // composer, so a menu open in two sessions never shares a bar.
+  const menuMarker = useActiveMarker<HTMLUListElement>({
+    activeSelector: '[data-active="true"]',
+  });
+
   function clearTriggerText() {
     if (!trigger) {
       return;
@@ -966,11 +973,23 @@ export function Composer({
         />
         {menuOpen ? (
           <ul
+            ref={menuMarker.containerRef}
             className="composer-menu"
             id="composer-menu"
             role="listbox"
             aria-label={trigger?.kind === "slash" ? t("chat.triggerCommands") : t("chat.triggerFiles")}
           >
+            {menuMarker.visible ? (
+              // The bar is pure presentation: the listbox rows already carry
+              // `aria-activedescendant` selection semantics. It is an `li`
+              // because a `<ul>` may only contain list items.
+              <li
+                ref={menuMarker.markerRef}
+                className="active-marker"
+                role="presentation"
+                aria-hidden="true"
+              />
+            ) : null}
             {menuItems.map((item, index) => (
               <li
                 key={item.key}

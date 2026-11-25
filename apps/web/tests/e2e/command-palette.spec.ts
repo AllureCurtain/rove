@@ -126,6 +126,40 @@ test("arrows move the selection, Escape closes and restores focus", async ({
   await expect(composer).toBeFocused();
 });
 
+test("the accent bar rides the selected row and travels with it", async ({
+  page,
+}) => {
+  await openShell(page);
+  await page.keyboard.press("Control+k");
+  const dialog = palette(page);
+
+  const marker = dialog.locator(".active-marker");
+  await expect(marker).toBeVisible();
+  const firstRow = dialog.locator('[role="option"][aria-selected="true"]').first();
+  const rowBox = await firstRow.boundingBox();
+  const markerBox = await marker.boundingBox();
+  expect(rowBox).not.toBeNull();
+  expect(markerBox).not.toBeNull();
+  // The bar rides inside the row's vertical span, inset from its top and bottom.
+  expect(markerBox!.y).toBeGreaterThan(rowBox!.y);
+  expect(markerBox!.y + markerBox!.height).toBeLessThan(rowBox!.y + rowBox!.height);
+  expect(markerBox!.width).toBe(2);
+
+  // Moving the selection moves the bar to the row it lands on. The travel is a
+  // transition, so the assertion settles once the motion does.
+  await page.keyboard.press("ArrowDown");
+  const secondRow = dialog.locator('[role="option"][aria-selected="true"]').first();
+  await expect.poll(async () => {
+    const bar = await marker.boundingBox();
+    const row = await secondRow.boundingBox();
+    return bar !== null && row !== null && bar.y > row.y && bar.y < row.y + row.height;
+  }).toBe(true);
+
+  // No selection means no bar: it never sits stranded at the top of the list.
+  await dialog.getByRole("combobox").fill("设配");
+  await expect(marker).toHaveCount(0);
+});
+
 test("navigates to a workspace and a session from the palette", async ({ page }) => {
   const { workspace, session } = await openShell(page);
   await page.keyboard.press("Control+k");
