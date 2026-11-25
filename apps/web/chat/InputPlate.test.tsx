@@ -220,7 +220,204 @@ describe("PendingInteractionSlot", () => {
         </CopyProvider>,
       );
     });
+    // Clearing both drops the gate and never lets the input claim the slot —
+    // what the exit keeps mounted afterwards is the takeover's own concern,
+    // covered by the exit tests below.
     expect(container.querySelector(".plan-approval-bar")).toBeNull();
-    expect(container.querySelector(".input-plate")).toBeNull();
+  });
+
+  it("keeps the plates exclusive while a pending interaction exits", async () => {
+    vi.useFakeTimers();
+    try {
+      const renderWith = (
+        pendingGate: typeof gate | null,
+        pendingInput: TranscriptInputView | null,
+      ) =>
+        act(async () => {
+          root.render(
+            <CopyProvider>
+              <PendingInteractionSlot
+                gate={pendingGate}
+                gateBusy={false}
+                onGateDecision={vi.fn()}
+                input={pendingInput}
+                inputBusy={false}
+                onInputSubmit={vi.fn()}
+              />
+            </CopyProvider>,
+          );
+        });
+
+      await renderWith(gate, input());
+      expect(container.querySelector(".plan-approval-bar")).not.toBeNull();
+      expect(container.querySelector(".input-plate")).toBeNull();
+
+      await renderWith(null, input());
+      expect(container.querySelector(".plan-approval-bar")).toBeNull();
+      expect(container.querySelector(".input-plate")).not.toBeNull();
+      expect(container.textContent).toContain("Which mode?");
+
+      // Exclusivity includes the exit: while the answered plate is on its way
+      // out nothing else claims the slot, and the plate never snaps out — it
+      // stays mounted, inert and hidden, until the transition ends.
+      await renderWith(null, null);
+      const slot = container.querySelector<HTMLElement>(".pending-interaction-slot");
+      expect(container.querySelector(".plan-approval-bar")).toBeNull();
+      expect(container.querySelector(".input-plate")).not.toBeNull();
+      expect(slot).not.toBeNull();
+      expect(slot!.hasAttribute("inert")).toBe(true);
+      expect(slot!.getAttribute("aria-hidden")).toBe("true");
+      expect(slot!.dataset.exiting).toBe("true");
+
+      await act(async () => {
+        vi.advanceTimersByTime(600);
+      });
+      expect(container.querySelector(".pending-interaction-slot")).toBeNull();
+      expect(container.querySelector(".input-plate")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the plate mounted and inert while its exit transition runs", async () => {
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        root.render(
+          <CopyProvider>
+            <PendingInteractionSlot
+              gate={null}
+              gateBusy={false}
+              onGateDecision={vi.fn()}
+              input={input()}
+              inputBusy={false}
+              onInputSubmit={vi.fn()}
+            />
+          </CopyProvider>,
+        );
+      });
+      expect(container.querySelector(".input-plate")).not.toBeNull();
+
+      // The answer lands and the interaction clears: the plate does not snap
+      // out — it stays mounted, inert and hidden from the accessibility tree,
+      // until the exit transition reports back.
+      await act(async () => {
+        root.render(
+          <CopyProvider>
+            <PendingInteractionSlot
+              gate={null}
+              gateBusy={false}
+              onGateDecision={vi.fn()}
+              input={null}
+              inputBusy={false}
+              onInputSubmit={vi.fn()}
+            />
+          </CopyProvider>,
+        );
+      });
+      const slot = container.querySelector<HTMLElement>(".pending-interaction-slot");
+      expect(slot).not.toBeNull();
+      expect(container.querySelector(".input-plate")).not.toBeNull();
+      expect(slot!.hasAttribute("inert")).toBe(true);
+      expect(slot!.getAttribute("aria-hidden")).toBe("true");
+      expect(slot!.dataset.exiting).toBe("true");
+
+      act(() => {
+        slot!.dispatchEvent(
+          new TransitionEvent("transitionend", {
+            bubbles: true,
+            propertyName: "opacity",
+          }),
+        );
+      });
+      expect(container.querySelector(".pending-interaction-slot")).toBeNull();
+      expect(container.querySelector(".input-plate")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("falls back to the timeout when no transitionend ever arrives", async () => {
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        root.render(
+          <CopyProvider>
+            <PendingInteractionSlot
+              gate={null}
+              gateBusy={false}
+              onGateDecision={vi.fn()}
+              input={input()}
+              inputBusy={false}
+              onInputSubmit={vi.fn()}
+            />
+          </CopyProvider>,
+        );
+      });
+      await act(async () => {
+        root.render(
+          <CopyProvider>
+            <PendingInteractionSlot
+              gate={null}
+              gateBusy={false}
+              onGateDecision={vi.fn()}
+              input={null}
+              inputBusy={false}
+              onInputSubmit={vi.fn()}
+            />
+          </CopyProvider>,
+        );
+      });
+      // jsdom resolves no transition durations, so the fallback timer is the
+      // only exit path here — the plate must still leave.
+      expect(container.querySelector(".input-plate")).not.toBeNull();
+      await act(async () => {
+        vi.advanceTimersByTime(600);
+      });
+      expect(container.querySelector(".input-plate")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("treats a new interaction as a fresh entrance instead of waiting out the exit", async () => {
+    vi.useFakeTimers();
+    try {
+      const renderWith = (view: TranscriptInputView | null) =>
+        act(async () => {
+          root.render(
+            <CopyProvider>
+              <PendingInteractionSlot
+                gate={null}
+                gateBusy={false}
+                onGateDecision={vi.fn()}
+                input={view}
+                inputBusy={false}
+                onInputSubmit={vi.fn()}
+              />
+            </CopyProvider>,
+          );
+        });
+
+      await renderWith(input());
+      await renderWith(null);
+      // Mid-exit, the run parks on a second question: the slot answers
+      // immediately — the animation never queues the interaction.
+      expect(
+        container.querySelector<HTMLElement>(".pending-interaction-slot")?.dataset.exiting,
+      ).toBe("true");
+      await renderWith(input({ id: "input-2", prompt: "Which colour?" }));
+      const slot = container.querySelector<HTMLElement>(".pending-interaction-slot");
+      expect(slot!.dataset.exiting).toBeUndefined();
+      expect(slot!.hasAttribute("inert")).toBe(false);
+      expect(container.textContent).toContain("Which colour?");
+      // The first plate's stale fallback timer must not drop the new entrance.
+      await act(async () => {
+        vi.advanceTimersByTime(600);
+      });
+      expect(container.textContent).toContain("Which colour?");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
