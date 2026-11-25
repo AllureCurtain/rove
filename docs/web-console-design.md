@@ -257,7 +257,16 @@ End of run: `9 steps · 42.6s · 18.2k tokens` — quiet mono, `tabular-nums`, p
      ├─ TodoDock           session todo fold: header (symbol · "n/m done · current item") + row list
      ├─ pending slot       ONE interaction owns it at a time: PlanApprovalBar (pending plan —
      │                     approve / reject) wins over InputPlate (pending question card —
-     │                     free text, or single-choice options + Other); they swap, never stack
+     │                     free text, or single-choice options + Other); they swap, never stack.
+     │                     The slot is a takeover, in-flow: plates enter on a 12px rise + fade
+     │                     over the 180ms collapse clock (ease-out in / ease-in out) on the
+     │                     0fr → 1fr grid-fold pattern, keyed per interaction so a hand-off is
+     │                     exit-then-enter; exiting plates stay mounted, inert and aria-hidden,
+     │                     until transitionend. While one is pending the composer shell
+     │                     crossfades to inert (opacity 0 + inert + aria-hidden, never
+     │                     unmounted — draft/focus survive), its run-error alert folds so only
+     │                     the plate alerts, and the queue rows fold on the same clock; the
+     │                     todo fold stays — the plan's progress is not the question.
      ├─ queued prompts     FIFO rows (text + send-now + actions; next-up row gets an accent edge)
      └─ .composer-shell    20px-radius elevated shell, shadow-only (no stroke), focus deepens shadow
          ├─ input          3–7 lines auto-grow, transparent, inline attachment chips

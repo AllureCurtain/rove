@@ -2357,7 +2357,18 @@ function ServerProductApp({ draftStore }: {
                   {/* §6: the composer stack is the shared content band — the
                       persisted queue sits above the shell so the pending
                       prompts are next to the input that adds to them. */}
-                  <div className="composer-stack">
+                  <div
+                    className="composer-stack"
+                    /* §6: while an interaction is pending the slot takes the
+                       band over — the shell crossfades to inert underneath
+                       it, and the queue rows fold away so the question is the
+                       one thing the composer asks about. */
+                    data-pending={
+                      continuity.runState.pendingPlanApproval != null || waitingInput != null
+                        ? "true"
+                        : undefined
+                    }
+                  >
                   {/* §6: the plan fold leads the stack — progress the run is
                       making belongs above the prompts still waiting for it. */}
                   <TodoDock plan={continuity.runState.plan} />
@@ -2436,6 +2447,9 @@ function ServerProductApp({ draftStore }: {
                   commands={composerCommands}
                   findFiles={findComposerFiles}
                   queuedEditNotice={editingQueuedMessageId ? t("chat.queuedEditing") : null}
+                  interactionSuppressed={
+                    continuity.runState.pendingPlanApproval != null || waitingInput != null
+                  }
                 />
                   </div>
                 </div>

@@ -126,6 +126,7 @@ export function Composer({
   commands,
   findFiles,
   queuedEditNotice,
+  interactionSuppressed = false,
 }: {
   draftBinding?: ComposerDraftBinding;
   /**
@@ -189,6 +190,13 @@ export function Composer({
   commands?: ComposerCommand[];
   findFiles?: (query: string) => Promise<ComposerFileSuggestion[]>;
   queuedEditNotice?: string | null;
+  /**
+   * §6: a pending interaction owns the composer's attention while it is
+   * waiting — the shell never unmounts (the draft and focus survive), but it
+   * crossfades to inert, leaves the accessibility tree, and its run-time
+   * error row folds away so the plate is the one alert on the band.
+   */
+  interactionSuppressed?: boolean;
 }) {
   const { t } = useCopy();
   const draft = useComposerDraft(draftBinding);
@@ -780,6 +788,9 @@ export function Composer({
       className="chat-composer"
       onSubmit={handleSubmit}
       aria-label={placeholderText}
+      aria-hidden={interactionSuppressed ? true : undefined}
+      inert={interactionSuppressed ? true : undefined}
+      data-suppressed={interactionSuppressed ? "true" : undefined}
       data-drop-active={dropActive ? "true" : undefined}
       data-paste-active={pasteFlash ? "true" : undefined}
       onDragOver={(event) => {
@@ -811,7 +822,11 @@ export function Composer({
       }}
     >
       {displayError ? (
-        <div className="chat-error" id="composer-error" role="alert">
+        <div
+          className="chat-error"
+          id="composer-error"
+          role={interactionSuppressed ? undefined : "alert"}
+        >
           {displayError}
         </div>
       ) : null}
