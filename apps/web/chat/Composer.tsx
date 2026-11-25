@@ -11,12 +11,7 @@ import {
   type KeyboardEvent,
   type Ref,
 } from "react";
-import {
-  PaperPlaneIcon,
-  PlusIcon,
-  StopIcon,
-  PieChartIcon,
-} from "@radix-ui/react-icons";
+import { PlusIcon, PieChartIcon } from "@radix-ui/react-icons";
 
 import { useCopy } from "../copy/CopyProvider";
 import type { ComposerDraftBinding } from "../state/composer-draft-store";
@@ -99,6 +94,14 @@ interface MenuItem {
   label: string;
   accept: () => void;
 }
+
+/**
+ * The morphing glyph's lifecycle: `"send"` and `"stop"` are the settled sides
+ * of the mutex, `"to-stop"` and `"to-send"` the transitions between them. The
+ * transient states exist so a swap re-triggers the CSS keyframes; the stem's
+ * `animationend` settles them back.
+ */
+type SendMorphState = "send" | "to-stop" | "stop" | "to-send";
 
 export function Composer({
   draftBinding,
@@ -319,6 +322,11 @@ export function Composer({
     productSessionId?: string;
     store?: ComposerDraftBinding["store"];
   } | null>(null);
+  // The outgoing arrow is the "a message just left the composer" flourish: it
+  // only flies when a send was accepted a moment ago — never when the slot
+  // turns into Stop for another reason (a cleared draft mid-run, a session
+  // switch), because then nothing was sent and the flight would lie.
+  const lastSendAcceptedAtRef = useRef<number | null>(null);
   const sendKey = useSendKeyPreference();
 
   const canRequestSubmit =
@@ -542,6 +550,7 @@ export function Composer({
           delivery,
         );
         if (accepted) {
+          lastSendAcceptedAtRef.current = Date.now();
           setAttachments([]);
           setFiles([]);
           fileBlobsRef.current.clear();
@@ -790,6 +799,45 @@ export function Composer({
   const hasDraft = message.trim().length > 0;
   const placeholderText = placeholder ?? t("chat.placeholder");
 
+  // §6.1: send and stop share one slot, and the slot's glyph is a single
+  // persistent shape — a stem with two arrowhead wings — that morphs between
+  // the arrow (send) and the rounded square (stop) instead of swapping icons.
+  // The state machine below tracks which side of the mutex is showing; a swap
+  // enters through the matching transient state ("to-stop" / "to-send") so the
+  // CSS keyframes play, and the stem's `animationend` settles it again, which
+  // is what lets a later swap re-trigger the same animation.
+  const slotKind: "send" | "stop" = busy && !hasDraft ? "stop" : "send";
+  const [iconState, setIconState] = useState<SendMorphState>(slotKind);
+  const [showOutgoingArrow, setShowOutgoingArrow] = useState(false);
+  const slotKindRef = useRef(slotKind);
+  useEffect(() => {
+    const previous = slotKindRef.current;
+    slotKindRef.current = slotKind;
+    if (previous === slotKind) {
+      return;
+    }
+    if (slotKind === "stop") {
+      setIconState("to-stop");
+      const acceptedAt = lastSendAcceptedAtRef.current;
+      setShowOutgoingArrow(acceptedAt !== null && Date.now() - acceptedAt < 600);
+    } else {
+      setIconState("to-send");
+      setShowOutgoingArrow(false);
+    }
+  }, [slotKind]);
+
+  function handleStemAnimationEnd() {
+    // Settling the transient state re-arms the animation: a state that stays
+    // "to-stop" forever would never play the morph again on the next swap.
+    if (iconState === "to-stop") {
+      setIconState("stop");
+    } else if (iconState === "to-send") {
+      setIconState("send");
+    }
+  }
+
+  const pendingSendLabel = pendingSend !== null ? t("chat.sendQueuedRestoring") : null;
+
   return (
     <form
       className="chat-composer"
@@ -839,6 +887,9 @@ export function Composer({
       ) : null}
       <div className="chat-composer__meta">
         {disabledReason ? <span>{disabledReason}</span> : null}
+        {/* The deferred send is announced twice on purpose: this status line is
+            the polite live region assistive tech reads, and the send slot's
+            pending pill is the in-place visual answer where the press landed. */}
         {pendingSend !== null ? (
           <span role="status">{t("chat.sendQueuedRestoring")}</span>
         ) : null}
@@ -1085,37 +1136,95 @@ export function Composer({
           {/* §6.1: send and stop share one slot. While a turn runs and the draft
               is empty the slot is Stop; the moment the reader starts a draft the
               slot is Send again, so queue (Enter) and interject (Alt+Enter) stay
-              explicit choices instead of a hidden stop behind a second button. */}
-          {busy && !hasDraft ? (
-            <button
-              // The two sides of the mutex must stay distinct elements: a stop
-              // click can hand the draft back synchronously, and reusing this
-              // node would leave a `type="submit"` button under the same pointer
-              // — the click's own default action would then send the restored
-              // draft right back out.
-              key="stop"
-              type="button"
-              className="chat-composer__slot"
-              data-slot="stop"
-              onClick={onCancel}
-              aria-label={t("chat.stop")}
-              title={t("chat.stop")}
-            >
-              <StopIcon />
-            </button>
-          ) : (
-            <button
-              key="send"
-              type="submit"
-              className="chat-composer__slot"
-              data-slot="send"
-              disabled={!canRequestSubmit}
-              aria-label={t("chat.send")}
-              title={busy ? t("chat.sendWhileRunningHint") : t("chat.send")}
-            >
-              <PaperPlaneIcon />
-            </button>
-          )}
+              explicit choices instead of a hidden stop behind a second button.
+              The two buttons are distinct elements (see below), but the glyph
+              inside them is one persistent shape — a stem with two arrowhead
+              wings — so the swap reads as the arrow morphing into the stop
+              square and back rather than as two icons replacing each other. */}
+          <span
+            className="chat-composer__slot-wrap"
+            data-streaming={busy ? "true" : undefined}
+            data-pending={pendingSendLabel !== null ? "true" : undefined}
+          >
+            {slotKind === "stop" && pendingSendLabel === null ? (
+              // The rings live in the wrapper, not the button, because the
+              // button is overflow-hidden: an inside ring would clip at the
+              // button's own edge instead of expanding past it.
+              <>
+                <span aria-hidden className="chat-composer__ripple" />
+                <span aria-hidden className="chat-composer__ripple" />
+              </>
+            ) : null}
+            {slotKind === "stop" ? (
+              <button
+                // The two sides of the mutex must stay distinct elements: a stop
+                // click can hand the draft back synchronously, and reusing this
+                // node would leave a `type="submit"` button under the same pointer
+                // — the click's own default action would then send the restored
+                // draft right back out.
+                key="stop"
+                type="button"
+                className="chat-composer__slot"
+                data-slot="stop"
+                data-icon-state={iconState}
+                onClick={onCancel}
+                aria-label={t("chat.stop")}
+                title={t("chat.stop")}
+              >
+                {showOutgoingArrow ? (
+                  <span
+                    aria-hidden
+                    className="send-morph-outgoing"
+                    onAnimationEnd={() => setShowOutgoingArrow(false)}
+                  >
+                    <span className="send-morph-outgoing__stem" />
+                    <span className="send-morph-outgoing__side send-morph-outgoing__side--left" />
+                    <span className="send-morph-outgoing__side send-morph-outgoing__side--right" />
+                  </span>
+                ) : null}
+                <span aria-hidden className="send-morph">
+                  <span className="send-morph__stem" onAnimationEnd={handleStemAnimationEnd} />
+                  <span className="send-morph__side send-morph__side--left" />
+                  <span className="send-morph__side send-morph__side--right" />
+                </span>
+              </button>
+            ) : (
+              <button
+                key="send"
+                type="submit"
+                className="chat-composer__slot"
+                data-slot="send"
+                data-icon-state={iconState}
+                disabled={!canRequestSubmit || pendingSendLabel !== null}
+                aria-busy={pendingSendLabel !== null || undefined}
+                aria-label={t("chat.send")}
+                title={
+                  pendingSendLabel ??
+                  (busy ? t("chat.sendWhileRunningHint") : t("chat.send"))
+                }
+              >
+                {pendingSendLabel !== null ? (
+                  <span className="chat-composer__slot-pending">
+                    <span aria-hidden className="chat-composer__slot-spinner" />
+                    {/* The label's width animates with the 0fr → 1fr grid trick,
+                        so the pill expansion stays in CSS — no JS measurement. */}
+                    <span className="chat-composer__slot-pending-label">
+                      <span>{pendingSendLabel}</span>
+                    </span>
+                  </span>
+                ) : null}
+                <span
+                  aria-hidden
+                  className="send-morph"
+                  data-hidden={pendingSendLabel !== null || undefined}
+                >
+                  <span className="send-morph__stem" onAnimationEnd={handleStemAnimationEnd} />
+                  <span className="send-morph__side send-morph__side--left" />
+                  <span className="send-morph__side send-morph__side--right" />
+                </span>
+              </button>
+            )}
+          </span>
         </div>
       </div>
     </form>

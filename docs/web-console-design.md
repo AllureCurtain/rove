@@ -279,6 +279,8 @@ End of run: `9 steps · 42.6s · 18.2k tokens` — quiet mono, `tabular-nums`, p
 
 `runActive && !hasDraft` → **Stop** (28px round, tinted fill); otherwise **Send** (accent fill). A draft typed during a run keeps Send visible — its tooltip reads "send while running (Alt+Enter)" — so queue/interject is explicit: **Enter** queues, **Alt+Enter** interjects. The server already supports both (`chat/Transcript.tsx:1008-1021`); only the entry points move to the composer.
 
+The slot's glyph is one persistent shape — a stem with two arrowhead wings — that morphs between the send arrow and the stop square instead of swapping icons: a swap into Stop collapses the arrow through a dot into the rounded square (the just-sent message leaves as an upward-flying arrow clone, but only when a send was actually accepted — a slot that becomes Stop for any other reason morphs without the flight), and a swap back into Send collapses the square to a dot, stretches it back into the stem, and swings the wings past their resting angle before they settle, the overshoot reading as a small pop. While Stop is showing, two staggered ripple rings expand past the button as the live-run pulse (they live in the slot's wrapper because the button is overflow-hidden; reduced motion drops them). A deferred send — pressed while the transcript re-reads — expands the round button into a labelled spinner pill in place (`grid-template-columns 0fr → 1fr`), so the answer to "did my send go?" sits where the press landed; the composer's status line keeps the same copy as the polite live region.
+
 ### 6.2 Send key
 
 Default **Enter sends, Shift+Enter newlines**; a preference restores Ctrl/Cmd+Enter. The hint must not live only in the placeholder — keep a persistent hint or `?` entry in the composer.
