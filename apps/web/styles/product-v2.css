@@ -1769,20 +1769,16 @@ html[data-reading-resizing="true"] * {
   width: 18px;
 }
 
+/* The dots animate through the host-installed live-animations module
+   (lib/live-animations.ts), phase-locked on one shared compositor beat; the
+   static mid-keyframe styling below is the correct rendering in hosts without
+   it (reduced motion, tests). */
 .product-app-frame[data-ui-version="v2"] .runtime-status-indicator__dots i {
   width: 4px;
   height: 4px;
   border-radius: 999px;
   background: currentColor;
-  animation: runtime-status-dot var(--motion-duration-pulse) var(--motion-ease-in-out) infinite;
-}
-
-.product-app-frame[data-ui-version="v2"] .runtime-status-indicator__dots i:nth-child(2) {
-  animation-delay: 0.15s;
-}
-
-.product-app-frame[data-ui-version="v2"] .runtime-status-indicator__dots i:nth-child(3) {
-  animation-delay: 0.3s;
+  opacity: 0.35;
 }
 
 .product-app-frame[data-ui-version="v2"] .runtime-status-indicator[data-phase="info"] {
@@ -1800,19 +1796,6 @@ html[data-reading-resizing="true"] * {
 .product-app-frame[data-ui-version="v2"] .runtime-status-indicator__elapsed {
   color: var(--v2-ink-3);
   font-variant-numeric: tabular-nums;
-}
-
-@keyframes runtime-status-dot {
-  0%,
-  100% {
-    opacity: 0.35;
-    transform: scale(1);
-  }
-
-  50% {
-    opacity: 1;
-    transform: scale(1.25);
-  }
 }
 
 .product-app-frame[data-ui-version="v2"] .return-to-latest {
@@ -1988,19 +1971,15 @@ html[data-reading-resizing="true"] * {
   color: var(--v2-danger);
 }
 
+/* Rotation is driven by the host-installed live-animations module, shared
+   with `.session-item__spinner`; static (unrotated) is the correct rendering
+   where that host is absent. */
 .product-app-frame[data-ui-version="v2"] .tool-card__spinner {
   width: 11px;
   height: 11px;
   border: 1.5px solid var(--v2-ink-3);
   border-top-color: transparent;
   border-radius: 999px;
-  animation: tool-row-spin var(--motion-duration-spin) linear infinite;
-}
-
-@keyframes tool-row-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .product-app-frame[data-ui-version="v2"] .tool-card__duration {
@@ -6647,7 +6626,6 @@ body.is-resizing-column * {
   border-radius: 50%;
   border: 1.5px solid var(--v2-rail-signal);
   border-top-color: transparent;
-  animation: v2-session-spin var(--motion-duration-spin) linear infinite;
   contain: layout paint style;
   will-change: transform;
 }
@@ -6657,12 +6635,6 @@ body.is-resizing-column * {
   border-radius: 50%;
   background: var(--v2-warning);
 }
-@keyframes v2-session-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /* Project group: 0fr -> 1fr with opacity, then the subtree unmounts. */
 .product-app-frame[data-ui-version="v2"] .workspace-sessions {
   display: grid;
