@@ -2902,9 +2902,88 @@ html[data-reading-resizing="true"] * {
    transcript's reading measure. */
 .product-app-frame[data-ui-version="v2"] .composer-stack {
   display: grid;
+  /* Row gaps animate with the band's folds: while any row is collapsing the
+     leftover gap would hang open under it, so the gap is in-step with the
+     fold clock and closes as the row does. */
   gap: 8px;
   width: min(calc(100% - 32px), var(--reading-column-max));
   margin: 0 0 14px;
+  transition: gap var(--motion-duration-collapse) var(--motion-ease-out);
+}
+
+/* §6 takeover: the pending interaction never pops in — the slot enters on a
+   12px rise and fade, and on the way out it stays mounted (already inert)
+   until the exit transition ends, so one question handing over to the next
+   reads as an exit plus a new entrance instead of a swap. Enter is the out
+   curve, exit the in curve, matching the raise/fall asymmetry the status bar
+   already uses. The grid fold underneath opens the plate's footprint in-step,
+   so the band grows rather than jumping — the same 0fr → 1fr pattern the
+   project group fold uses. */
+.product-app-frame[data-ui-version="v2"] .pending-interaction-slot {
+  display: grid;
+  grid-template-rows: 1fr;
+  min-width: 0;
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    grid-template-rows var(--motion-duration-collapse) var(--motion-ease-out),
+    opacity var(--motion-duration-collapse) var(--motion-ease-out),
+    transform var(--motion-duration-collapse) var(--motion-ease-out);
+  animation: pending-interaction-in var(--motion-duration-collapse) var(--motion-ease-out);
+}
+
+.product-app-frame[data-ui-version="v2"] .pending-interaction-slot[data-exiting] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(12px);
+  animation: none;
+  transition:
+    grid-template-rows var(--motion-duration-collapse) var(--motion-ease-in),
+    opacity var(--motion-duration-collapse) var(--motion-ease-in),
+    transform var(--motion-duration-collapse) var(--motion-ease-in);
+}
+
+.product-app-frame[data-ui-version="v2"] .pending-interaction-slot__clip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+@keyframes pending-interaction-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* The takeover half below the fold: the composer shell never unmounts — the
+   draft and the dock height survive — but it crossfades to inert while an
+   interaction is pending, and the queue rows above it fold away, so the plate
+   is the one question the band asks. The shell's own run error folds with it:
+   a gated run cannot advance, and two `role="alert"` surfaces would compete. */
+.product-app-frame[data-ui-version="v2"] .composer-stack[data-pending] .chat-composer {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.product-app-frame[data-ui-version="v2"] .composer-stack[data-pending] .chat-composer .chat-error,
+.product-app-frame[data-ui-version="v2"] .composer-stack[data-pending] .composer-queue {
+  max-height: 0;
+  margin: 0;
+  padding: 0;
+  border-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  transition:
+    opacity var(--motion-duration-collapse) var(--motion-ease-in),
+    max-height var(--motion-duration-collapse) var(--motion-ease-in),
+    margin var(--motion-duration-collapse) var(--motion-ease-in),
+    padding var(--motion-duration-collapse) var(--motion-ease-in);
 }
 
 /* U15: predicted follow-up bubbles directly above the composer — the same quiet
@@ -2944,6 +3023,15 @@ html[data-reading-resizing="true"] * {
 .product-app-frame[data-ui-version="v2"] .composer-queue {
   display: grid;
   gap: 6px;
+  /* The pending takeover folds the queue open again: slower out than in, on
+     the status bar's raise/fall asymmetry. */
+  max-height: 480px;
+  overflow: hidden;
+  transition:
+    opacity var(--motion-duration-slow) var(--motion-ease-out),
+    max-height var(--motion-duration-slow) var(--motion-ease-out),
+    margin var(--motion-duration-slow) var(--motion-ease-out),
+    padding var(--motion-duration-slow) var(--motion-ease-out);
 }
 
 .product-app-frame[data-ui-version="v2"] .queued-message {
@@ -3297,7 +3385,11 @@ html[data-reading-resizing="true"] * {
 }
 
 .product-app-frame[data-ui-version="v2"] .input-plate__option input[type="radio"] {
+  flex: none;
+  width: auto;
   margin: 0;
+  padding: 0;
+  border: 0;
   accent-color: var(--v2-signal);
 }
 
@@ -3426,6 +3518,9 @@ html[data-reading-resizing="true"] * {
   background: var(--v2-surface-raised);
   box-shadow: var(--v2-shadow-md);
   padding: 8px 10px;
+  /* The shell never unmounts under a pending interaction — it crossfades to
+     inert instead, so the draft and the dock height survive the takeover. */
+  transition: opacity var(--motion-duration-fast) var(--motion-ease-standard);
 }
 
 .product-app-frame[data-ui-version="v2"] .chat-composer:focus-within {
