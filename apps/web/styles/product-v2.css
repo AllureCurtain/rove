@@ -3384,6 +3384,14 @@ html[data-reading-resizing="true"] * {
   display: grid;
   gap: 4px;
   width: 100%;
+  /* The shell is the toolbar's own measuring stick: how much room the controls
+     row has depends on the rail, the work panel and the reading-width band —
+     never on the viewport — so the compression rules below are container
+     queries against the shell itself. Both mount points width-constrain the
+     shell outright (the composer-stack band in the dock, `min(640px, 100%)` on
+     the home surface), so inline-size containment cannot starve it of a width. */
+  container-type: inline-size;
+  container-name: composer-shell;
   /* §6: 20px-radius elevated shell, shadow-only — no stroke. */
   border: 0;
   border-radius: var(--v2-radius-xl);
@@ -3537,6 +3545,45 @@ html[data-reading-resizing="true"] * {
   font-size: 10px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Toolbar compression, measured against the composer's own width rather than
+   the viewport: the shell narrows whenever the rail, the work panel or a
+   slimmer reading-width band squeezes the conversation column, and the labels
+   have to yield in order of importance no matter which cause. Three tiers,
+   each measured from the toolbar's own arithmetic:
+
+   - the fixed chrome (shell padding 20px, attach 28px, gaps, icon-only model
+     chip ~52px, icon-only usage pill ~34px, send/stop slot 28px) floors near
+     180px;
+   - the send-key hint is the longest and least essential label (~300px in
+     English, and redundant with the send button's own title), so it goes first
+     — below 600px the row cannot keep it even with the model name fully
+     ellipsized away;
+   - the usage ring's number (~60px) is a summary whose detail is one click
+     away in the popover — below 440px the ring's fill carries the meaning
+     alone;
+   - the model name is the last label standing — it already ellipsizes inside
+     its chip, but below 360px even the ellipsis loses to the icon+chevron
+     picker, which keeps the popover reachable. */
+@container composer-shell (max-width: 600px) {
+  .product-app-frame[data-ui-version="v2"] .chat-composer__sendkey-hint {
+    display: none;
+  }
+}
+
+@container composer-shell (max-width: 440px) {
+  /* Only when the ring itself is drawn: without a reported window the pill is
+     bare text, and hiding the value would leave an empty button. */
+  .product-app-frame[data-ui-version="v2"] .context-usage:has(.context-usage__track) .context-usage__value {
+    display: none;
+  }
+}
+
+@container composer-shell (max-width: 360px) {
+  .product-app-frame[data-ui-version="v2"] .quick-model__model {
+    display: none;
+  }
 }
 
 .product-app-frame[data-ui-version="v2"] .chat-composer__modes {
