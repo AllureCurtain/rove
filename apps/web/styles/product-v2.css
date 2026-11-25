@@ -1192,13 +1192,41 @@ html[data-theme="dark"] .product-app-frame[data-ui-version="v2"] {
   overflow-anchor: none;
   scrollbar-gutter: stable both-edges;
   /* The dock is transparent: rows dissolving into the composer reserve read
-     as a mask, not a solid panel. */
-  mask-image: linear-gradient(
-    to bottom,
-    #000 0,
-    #000 calc(100% - var(--composer-dock-height, 0px) - 40px),
-    transparent calc(100% - 12px)
-  );
+     as a mask, not a solid panel. The mask is a three-layer composite (read
+     back-to-front, bottom layer first):
+
+       layer 3: the scrollbar gutter's own vertical alpha profile — here fully
+         opaque, so on its own it would paint the whole box;
+       layer 2: a horizontal gradient that is transparent everywhere except the
+         rightmost `--v2-scrollbar-gutter` column, composited with `intersect`
+         so layer 3's alpha survives only inside that column;
+       layer 1: the content's own vertical fade, composited with `add` so it
+         unions back on top of the gutter strip.
+
+     Net effect: content rows dissolve into the composer as before, but the
+     scrollbar thumb inside the gutter column stays fully opaque at the top and
+     bottom extremes instead of being eaten by the fade. The gutter width
+     matches the `scrollbar-width: thin` / 10px webkit scrollbar sized in
+     product.css, which is also what `scrollbar-gutter` reserves. Only the
+     right gutter is exempted: that is where the scrollbar actually renders in
+     LTR; the symmetric left gutter reserved by `both-edges` never carries a
+     thumb, so it keeps the content fade. */
+  --v2-scrollbar-gutter: 10px;
+  mask-image:
+    linear-gradient(
+      to bottom,
+      black 0,
+      black calc(100% - var(--composer-dock-height, 0px) - 40px),
+      transparent calc(100% - 12px)
+    ),
+    linear-gradient(
+      to right,
+      transparent 0,
+      transparent calc(100% - var(--v2-scrollbar-gutter)),
+      black calc(100% - var(--v2-scrollbar-gutter))
+    ),
+    linear-gradient(to bottom, black 0, black 100%);
+  mask-composite: add, intersect, intersect;
 }
 
 /* §6: the composer docks over the transcript's bottom reserve. The dock
