@@ -484,6 +484,15 @@ impl ProductStore for SqliteProductStore {
             .await
     }
 
+    async fn unbind_provider_profile_references(
+        &self,
+        profile_id: &ProductProviderProfileId,
+    ) -> Result<(), ProductStoreError> {
+        let profile_id = profile_id.clone();
+        self.blocking(move |repository| repository.unbind_provider_profile_references(&profile_id))
+            .await
+    }
+
     async fn upsert_provider_catalog_identity(
         &self,
         profile_id: &ProductProviderProfileId,

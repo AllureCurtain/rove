@@ -154,3 +154,50 @@ Before committing:
 - Desktop packaging: in `apps/desktop`, `pnpm dlx @tauri-apps/cli@2 build` produces the native bundle for the current platform (`--bundles app` for a macOS `.app` only; `--target x86_64-pc-windows-msvc` for Windows MSI/NSIS). The Web static bundle comes from `pnpm build:desktop` in `apps/web`. The `package` job in `.github/workflows/desktop.yml` runs `cargo tauri build` on ubuntu/windows/macos for every `apps/desktop` change and uploads unsigned bundles as artifacts. The full universality plan — capability parity matrix, three-OS CI build matrix, and per-OS acceptance matrix — is in `docs/desktop-plan.md`.
 - macOS acceptance: a release `.app` passed the full six-cell matrix on Apple Silicon (2026-11-14, evidence `evidence/desktop/2026-11-14-macos-acceptance/PILOT.md`) — install→onboard→trust→real-model turn, approve and deny paths, graceful close mid-run and hard-kill restart with state intact, second-instance refusal, and uninstall leaving the data dir. This is adhoc-signed and single-machine, not a clean-machine or signed release validation.
 - Not yet done: code signing, a formal release channel, clean-machine macOS/Linux package validation. Rollback means reinstalling the previous installer; the user data directory is not removed on uninstall.
+
+## Local multi-agent regression fixture
+
+The deterministic OpenAI-compatible service and synthetic materials live in `tests/local-model-service/` and `scripts/regenerate-collab-fixtures.py`. It needs only Python 3.10+ and binds loopback.
+
+The automated runner builds `rove-api`, generates a disposable workspace, starts both local services on free ports, installs an isolated provider/trust configuration, and runs the real HTTP collaboration scenarios plus a hard-kill/restart check:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/check-collaboration.py
+# Serve the existing static Web bundle after all checks for manual browser verification:
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/check-collaboration.py \
+  --output /tmp/rove-collaboration-check \
+  --web-dist apps/web/web-dist --serve
+```
+
+`--output` must name a new directory; it holds isolated data, service logs, per-scenario output and `environment.json`. `--serve` keeps the services running after PASS until Ctrl-C. `--skip-build` reuses the current API binary, and `--scenarios` selects comma-separated scenarios (restart checks always follow). The default checks cover concurrent child work and real files, failure-only retry, append/idempotency boundaries, single/group stop, approval accept/reject, append during approval, write conflict, role history and conservative recovery. This fixture proves runtime behavior with a deterministic local model; it does not measure real model quality or external provider interoperability.
+
+To run the fixture components manually:
+
+```bash
+python3 tests/local-model-service/server.py --port 18080
+python3 scripts/regenerate-collab-fixtures.py /tmp/rove-collab-workspace
+python3 tests/local-model-service/selftest.py
+```
+
+Configure the resulting `http://127.0.0.1:18080/v1` as an OpenAI-compatible profile with the fake key `local-fixture-not-a-secret`. Browser onboarding requires an available OS credential store, including Secret Service on Linux.
+
+With an API already running and a configured workspace/profile, the HTTP regression driver covers real role creation, two child runs, usage/artifacts, failure-only retry, single/group stop, approval accept/reject, conflict, and role revision history:
+
+```bash
+export ROVE_BASE_URL=http://127.0.0.1:18788
+export ROVE_WORKSPACE_ID=<product-workspace-id>
+export ROVE_PROFILE_ID=<product-profile-id>
+export ROVE_WORKSPACE_PATH=/tmp/rove-collab-workspace
+python3 tests/collab-e2e/api_regression.py --scenario main
+python3 tests/collab-e2e/api_regression.py --scenario failure-retry
+python3 tests/collab-e2e/api_regression.py --scenario append
+python3 tests/collab-e2e/api_regression.py --scenario append-boundaries
+python3 tests/collab-e2e/api_regression.py --scenario stop-single
+python3 tests/collab-e2e/api_regression.py --scenario stop-group
+python3 tests/collab-e2e/api_regression.py --scenario approval
+python3 tests/collab-e2e/api_regression.py --scenario approval-append
+python3 tests/collab-e2e/api_regression.py --scenario conflict
+python3 tests/collab-e2e/api_regression.py --scenario history
+```
+
+For restart recovery, run `restart-prepare`, kill and restart the API process, then run `restart-check`. The prepare step writes `/tmp/rove-collab-restart-state.json` (override with `ROVE_RESTART_STATE`). The check asserts the persisted `interrupted` state and performs an idempotent explicit retry.

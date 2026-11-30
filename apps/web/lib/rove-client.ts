@@ -36,11 +36,11 @@ export class RoveApiError extends Error {
   }
 }
 
-function apiUrl(path: string): string {
+export function apiUrl(path: string): string {
   return `${desktopTransport()?.apiPrefix ?? API_PREFIX}${path}`;
 }
 
-function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+export function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const desktop = desktopTransport();
   const fetchImpl = withDesktopAuthorization(globalThis.fetch, desktop?.token);
   return init === undefined ? fetchImpl(input) : fetchImpl(input, init);

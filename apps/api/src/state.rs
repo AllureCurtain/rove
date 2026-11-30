@@ -137,6 +137,17 @@ impl ApiState {
                 &supervisors,
             );
         }
+        let collaboration = product_store.as_ref().map(|_| {
+            Arc::new(
+                rove_product_store::CollaborationStore::new(product_store_path.clone())
+                    .with_lifetime_guard(ownership.clone()),
+            )
+        });
+        if let Some(collaboration) = collaboration.as_ref()
+            && let Err(error) = collaboration.recover_interrupted_blocking()
+        {
+            tracing::warn!(error = %error, "failed to mark collaboration tasks interrupted");
+        }
         let state = Self {
             inner: Arc::new(ApiStateInner {
                 _ownership: ownership,
@@ -148,6 +159,8 @@ impl ApiState {
                     product::MAX_CONCURRENT_PRODUCT_ATTACHMENT_UPLOADS,
                 )),
                 product_store,
+                collaboration,
+                collaboration_actions: Mutex::new(HashMap::new()),
                 provider_catalog,
                 project_trust,
                 product_transcript_reader,

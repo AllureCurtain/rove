@@ -98,6 +98,8 @@ mod tests {
             )
             .unwrap();
             let index = crate::StateIndex::new(root.path()).with_lifetime_guard(guard.clone());
+            let collaboration = rove_product_store::CollaborationStore::new(database.clone())
+                .with_lifetime_guard(guard.clone());
             index.initialize().unwrap();
             {
                 let read = store.list_workspaces();
@@ -106,9 +108,13 @@ mod tests {
                 let write = index.mark_running_jobs_interrupted_async();
                 tokio::pin!(write);
                 assert!(futures::poll!(&mut write).is_pending());
+                let collaboration_read = collaboration.list_roles();
+                tokio::pin!(collaboration_read);
+                assert!(futures::poll!(&mut collaboration_read).is_pending());
             }
             drop(store);
             drop(index);
+            drop(collaboration);
             drop(guard);
             let retained = matches!(
                 ApiOwnership::acquire(&database),

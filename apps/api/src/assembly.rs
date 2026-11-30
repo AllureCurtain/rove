@@ -51,6 +51,25 @@ pub(crate) async fn assemble_job_engine(
         }) as Arc<dyn PlanApprovalProvider>
     });
 
+    let collaboration_task = match record.product_session_id.as_ref() {
+        Some(session_id) => match state.inner.collaboration.as_ref() {
+            Some(collaboration) => {
+                let task = collaboration
+                    .get_task_by_child_session(session_id.to_string())
+                    .await?;
+                if task.is_none()
+                    && collaboration
+                        .is_child_session(session_id.to_string())
+                        .await?
+                {
+                    anyhow::bail!("collaboration child session has no role attribution");
+                }
+                task
+            }
+            None => None,
+        },
+        None => None,
+    };
     let mut engine = build_engine(EngineOptions {
         model,
         workspace: &workspace,
@@ -73,6 +92,71 @@ pub(crate) async fn assemble_job_engine(
     // per-subagent stop route cancels the exact tokens the run's `task`
     // calls register.
     .with_subagents(record.subagents.clone());
+    if let Some(task) = collaboration_task {
+        if task.desired_stop
+            || matches!(
+                task.status,
+                rove_product_store::SubtaskStatus::Interrupted
+                    | rove_product_store::SubtaskStatus::NeedsAttention
+                    | rove_product_store::SubtaskStatus::Stopped
+            )
+        {
+            anyhow::bail!("collaboration task requires explicit continuation before execution");
+        }
+        let role = task.role.clone();
+        let role_for_tools = role.clone();
+        engine = engine
+            .append_system_instructions(&format!(
+                "你是本次协作中的子任务角色「{}」。\n职责说明：{}\n工作要求：{}\n你只能使用被授予的能力；遵守工作区边界、审批和权限规则。完成后给出可核对的结果、文件和验证记录。",
+                role.name, role.description, role.instructions
+            ))
+            .restrict_tools_to(move |descriptor| {
+                crate::collaboration::role_allows_tool(
+                    &role_for_tools,
+                    &descriptor.name,
+                    descriptor.capability_id.as_deref(),
+                )
+            })
+            .with_collaboration_task(task.id);
+    } else if record.product_session_id.is_some() {
+        let parent = rove_tools::collaboration::CollaborationParent {
+            product_session_id: record
+                .product_session_id
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            job_id: record.job_id.to_string(),
+            run_id: record.run_id.to_string(),
+        };
+        engine = engine.with_collaboration(
+            parent,
+            Arc::new(crate::collaboration::ApiCollaborationHost::new(
+                state.clone(),
+            )),
+        );
+        if let Some(collaboration) = state.inner.collaboration.as_ref()
+            && let Ok(roles) = collaboration.list_roles().await
+            && !roles.is_empty()
+        {
+            let catalog = roles
+                .iter()
+                .map(|role| {
+                    format!(
+                        "- role=\"{}\" (id={}): {}; model={}; capabilities={}",
+                        role.name,
+                        role.id,
+                        role.description,
+                        role.model.as_deref().unwrap_or("继承主模型"),
+                        role.capabilities.join(", ")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            engine = engine.append_system_instructions(&format!(
+                "你可以使用 create_subtask_group 把独立工作并行分配给以下已配置角色，并用 wait_subtasks 收集结果：\n{catalog}\n只把互不依赖的工作并行分派；每个任务给出完整上下文和明确产物。子任务会独立执行、等待审批并保留尝试记录。"
+            ));
+        }
+    }
     if let Some(provider) = plan_approval_provider {
         engine = engine.with_plan_approval_provider(provider);
     }

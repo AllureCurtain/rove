@@ -52,6 +52,7 @@ import type {
 import { ApprovalCard } from "../chat/Transcript";
 import { CompactionPanelView, type useSessionCompaction } from "../chat/CompactionPanel";
 import { SubagentsPanel } from "./SubagentsPanel";
+import { SubtaskTab } from "../collaboration/SubtaskTab";
 import { type WorkPanelLayout } from "./work-panel-layout";
 import { usePanelResize } from "./use-panel-resize";
 import {
@@ -110,6 +111,8 @@ export function RunInspector({
   approvalError = null,
   onApproval,
   onStopSubagent,
+  collaborationRefreshToken = 0,
+  onCollaborationMutated,
 }: {
   productSessionId: string;
   workspaceId?: string;
@@ -154,6 +157,9 @@ export function RunInspector({
    * subagents tab's running rows surface it; absent, they stay read-only.
    */
   onStopSubagent?: (parentCallId: string) => void | Promise<unknown>;
+  /** External invalidation from group-level stop/retry actions. */
+  collaborationRefreshToken?: number;
+  onCollaborationMutated?: () => void;
 }) {
   const { t } = useCopy();
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -625,6 +631,22 @@ export function RunInspector({
             }
           />
         );
+      case "subtask":
+        return tab.taskId ? (
+          <SubtaskTab
+            taskId={tab.taskId}
+            parentSessionId={productSessionId}
+            refreshToken={collaborationRefreshToken}
+            onMutated={onCollaborationMutated}
+            onOpenFile={(path) => openFile(path, null)}
+          />
+        ) : (
+          <InspectorEmpty
+            icon={<Component2Icon />}
+            title="子任务不可用"
+            body="该标签缺少稳定的子任务 ID，请从协作任务列表重新打开。"
+          />
+        );
       case "status":
         return (
           <>
@@ -1074,6 +1096,8 @@ export function workPanelTabLabel(
         : t("inspector.tabReview");
     case "subagents":
       return t("inspector.tabSubagents");
+    case "subtask":
+      return tab.taskLabel ?? "子任务";
     case "status":
       return t("inspector.tabStatus");
   }
@@ -1099,6 +1123,7 @@ function workPanelTabIcon(kind: WorkPanelTabKind): ReactNode {
     case "review":
       return <MagnifyingGlassIcon aria-hidden="true" />;
     case "subagents":
+    case "subtask":
       return <Component2Icon aria-hidden="true" />;
   }
 }

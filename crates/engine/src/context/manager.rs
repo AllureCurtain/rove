@@ -330,6 +330,12 @@ impl ContextManager {
         }
     }
 
+    /// Append a trusted runtime-owned role instruction to the stable prefix.
+    pub fn append_system_prompt(&mut self, instructions: &str) {
+        self.system_prompt.push_str("\n\n");
+        self.system_prompt.push_str(instructions);
+    }
+
     /// Get the system prompt.
     pub fn system_prompt(&self) -> &str {
         &self.system_prompt

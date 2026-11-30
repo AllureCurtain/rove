@@ -18,6 +18,7 @@ pub(crate) mod platform;
 pub(crate) mod preview;
 pub(crate) mod provider_catalog;
 pub(crate) mod provider_onboarding;
+pub(crate) mod provider_test;
 pub(crate) mod revert;
 pub(crate) mod review;
 pub(crate) mod routes;

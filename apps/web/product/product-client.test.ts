@@ -440,6 +440,16 @@ describe("product API client", () => {
         if (url.endsWith(`/product/provider-profiles/${providerProfile.id}`)) {
           return jsonResponse({ ...providerProfile, label: "Updated" });
         }
+        if (url.endsWith(`/product/provider-profiles/${providerProfile.id}/test`)) {
+          return jsonResponse({
+            profile_id: providerProfile.id,
+            model: "test/model",
+            basic_completion: true,
+            terminal_event: true,
+            duration_ms: 12,
+            not_tested: ["tool_calls", "vision", "reasoning"],
+          });
+        }
         if (url.endsWith(`/product/provider-profiles/${providerProfile.id}/models`)) {
           return jsonResponse({
             profile_id: providerProfile.id,
@@ -520,6 +530,7 @@ describe("product API client", () => {
       api_base: "https://gateway.example.test/v1",
       api_key_env: "GATEWAY_API_KEY",
       default_model: "test/model",
+      selected_models: ["test/model", "other/model"],
       expected_revision: providerProfile.catalog_revision,
     });
     await client.updateProviderProfile(providerProfile.id, {
@@ -531,6 +542,10 @@ describe("product API client", () => {
       expected_revision: providerProfile.catalog_revision,
     });
     await client.listProviderModels(providerProfile.id);
+    await client.testProviderProfile(providerProfile.id, {
+      model: "test/model",
+      idempotency_key: "test-1",
+    });
     await client.deleteProviderProfile(
       providerProfile.id,
       providerProfile.catalog_revision,
@@ -579,6 +594,7 @@ describe("product API client", () => {
       "POST /api/product/provider-profiles",
       `PUT /api/product/provider-profiles/${providerProfile.id}`,
       `GET /api/product/provider-profiles/${providerProfile.id}/models`,
+      `POST /api/product/provider-profiles/${providerProfile.id}/test`,
       `DELETE /api/product/provider-profiles/${providerProfile.id}?expected_revision=${encodeURIComponent(providerProfile.catalog_revision)}`,
       "GET /api/product/preferences",
       "PUT /api/product/preferences",

@@ -398,7 +398,12 @@ export type ProductProviderSelection = Schema<"ProductProviderSelection">;
 export type ProductSessionModelConfig = Schema<"ProductSessionModelConfig">;
 export type UpdateProductSessionModelConfigRequest = Schema<"UpdateProductSessionModelConfigRequest">;
 export type ProductModelDescriptor = Schema<"ProductModelDescriptor">;
+export type ProductModelCapability = Schema<"ProductModelCapability">;
+export type ProductModelCapabilityState = Schema<"ProductModelCapabilityState">;
+export type ProductModelCapabilitySource = Schema<"ProductModelCapabilitySource">;
 export type ProductProviderModelsResponse = Schema<"ProductProviderModelsResponse">;
+export type TestProductProviderProfileRequest = Schema<"TestProductProviderProfileRequest">;
+export type ProductProviderProfileTestResponse = Schema<"ProductProviderProfileTestResponse">;
 export type ProductSessionRunModelView = Schema<"ProductSessionRunModelView">;
 export type ProductSessionRunModelsResponse = Schema<"ProductSessionRunModelsResponse">;
 export type ProductPricingAvailability = Schema<"ProductPricingAvailability">;
@@ -2119,6 +2124,7 @@ export function parseProductProviderProfileRequest(
       "api_base",
       "api_key_env",
       "default_model",
+      "selected_models",
       "expected_revision",
     ],
     path,
@@ -2158,10 +2164,48 @@ export function parseProductProviderProfileRequest(
       maxBytes: MAX_PRODUCT_TEXT_BYTES,
     }),
   );
+  if (record.selected_models !== undefined && record.selected_models !== null) {
+    assignOptional(
+      request,
+      "selected_models",
+      expectArray(
+        record.selected_models,
+        `${path}.selected_models`,
+        (item, itemPath) => expectString(item, itemPath, {
+          nonEmpty: true,
+          maxBytes: 1_024,
+        }).trim(),
+        128,
+      ),
+    );
+  }
   assignOptional(
     request,
     "expected_revision",
     optionalString(record, "expected_revision", path, { nonEmpty: true }),
+  );
+  return request;
+}
+
+export function parseTestProductProviderProfileRequest(
+  value: unknown,
+  path = "test provider profile request",
+): TestProductProviderProfileRequest {
+  const record = expectRecord(value, path);
+  expectOnlyKeys(record, ["model", "idempotency_key"], path);
+  const request: TestProductProviderProfileRequest = {};
+  assignOptional(
+    request,
+    "model",
+    optionalString(record, "model", path, { nonEmpty: true, maxBytes: 1_024 }),
+  );
+  assignOptional(
+    request,
+    "idempotency_key",
+    optionalString(record, "idempotency_key", path, {
+      nonEmpty: true,
+      maxBytes: 128,
+    }),
   );
   return request;
 }

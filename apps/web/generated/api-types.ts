@@ -260,6 +260,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/product/agent-roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_agent_roles"];
+        put?: never;
+        post: operations["create_agent_role"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/agent-roles/{role_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["update_agent_role"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/product/events": {
         parameters: {
             query?: never;
@@ -462,6 +494,22 @@ export interface paths {
         get: operations["list_product_provider_models"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/provider-profiles/{profile_id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["test_saved_provider_profile"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1137,6 +1185,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/product/sessions/{session_id}/task-groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_session_task_groups"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/product/sessions/{session_id}/transcript": {
         parameters: {
             query?: never;
@@ -1163,6 +1227,102 @@ export interface paths {
         get: operations["get_product_session_usage"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/subtasks/{task_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_subtask"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/subtasks/{task_id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["append_subtask_message"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/subtasks/{task_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["retry_subtask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/subtasks/{task_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["stop_subtask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/task-groups/{group_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_task_group"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/task-groups/{group_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["stop_task_group"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1447,6 +1607,36 @@ export interface components {
             profile_hash: string;
             selector: components["schemas"]["AgentSelector"];
         };
+        AgentRole: {
+            capabilities: string[];
+            created_at: string;
+            description: string;
+            id: string;
+            instructions: string;
+            /** Format: int32 */
+            max_steps: number;
+            model?: string | null;
+            name: string;
+            profile_id?: string | null;
+            /** Format: int64 */
+            revision: number;
+            updated_at: string;
+        };
+        AgentRoleInput: {
+            capabilities?: string[];
+            description?: string;
+            /** Format: int64 */
+            expected_revision?: number | null;
+            instructions?: string;
+            /** Format: int32 */
+            max_steps?: number;
+            model?: string | null;
+            name: string;
+            profile_id?: string | null;
+        };
+        AgentRolesResponse: {
+            roles: components["schemas"]["AgentRole"][];
+        };
         /** @description A fully qualified `<source>:<agent-id>` reference. */
         AgentSelector: {
             agent_id: string;
@@ -1463,6 +1653,11 @@ export interface components {
             code: string;
             /** @description Human-readable safe error summary. */
             error: string;
+        };
+        AppendSubtaskRequest: {
+            content: string;
+            /** @description Required client key, 1..=114 bytes. The retry path reserves the shared message-key prefix. */
+            idempotency_key?: string | null;
         };
         /**
          * @description Opaque durable artifact identity.
@@ -1552,6 +1747,18 @@ export interface components {
         };
         /** @enum {string} */
         CapabilityMutationClass: "read_only" | "mutating";
+        CollaborationUsage: {
+            /** Format: int64 */
+            completion_tokens: number;
+            /** Format: int64 */
+            prompt_tokens: number;
+            /** Format: int64 */
+            tool_calls: number;
+            /** Format: int64 */
+            tool_failures: number;
+            /** Format: int64 */
+            total_tokens: number;
+        };
         /**
          * @description Provider-neutral content in an assistant or tool result.
          *
@@ -1729,6 +1936,7 @@ export interface components {
             expected_revision?: string | null;
             label: string;
             provider_type: components["schemas"]["ProductProviderType"];
+            selected_models?: string[] | null;
         };
         /**
          * @description Request accepted by the HTTP surface. The server captures and validates
@@ -3150,13 +3358,29 @@ export interface components {
          * @description Server-owned identity for a committed browser migration receipt.
          */
         ProductMigrationReceiptId: string;
+        ProductModelCapability: {
+            source: components["schemas"]["ProductModelCapabilitySource"];
+            state: components["schemas"]["ProductModelCapabilityState"];
+        };
+        /** @enum {string} */
+        ProductModelCapabilitySource: "provider" | "bundled" | "inferred" | "unknown";
+        /** @enum {string} */
+        ProductModelCapabilityState: "supported" | "unsupported" | "unknown";
         ProductModelDescriptor: {
             /** Format: int32 */
             context_window?: number | null;
+            context_window_source?: components["schemas"]["ProductModelCapabilitySource"];
             id: string;
+            reasoning?: components["schemas"]["ProductModelCapability"];
             reasoning_unavailable_reason?: string | null;
             supported_reasoning?: components["schemas"]["ProductReasoningPreference"][];
+            /**
+             * @description Compatibility projection of `reasoning.state == supported`. New clients
+             *     should use `reasoning`, which also distinguishes unknown from unsupported.
+             */
             supports_reasoning?: boolean;
+            tool_calls?: components["schemas"]["ProductModelCapability"];
+            vision?: components["schemas"]["ProductModelCapability"];
         };
         /** @description Token and cost totals for one model across every product session. */
         ProductModelUsage: {
@@ -3246,6 +3470,11 @@ export interface components {
             default_model?: string | null;
             models: components["schemas"]["ProductModelDescriptor"][];
             profile_id: components["schemas"]["ProductProviderProfileId"];
+            /**
+             * @description Models explicitly saved for quick selection. This is independent of
+             *     the live inventory and remains available when a refresh fails.
+             */
+            selected_models?: string[];
         };
         ProductProviderOnboardingProbe: {
             inventory_count: number;
@@ -3278,6 +3507,8 @@ export interface components {
             id: components["schemas"]["ProductProviderProfileId"];
             label: string;
             provider_type: components["schemas"]["ProductProviderType"];
+            /** @description Quick-pick model ids persisted in the existing provider catalog. */
+            selected_models?: string[];
             updated_at: string;
         };
         /**
@@ -3285,6 +3516,19 @@ export interface components {
          *     remain valid because they are a subset of this bounded identifier syntax.
          */
         ProductProviderProfileId: string;
+        ProductProviderProfileTestResponse: {
+            /**
+             * @description A minimal chat completion reached the provider and produced a terminal
+             *     stream event. This does not establish tools, vision, or reasoning support.
+             */
+            basic_completion: boolean;
+            /** Format: int64 */
+            duration_ms: number;
+            model: string;
+            not_tested: string[];
+            profile_id: components["schemas"]["ProductProviderProfileId"];
+            terminal_event: boolean;
+        };
         ProductProviderProfilesResponse: {
             catalog_revision: string;
             provider_profiles: components["schemas"]["ProductProviderProfile"][];
@@ -4182,6 +4426,12 @@ export interface components {
         ReorderProductMessagesRequest: {
             ordered_ids: components["schemas"]["ProductControlId"][];
         };
+        RetrySubtaskRequest: {
+            /** @description Required client key, 1..=114 bytes including only the client-supplied portion. */
+            idempotency_key?: string | null;
+            /** @description At most 24000 UTF-8 bytes; prior task/result excerpts reserve the remaining message budget. */
+            instructions?: string | null;
+        };
         /** @enum {string} */
         ReviewConclusion: "pass" | "findings" | "partial" | "stale" | "unavailable" | "cancelled" | "error";
         /** @enum {string} */
@@ -4776,6 +5026,87 @@ export interface components {
              */
             step_comments?: components["schemas"]["PlanStepComment"][] | null;
         };
+        Subtask: {
+            child_session_id: string;
+            created_at: string;
+            /** Format: int32 */
+            current_attempt_no: number;
+            desired_stop: boolean;
+            error_code?: string | null;
+            error_message?: string | null;
+            files: string[];
+            group_id: string;
+            id: string;
+            prompt: string;
+            result_text?: string | null;
+            /** @description Immutable role settings captured when this task was created. */
+            role: components["schemas"]["AgentRole"];
+            role_id?: string | null;
+            role_name: string;
+            /** Format: int32 */
+            role_version: number;
+            status: components["schemas"]["SubtaskStatus"];
+            title: string;
+            updated_at: string;
+            usage: components["schemas"]["CollaborationUsage"];
+        };
+        SubtaskAttempt: {
+            /** Format: int32 */
+            attempt_no: number;
+            child_session_id: string;
+            created_at: string;
+            error_code?: string | null;
+            error_message?: string | null;
+            files: string[];
+            finished_at?: string | null;
+            id: string;
+            idempotency_key?: string | null;
+            job_id?: string | null;
+            /** @description initial / append / retry / continuation. */
+            kind: string;
+            result_text?: string | null;
+            run_id?: string | null;
+            started_at?: string | null;
+            status: components["schemas"]["SubtaskStatus"];
+            task_id: string;
+            usage: components["schemas"]["CollaborationUsage"];
+        };
+        SubtaskDetail: {
+            attempts: components["schemas"]["SubtaskAttempt"][];
+            group_id: string;
+            parent_session_id: string;
+            task: components["schemas"]["Subtask"];
+        };
+        SubtaskMutationResponse: {
+            attempt: components["schemas"]["SubtaskAttempt"];
+            detail?: null | components["schemas"]["SubtaskDetail"];
+            replayed: boolean;
+            task?: null | components["schemas"]["Subtask"];
+        };
+        /** @enum {string} */
+        SubtaskStatus: "queued" | "running" | "waiting_approval" | "completed" | "failed" | "stopping" | "stopped" | "interrupted" | "needs_attention";
+        TaskGroup: {
+            created_at: string;
+            id: string;
+            parent_call_id: string;
+            parent_job_id?: string | null;
+            parent_run_id?: string | null;
+            parent_session_id: string;
+            /** Format: int64 */
+            revision: number;
+            /**
+             * @description queued / running / waiting_approval / completed / partial / failed /
+             *     stopped / interrupted.
+             */
+            status: string;
+            tasks: components["schemas"]["Subtask"][];
+            title: string;
+            updated_at: string;
+            usage: components["schemas"]["CollaborationUsage"];
+        };
+        TaskGroupsResponse: {
+            groups: components["schemas"]["TaskGroup"][];
+        };
         TaskPlan: {
             current_step: number;
             goal: string;
@@ -4786,6 +5117,14 @@ export interface components {
          * @enum {string}
          */
         TerminationReason: "final" | "step_limit" | "token_limit" | "time_limit" | "error" | "cancelled";
+        TestProductProviderProfileRequest: {
+            /**
+             * @description Accepted for client retry identity. The probe is read-only and has no
+             *     persisted side effect, so the key does not suppress a later explicit test.
+             */
+            idempotency_key?: string | null;
+            model?: string | null;
+        };
         /**
          * @description What an artifact holds, as classified locally after validation.
          * @enum {string}
@@ -5102,6 +5441,8 @@ export interface components {
             expected_revision?: string | null;
             label: string;
             provider_type: components["schemas"]["ProductProviderType"];
+            /** @description Omission preserves the current selection; an empty list clears it. */
+            selected_models?: string[] | null;
         };
         UpdateProductSessionModelConfigRequest: {
             /** Format: int64 */
@@ -5858,6 +6199,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    list_agent_roles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Reusable agent roles */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRolesResponse"];
+                };
+            };
+        };
+    };
+    create_agent_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentRoleInput"];
+            };
+        };
+        responses: {
+            /** @description Created role */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRole"];
+                };
+            };
+        };
+    };
+    update_agent_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentRoleInput"];
+            };
+        };
+        responses: {
+            /** @description Updated role; new tasks use the new revision */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRole"];
                 };
             };
         };
@@ -7285,6 +7696,78 @@ export interface operations {
                 };
             };
             /** @description Provider model inventory timed out */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    test_saved_provider_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Provider profile id */
+                profile_id: components["schemas"]["ProductProviderProfileId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestProductProviderProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Minimal completion reached a terminal event; capabilities were not otherwise tested */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductProviderProfileTestResponse"];
+                };
+            };
+            /** @description Invalid model, idempotency key, or provider request configuration */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Provider profile not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Provider rate limited the completion */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Authentication, model availability, upstream, transport, or protocol failure */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Completion test timed out */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -10450,6 +10933,28 @@ export interface operations {
             };
         };
     };
+    list_session_task_groups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Collaboration groups owned by a session */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskGroupsResponse"];
+                };
+            };
+        };
+    };
     get_product_session_transcript: {
         parameters: {
             query?: {
@@ -10574,6 +11079,164 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    get_subtask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Subtask, immutable role snapshot and all attempts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtaskDetail"];
+                };
+            };
+        };
+    };
+    append_subtask_message: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AppendSubtaskRequest"];
+            };
+        };
+        responses: {
+            /** @description Idempotent replay */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtaskMutationResponse"];
+                };
+            };
+            /** @description Message durably accepted for the selected subtask */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtaskMutationResponse"];
+                };
+            };
+        };
+    };
+    retry_subtask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetrySubtaskRequest"];
+            };
+        };
+        responses: {
+            /** @description Idempotent replay */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtaskMutationResponse"];
+                };
+            };
+            /** @description A new conservative attempt was created; old attempts remain */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtaskMutationResponse"];
+                };
+            };
+        };
+    };
+    stop_subtask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Stop requested; repeated calls are idempotent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Subtask"];
+                };
+            };
+        };
+    };
+    get_task_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task group with live statuses */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskGroup"];
+                };
+            };
+        };
+    };
+    stop_task_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Stop requested for every active subtask */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskGroup"];
                 };
             };
         };

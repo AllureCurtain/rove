@@ -442,6 +442,7 @@ async fn run_model_snapshot_persists_secret_free_provider_identity() {
             api_base: "http://127.0.0.1:11434".to_string(),
             api_key_env: None,
             default_model: Some("llama3".to_string()),
+            selected_models: None,
             expected_revision: None,
         })
         .await
@@ -524,6 +525,7 @@ async fn deleting_a_provider_profile_unbinds_session_model_configs() {
             api_base: String::new(),
             api_key_env: None,
             default_model: Some("fake".to_string()),
+            selected_models: None,
             expected_revision: None,
         })
         .await
@@ -572,6 +574,49 @@ async fn deleting_a_provider_profile_unbinds_session_model_configs() {
     assert_eq!(snapshots.len(), 1);
     assert_eq!(snapshots[0].profile_id, None);
     assert_eq!(snapshots[0].model, "fake");
+}
+
+#[tokio::test]
+async fn catalog_profile_unbind_keeps_identity_and_run_history() {
+    let temp = TempDir::new().unwrap();
+    let store = open_store(&temp);
+    let (_, session) = create_workspace_and_session(&store, &temp).await;
+    let profile = store
+        .create_provider_profile(CreateProductProviderProfileRequest {
+            label: "Catalog identity".to_string(),
+            provider_type: ProductProviderType::Fake,
+            api_base: String::new(),
+            api_key_env: None,
+            default_model: Some("fake".to_string()),
+            selected_models: None,
+            expected_revision: None,
+        })
+        .await
+        .unwrap();
+    let initial = store.get_session_model_config(&session.id).await.unwrap();
+    store
+        .update_session_model_config(
+            &session.id,
+            UpdateProductSessionModelConfigRequest {
+                profile_id: Some(profile.id.clone()),
+                model: "fake".to_string(),
+                reasoning: ProductReasoningPreference::Default,
+                max_steps: 8,
+                expected_revision: Some(initial.revision),
+            },
+        )
+        .await
+        .unwrap();
+
+    store
+        .unbind_provider_profile_references(&profile.id)
+        .await
+        .unwrap();
+
+    let after = store.get_session_model_config(&session.id).await.unwrap();
+    assert_eq!(after.profile_id, Some(profile.id.clone()));
+    assert_eq!(after.model, "fake");
+    assert!(store.get_provider_profile(&profile.id).await.is_ok());
 }
 
 #[tokio::test]
@@ -1522,6 +1567,7 @@ async fn preference_reference_cleanup_paths_increment_revision() {
             api_base: String::new(),
             api_key_env: None,
             default_model: Some("fake".to_string()),
+            selected_models: None,
             expected_revision: None,
         })
         .await
@@ -4774,6 +4820,38 @@ async fn session_tags_normalize_replace_project_and_cascade() {
         )
         .unwrap();
     assert_eq!(remaining, 0);
+}
+
+#[tokio::test]
+async fn collaboration_child_sessions_are_hidden_from_workspace_session_pages() {
+    let temp = TempDir::new().unwrap();
+    let store = open_store(&temp);
+    let (_workspace, parent) = create_workspace_and_session(&store, &temp).await;
+    let child = store
+        .create_session(CreateProductSessionRequest {
+            workspace_id: parent.workspace_id.clone(),
+            title: Some("hidden child".to_string()),
+        })
+        .await
+        .unwrap();
+    let collaboration = crate::CollaborationStore::new(temp.path().join("product.sqlite"));
+    collaboration
+        .mark_child_session(child.id.to_string())
+        .await
+        .unwrap();
+
+    let page = store
+        .list_sessions(crate::ProductSessionPageQuery {
+            workspace_id: parent.workspace_id,
+            cursor: None,
+            limit: 20,
+            search: None,
+            include_archived: true,
+        })
+        .await
+        .unwrap();
+    assert!(page.sessions.iter().any(|session| session.id == parent.id));
+    assert!(page.sessions.iter().all(|session| session.id != child.id));
 }
 
 #[tokio::test]

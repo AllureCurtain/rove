@@ -1,0 +1,27 @@
+Regression evidence: /private/tmp/rove-collaboration-final-http-v6
+Running main
+PASS main: two roles, real runs, usage and artifacts 01M8NJ0ZGRE0RHWRX14RTP2ZGN 01M8NJ0ZKV88EW8K8939B5JM6T
+Running failure-retry
+PASS failure-retry: only failed task retried; attempts and sibling preserved
+Running append
+PASS append: completed task continued in place; status and artifact updated
+Running append-boundaries
+PASS append-boundaries: maximum keys, cancellation, conservative successor and explicit retry
+Running stop-single
+PASS stop-single: target stopped; sibling not cancelled
+Running stop-group
+PASS stop-group: all active children stopped
+Running approval
+PASS approval: parent/child plan gates, approve and reject tool path
+Running approval-append
+PASS approval-append: active job and approval survive queued append; stop closes both
+Running conflict
+PASS conflict: one versioned edit won, stale writer was rejected without overwrite {'回归梳理员-conflict-1796020019427235000': 'completed', '回归核对员-conflict-1796020019427235000': 'completed'}
+Running history
+PASS history: role revision incremented; task snapshots are immutable (checked in main)
+Running restart-prepare
+READY restart-prepare {'session_id': '01M8NJ59FY66Q6GNP7K7WXVXZH', 'task_id': '01M8NJ59KEJ14P95A75H1EGJ3K', 'group_id': '01M8NJ59KB4Y08FN0Z5TRFPK42'}
+Running restart-check
+PASS restart: interrupted state persisted; explicit idempotent retry completed
+PASS isolated collaboration regression; evidence: /private/tmp/rove-collaboration-final-http-v6
+Browser verification: http://127.0.0.1:63395

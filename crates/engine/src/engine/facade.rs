@@ -239,6 +239,9 @@ pub struct Engine {
     /// exposes per-subagent stop injects a shared clone so its control surface
     /// cancels the same tokens the `SubRunSpawner`s register.
     subagents: rove_tools::delegate::SubagentRegistry,
+    /// Present only for a main product-session agent. It lets collaboration
+    /// tools attribute durable child sessions to the exact parent run.
+    collaboration_parent: Option<rove_tools::collaboration::CollaborationParent>,
 }
 
 impl Engine {
@@ -351,6 +354,7 @@ impl Engine {
             run_model: None,
             run_mode: RunMode::Normal,
             subagents: rove_tools::delegate::SubagentRegistry::default(),
+            collaboration_parent: None,
         }
     }
 
@@ -442,6 +446,48 @@ impl Engine {
     /// route cancels the tokens this Engine's `task` calls register.
     pub fn with_subagents(mut self, subagents: rove_tools::delegate::SubagentRegistry) -> Self {
         self.subagents = subagents;
+        self
+    }
+
+    pub fn with_collaboration(
+        mut self,
+        parent: rove_tools::collaboration::CollaborationParent,
+        host: Arc<dyn rove_tools::collaboration::CollaborationHost>,
+    ) -> Self {
+        self.registry.attach_extension(Arc::new(
+            rove_tools::collaboration::CollaborationInvocation {
+                host,
+                parent: parent.clone(),
+            },
+        ));
+        self.collaboration_parent = Some(parent);
+        self
+    }
+
+    /// Remove tools outside a role's granted capability groups before the run
+    /// starts, so both model schemas and dispatch enforce the same boundary.
+    pub fn restrict_tools_to<F>(mut self, allowed: F) -> Self
+    where
+        F: Fn(&ToolDescriptor) -> bool + Send + Sync + 'static,
+    {
+        self.registry = self.registry.snapshot();
+        self.registry.retain_tools(allowed);
+        self.capability_snapshot = CapabilitySnapshot::from_registry(&self.registry);
+        self
+    }
+
+    pub fn with_collaboration_task(self, task_id: String) -> Self {
+        self.registry.attach_extension(Arc::new(
+            rove_tools::collaboration::CollaborationTaskContext { task_id },
+        ));
+        self
+    }
+
+    pub fn append_system_instructions(mut self, instructions: &str) -> Self {
+        let trimmed = instructions.trim();
+        if !trimmed.is_empty() {
+            self.context_manager.append_system_prompt(trimmed);
+        }
         self
     }
 
@@ -1460,6 +1506,39 @@ mod tests {
     use rove_foundation::execution::{ExecutionPolicy, ExecutionStrategy};
 
     use super::execution_policy_for_agent;
+
+    #[test]
+    fn restricted_registry_cannot_be_broadened_by_a_dynamic_publisher() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = rove_foundation::root::Workspace::detect(temp.path()).unwrap();
+        let mut registry = rove_core::ToolRegistry::new();
+        registry.register(Box::new(rove_tools::fs::FsReadTool));
+        registry.register(Box::new(rove_tools::fs::FsWriteTool::new(
+            workspace.root.clone(),
+        )));
+        let publisher = registry.publisher();
+        let shared = registry.clone();
+        let engine = super::Engine::with_workspace(
+            Box::new(rove_models::FakeModelClient::new("done".into())),
+            registry,
+            crate::context::ContextManager::new("test".into()),
+            super::EngineConfig::new(1, false),
+            workspace.clone(),
+            rove_foundation::types::ApprovalPolicy::Auto,
+        )
+        .restrict_tools_to(|descriptor| descriptor.name == "read_file");
+        assert!(shared.has("write_file"));
+        publisher
+            .try_replace_prefix(
+                "write_",
+                vec![Box::new(rove_tools::fs::FsWriteTool::new(workspace.root))],
+            )
+            .unwrap()
+            .unwrap();
+        assert!(!engine.registry.has("write_file"));
+        assert!(!engine.registry.snapshot().has("write_file"));
+        assert!(engine.registry.has("read_file"));
+    }
 
     #[test]
     fn agent_max_steps_preserves_strategy_specific_compatibility_units() {

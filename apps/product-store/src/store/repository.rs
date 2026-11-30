@@ -764,6 +764,25 @@ impl ProductRepository {
                 "product session cannot be deleted while a turn is active",
             ));
         }
+        let active_children: bool = transaction.query_row(
+            r#"SELECT EXISTS(
+                SELECT 1 FROM product_task_groups g
+                JOIN product_subtasks t ON t.group_id=g.group_id
+                JOIN product_subtask_attempts a ON a.task_id=t.task_id
+                WHERE g.parent_session_id=?1 AND (
+                  a.status IN ('queued','running','waiting_approval','stopping')
+                  OR EXISTS(SELECT 1 FROM product_turn_claims c
+                    WHERE c.product_session_id=a.child_session_id)
+                  OR EXISTS(SELECT 1 FROM product_session_controls m
+                    WHERE m.product_session_id=a.child_session_id AND m.status IN ('pending','accepted'))
+                ))"#,
+            [session_id.to_string()], |row| row.get(0),
+        ).map_err(storage_error)?;
+        if active_children {
+            return Err(session_active(
+                "product session has active collaboration subtasks; stop them before deletion",
+            ));
+        }
         transaction
             .execute(
                 r#"
@@ -2326,6 +2345,34 @@ impl ProductRepository {
         if deleted != 1 {
             return Err(not_found("product provider profile was not found"));
         }
+        transaction.commit().map_err(storage_error)?;
+        Ok(())
+    }
+
+    pub(super) fn unbind_provider_profile_references(
+        &self,
+        profile_id: &ProductProviderProfileId,
+    ) -> Result<(), ProductStoreError> {
+        let mut connection = self.database.connect()?;
+        let transaction = immediate_transaction(&mut connection)?;
+        let now = now_rfc3339();
+        transaction
+            .execute(
+                r#"
+                UPDATE product_preferences
+                SET provider_profile_id = NULL, provider_model = NULL,
+                    provider_approval = NULL, provider_max_steps = NULL,
+                    updated_at = ?2, revision = revision + 1
+                WHERE singleton = 1 AND provider_profile_id = ?1
+                "#,
+                params![profile_id.to_string(), now],
+            )
+            .map_err(storage_error)?;
+        // Existing session model references are intentionally retained. A
+        // deleted profile must make resume fail closed with
+        // `provider_unavailable_for_resume`, not silently fall back to another
+        // provider. The user can explicitly choose a replacement in that
+        // session; run-model history is never rewritten.
         transaction.commit().map_err(storage_error)?;
         Ok(())
     }
@@ -5963,6 +6010,9 @@ impl RawProviderProfile {
             api_key_env: self.api_key_env,
             credential_source,
             default_model: self.default_model,
+            // ProductStore stores only catalog identity stubs. Quick-model
+            // selections live in the authoritative user provider catalog.
+            selected_models: Vec::new(),
             created_at: self.created_at,
             updated_at: self.updated_at,
             catalog_revision: "legacy-product-store".to_string(),
@@ -6628,6 +6678,14 @@ pub(super) fn rank_page_sql(query: &ProductSessionPageQuery, resuming: bool) -> 
                created_at, updated_at
         FROM product_sessions
         WHERE workspace_id = ?1 AND {RANK} = ?2
+          AND NOT EXISTS (
+              SELECT 1 FROM product_collaboration_sessions AS collaboration_child
+              WHERE collaboration_child.child_session_id = product_sessions.product_session_id
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM product_subtask_attempts AS subtask_attempt
+              WHERE subtask_attempt.child_session_id = product_sessions.product_session_id
+          )
         "#
     );
     let mut next_index = 3;

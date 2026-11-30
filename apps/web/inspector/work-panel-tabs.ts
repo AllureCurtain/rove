@@ -30,6 +30,8 @@ export const WORK_PANEL_TAB_KINDS = [
   "review",
   /** Subagent transcripts. */
   "subagents",
+  /** One durable collaboration subtask; `taskId` is its stable identity. */
+  "subtask",
 ] as const;
 
 export type WorkPanelTabKind = (typeof WORK_PANEL_TAB_KINDS)[number];
@@ -40,6 +42,10 @@ export type WorkPanelTab = {
   kind: WorkPanelTabKind;
   /** File and preview tabs only: the workspace-relative path this tab views. */
   path?: string;
+  /** Subtask tabs only: durable subtask id, never the child session id. */
+  taskId?: string;
+  /** Subtask tabs only: the snapshotted role name for readable tab labels. */
+  taskLabel?: string;
 };
 
 export type WorkPanelTabsState = {
@@ -62,9 +68,16 @@ export const WORK_PANEL_LAUNCHER_KINDS = [
  * or preview tab is unique by the path it views, so reopening the same file
  * reuses its tab.
  */
-export function workPanelTabId(kind: WorkPanelTabKind, path?: string): string {
+export function workPanelTabId(
+  kind: WorkPanelTabKind,
+  path?: string,
+  taskId?: string,
+): string {
   if ((kind === "file" || kind === "preview") && path) {
     return `${kind}:${path}`;
+  }
+  if (kind === "subtask" && taskId) {
+    return `subtask:${taskId}`;
   }
   return kind;
 }
@@ -101,11 +114,28 @@ export function sanitizeWorkPanelTabs(state: WorkPanelTabsState): WorkPanelTabsS
     if ((tab.kind === "file" || tab.kind === "preview") && !path) {
       continue;
     }
-    const id = workPanelTabId(tab.kind, path);
+    const taskId = tab.kind === "subtask" &&
+      typeof tab.taskId === "string" && tab.taskId !== ""
+      ? tab.taskId
+      : undefined;
+    const taskLabel = tab.kind === "subtask" &&
+      typeof tab.taskLabel === "string" && tab.taskLabel !== ""
+      ? tab.taskLabel
+      : undefined;
+    if (tab.kind === "subtask" && !taskId) {
+      continue;
+    }
+    const id = workPanelTabId(tab.kind, path, taskId);
     if (tabs.some((existing) => existing.id === id)) {
       continue;
     }
-    tabs.push({ id, kind: tab.kind, ...(path ? { path } : {}) });
+    tabs.push({
+      id,
+      kind: tab.kind,
+      ...(path ? { path } : {}),
+      ...(taskId ? { taskId } : {}),
+      ...(taskLabel ? { taskLabel } : {}),
+    });
   }
   const activeId =
     state.activeId && tabs.some((tab) => tab.id === state.activeId)
@@ -146,6 +176,27 @@ export function openWorkPanelPreviewTab(
   path: string,
 ): WorkPanelTabsState {
   return openWorkPanelPathTab(state, "preview", path);
+}
+
+/** Opens one durable subtask tab, keyed by task id rather than child session. */
+export function openWorkPanelSubtaskTab(
+  state: WorkPanelTabsState,
+  taskId: string,
+  taskLabel?: string,
+): WorkPanelTabsState {
+  const id = workPanelTabId("subtask", undefined, taskId);
+  if (state.tabs.some((tab) => tab.id === id)) {
+    return { ...state, activeId: id };
+  }
+  return {
+    tabs: [...state.tabs, {
+      id,
+      kind: "subtask",
+      taskId,
+      ...(taskLabel ? { taskLabel } : {}),
+    }],
+    activeId: id,
+  };
 }
 
 /** Shared opener for the path-keyed kinds (`file`, `preview`). */
@@ -279,6 +330,8 @@ export function serializeWorkPanelTabs(state: WorkPanelTabsState): string {
       id: tab.id,
       kind: tab.kind,
       ...(tab.path ? { path: tab.path } : {}),
+      ...(tab.taskId ? { taskId: tab.taskId } : {}),
+      ...(tab.taskLabel ? { taskLabel: tab.taskLabel } : {}),
     })),
     activeId: state.activeId,
   });
@@ -307,11 +360,24 @@ export function parseStoredWorkPanelTabs(input: unknown): WorkPanelTabsState | n
           typeof record.path === "string" && record.path !== ""
             ? record.path
             : undefined;
+        const taskId =
+          typeof record.taskId === "string" && record.taskId !== ""
+            ? record.taskId
+            : undefined;
+        const taskLabel =
+          typeof record.taskLabel === "string" && record.taskLabel !== ""
+            ? record.taskLabel
+            : undefined;
+        if (record.kind === "subtask" && !taskId) {
+          return [];
+        }
         return [
           {
-            id: workPanelTabId(record.kind, path),
+            id: workPanelTabId(record.kind, path, taskId),
             kind: record.kind,
             ...(path ? { path } : {}),
+            ...(taskId ? { taskId } : {}),
+            ...(taskLabel ? { taskLabel } : {}),
           },
         ];
       }),

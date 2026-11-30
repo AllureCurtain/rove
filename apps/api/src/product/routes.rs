@@ -69,7 +69,7 @@ pub(crate) struct ListProductMessagesQuery {
 ///
 /// The product message/code pair is the only difference from the job routes:
 /// the reason the rejection text is dropped lives in `crate::json_body`.
-pub(super) fn product_json<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+pub(crate) fn product_json<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
     crate::json_body(
         body,
         ProductErrorCode::ProductInvalidInput.as_str(),
@@ -692,11 +692,23 @@ pub(crate) async fn delete_product_provider_profile(
     Query(query): Query<DeleteProviderProfileQuery>,
 ) -> Result<StatusCode, ApiError> {
     let service = state.provider_catalog_service();
+    let catalog_profile_id = profile_id.clone();
     tokio::task::spawn_blocking(move || {
-        super::provider_catalog::delete(&service, &profile_id, query.expected_revision.as_deref())
+        super::provider_catalog::delete(
+            &service,
+            &catalog_profile_id,
+            query.expected_revision.as_deref(),
+        )
     })
     .await
     .map_err(|_| ApiError::internal("provider catalog operation did not complete"))??;
+    // The catalog is authoritative for endpoint/key/model data, while
+    // ProductStore owns current session references. Do not delete or rewrite
+    // historical run-model snapshots here.
+    state
+        .product_store()?
+        .unbind_provider_profile_references(&profile_id)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -723,7 +735,7 @@ pub(crate) async fn list_product_provider_models(
 ) -> Result<Json<ProductProviderModelsResponse>, ApiError> {
     let service = state.provider_catalog_service();
     let inventory_profile_id = profile_id.clone();
-    let (provider, default_model, provider_type, headers) =
+    let (provider, default_model, selected_models, provider_type, headers) =
         tokio::task::spawn_blocking(move || {
             let catalog = service
                 .load()
@@ -741,8 +753,12 @@ pub(crate) async fn list_product_provider_models(
     let inventory =
         crate::provider::provider_inventory_with_headers(&normalized, headers, key_present, None)
             .await?;
-    let supports_reasoning = provider_supports_reasoning(provider_type);
-    let supported_reasoning = if supports_reasoning {
+    // The legacy bool remains a wire-protocol compatibility projection. The
+    // tri-state fields only become `supported`/`unsupported` from explicit
+    // model metadata; provider type and model-name heuristics never claim
+    // model-specific certainty.
+    let legacy_supports_reasoning = provider_supports_reasoning(provider_type);
+    let supported_reasoning = if legacy_supports_reasoning {
         vec![
             ProductReasoningPreference::Low,
             ProductReasoningPreference::Medium,
@@ -751,21 +767,88 @@ pub(crate) async fn list_product_provider_models(
     } else {
         Vec::new()
     };
-    let reasoning_unavailable_reason = (!supports_reasoning)
-        .then(|| "Reasoning controls are only available for OpenAI provider profiles.".to_string());
     Ok(Json(ProductProviderModelsResponse {
         profile_id,
         default_model,
+        selected_models,
         models: inventory
             .models
             .into_iter()
-            .map(|id| ProductModelDescriptor {
-                context_window: rove_product_store::pricing::bundled_context_window(&id)
-                    .and_then(|value| u32::try_from(value).ok()),
-                id,
-                supports_reasoning,
-                supported_reasoning: supported_reasoning.clone(),
-                reasoning_unavailable_reason: reasoning_unavailable_reason.clone(),
+            .map(|id| {
+                let object = inventory.model_objects.get(&id);
+                let provider_context = object.and_then(provider_context_window);
+                let bundled_context = rove_product_store::pricing::bundled_context_window(&id)
+                    .and_then(|value| u32::try_from(value).ok());
+                let context_window = provider_context.or(bundled_context);
+                let reasoning = object
+                    .and_then(|value| {
+                        explicit_provider_capability(
+                            value,
+                            &[
+                                "supports_reasoning",
+                                "reasoning_capable",
+                                "supports_reasoning_effort",
+                                "reasoning",
+                            ],
+                        )
+                        .or_else(|| {
+                            provider_feature_capability(value, &["reasoning", "reasoning_effort"])
+                        })
+                    })
+                    .unwrap_or_else(ProductModelCapability::unknown);
+                let tool_calls = object
+                    .and_then(|value| {
+                        explicit_provider_capability(
+                            value,
+                            &[
+                                "supports_tool_calls",
+                                "supports_tools",
+                                "native_tool_calls",
+                                "tool_calls",
+                            ],
+                        )
+                    })
+                    .or_else(|| {
+                        object.and_then(|value| {
+                            provider_feature_capability(
+                                value,
+                                &["tool_calls", "tools", "function_calling"],
+                            )
+                        })
+                    })
+                    .unwrap_or_else(ProductModelCapability::unknown);
+                let vision = object
+                    .and_then(|value| {
+                        explicit_provider_capability(
+                            value,
+                            &[
+                                "supports_vision",
+                                "supports_images",
+                                "vision",
+                                "image_input",
+                                "multimodal",
+                            ],
+                        )
+                    })
+                    .or_else(|| object.and_then(provider_vision_modality))
+                    .unwrap_or_else(ProductModelCapability::unknown);
+                ProductModelDescriptor {
+                    context_window_source: if provider_context.is_some() {
+                        ProductModelCapabilitySource::Provider
+                    } else if context_window.is_some() {
+                        ProductModelCapabilitySource::Bundled
+                    } else {
+                        ProductModelCapabilitySource::Unknown
+                    },
+                    context_window,
+                    id,
+                    reasoning,
+                    tool_calls,
+                    vision,
+                    supports_reasoning: legacy_supports_reasoning,
+                    supported_reasoning: supported_reasoning.clone(),
+                    reasoning_unavailable_reason: None,
+                }
             })
             .collect(),
     }))
@@ -782,6 +865,151 @@ fn provider_supports_reasoning(provider_type: ProductProviderType) -> bool {
         provider_type,
         ProductProviderType::Openai | ProductProviderType::OpenaiResponses
     )
+}
+
+fn provider_context_window(object: &serde_json::Value) -> Option<u32> {
+    const KEYS: &[&str] = &[
+        "context_window",
+        "context_length",
+        "max_context",
+        "max_context_length",
+        "max_context_window",
+        "max_context_tokens",
+        "context_window_size",
+        "context_size",
+        "max_model_len",
+        "max_input_tokens",
+    ];
+    'nested: for nested in [
+        &[][..],
+        &["top_provider"][..],
+        &["capabilities"][..],
+        &["limits"][..],
+        &["metadata"][..],
+    ] {
+        let mut parent = object;
+        for key in nested {
+            let Some(next) = parent.get(*key) else {
+                continue 'nested;
+            };
+            parent = next;
+        }
+        for key in KEYS {
+            if let Some(value) = parent.get(*key).and_then(provider_positive_u32) {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+fn provider_positive_u32(value: &serde_json::Value) -> Option<u32> {
+    let number = value.as_u64().or_else(|| {
+        value
+            .as_str()
+            .and_then(|text| text.trim().parse::<u64>().ok())
+    })?;
+    u32::try_from(number).ok().filter(|value| *value > 0)
+}
+
+fn explicit_provider_capability(
+    object: &serde_json::Value,
+    keys: &[&str],
+) -> Option<ProductModelCapability> {
+    for parent in [
+        object,
+        object
+            .get("capabilities")
+            .unwrap_or(&serde_json::Value::Null),
+    ] {
+        let Some(parent_object) = parent.as_object() else {
+            continue;
+        };
+        for key in keys {
+            if let Some(state) = parent_object.get(*key).and_then(provider_capability_state) {
+                return Some(ProductModelCapability {
+                    state,
+                    source: ProductModelCapabilitySource::Provider,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn provider_capability_state(value: &serde_json::Value) -> Option<ProductModelCapabilityState> {
+    match value {
+        serde_json::Value::Bool(supported) => Some(if *supported {
+            ProductModelCapabilityState::Supported
+        } else {
+            ProductModelCapabilityState::Unsupported
+        }),
+        serde_json::Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
+            "supported" | "enabled" | "available" | "true" | "yes" => {
+                Some(ProductModelCapabilityState::Supported)
+            }
+            "unsupported" | "disabled" | "unavailable" | "false" | "no" => {
+                Some(ProductModelCapabilityState::Unsupported)
+            }
+            _ => None,
+        },
+        serde_json::Value::Object(object) => object
+            .get("supported")
+            .and_then(provider_capability_state)
+            .or_else(|| object.get("state").and_then(provider_capability_state))
+            .or_else(|| object.get("available").and_then(provider_capability_state)),
+        _ => None,
+    }
+}
+
+fn provider_feature_capability(
+    object: &serde_json::Value,
+    features: &[&str],
+) -> Option<ProductModelCapability> {
+    for key in ["supported_features", "features"] {
+        let Some(values) = object.get(key).and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        let supported = values.iter().any(|value| {
+            value.as_str().is_some_and(|candidate| {
+                features
+                    .iter()
+                    .any(|feature| candidate.eq_ignore_ascii_case(feature))
+            })
+        });
+        if supported {
+            return Some(ProductModelCapability {
+                state: ProductModelCapabilityState::Supported,
+                source: ProductModelCapabilitySource::Provider,
+            });
+        }
+    }
+    None
+}
+
+fn provider_vision_modality(object: &serde_json::Value) -> Option<ProductModelCapability> {
+    for pointer in ["/architecture/input_modalities", "/input_modalities"] {
+        let Some(values) = object
+            .pointer(pointer)
+            .and_then(serde_json::Value::as_array)
+        else {
+            continue;
+        };
+        let supports_image = values.iter().any(|value| {
+            value.as_str().is_some_and(|modality| {
+                matches!(modality.to_ascii_lowercase().as_str(), "image" | "vision")
+            })
+        });
+        return Some(ProductModelCapability {
+            state: if supports_image {
+                ProductModelCapabilityState::Supported
+            } else {
+                ProductModelCapabilityState::Unsupported
+            },
+            source: ProductModelCapabilitySource::Provider,
+        });
+    }
+    None
 }
 
 #[utoipa::path(
@@ -2300,5 +2528,54 @@ mod tests {
                 "{provider_type:?} has no reasoning_effort wire field",
             );
         }
+    }
+
+    #[test]
+    fn provider_model_metadata_parses_explicit_context_and_capabilities() {
+        let object = serde_json::json!({
+            "id": "collab-main",
+            "context_length": 131072,
+            "supports_tool_calls": true,
+            "architecture": {"input_modalities": ["text", "image"]},
+            "capabilities": {"reasoning": {"supported": false}}
+        });
+        assert_eq!(provider_context_window(&object), Some(131_072));
+        assert_eq!(
+            explicit_provider_capability(&object, &["supports_tool_calls"])
+                .unwrap()
+                .state,
+            ProductModelCapabilityState::Supported
+        );
+        assert_eq!(
+            explicit_provider_capability(&object, &["reasoning"])
+                .unwrap()
+                .state,
+            ProductModelCapabilityState::Unsupported
+        );
+        assert_eq!(
+            provider_vision_modality(&object).unwrap().state,
+            ProductModelCapabilityState::Supported
+        );
+    }
+
+    #[test]
+    fn provider_context_window_reads_nested_openrouter_and_string_values() {
+        let object = serde_json::json!({
+            "top_provider": {"context_length": "65536"}
+        });
+        assert_eq!(provider_context_window(&object), Some(65_536));
+        assert_eq!(
+            provider_context_window(&serde_json::json!({"max_tokens": 999_999})),
+            None,
+            "output max_tokens is not a context-window value"
+        );
+    }
+
+    #[test]
+    fn absent_provider_capability_metadata_stays_unknown() {
+        let object = serde_json::json!({"id": "generic-openai-model"});
+        assert!(explicit_provider_capability(&object, &["reasoning"]).is_none());
+        assert!(provider_feature_capability(&object, &["tools"]).is_none());
+        assert!(provider_vision_modality(&object).is_none());
     }
 }

@@ -122,14 +122,6 @@ impl ApiError {
         }
     }
 
-    pub(crate) fn bad_gateway(message: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::BAD_GATEWAY,
-            code: "bad_gateway",
-            message: message.into(),
-        }
-    }
-
     pub(crate) fn bad_gateway_with_code(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_GATEWAY,

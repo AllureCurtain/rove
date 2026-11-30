@@ -36,6 +36,9 @@ const UNMOCKED_PRODUCT_PATHS = [
   "/product/events",
   // Loopback-only credential onboarding; e2e seeds provider state directly.
   "/product/provider-onboarding",
+  // Real completion probe is covered by provider integration tests and the
+  // real-API browser flow; the inventory mock does not execute a model turn.
+  "/product/provider-profiles/{profile_id}/test",
   // Review lifecycle: not exercised by any spec yet.
   "/product/reviews/{review_id}",
   "/product/reviews/{review_id}/cancel",
@@ -70,6 +73,18 @@ const UNMOCKED_PRODUCT_PATHS = [
   "/product/sessions/{session_id}/steers",
   // Interactive workspace picker dialog has no e2e surface.
   "/product/workspace-picker",
+  // Durable collaboration roles/groups are covered by real-API browser and
+  // backend regression suites; the generic mocked transcript has no child
+  // session fixtures for them yet.
+  "/product/agent-roles",
+  "/product/agent-roles/{role_id}",
+  "/product/sessions/{session_id}/task-groups",
+  "/product/task-groups/{group_id}",
+  "/product/task-groups/{group_id}/stop",
+  "/product/subtasks/{task_id}",
+  "/product/subtasks/{task_id}/stop",
+  "/product/subtasks/{task_id}/messages",
+  "/product/subtasks/{task_id}/retry",
 ] as const;
 
 /** Render an OpenAPI path template into one concrete path for matching. */

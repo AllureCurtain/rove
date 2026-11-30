@@ -3,6 +3,7 @@
 import {
   HamburgerMenuIcon,
   MagnifyingGlassIcon,
+  PersonIcon,
   PinLeftIcon,
   PlusIcon,
 } from "@radix-ui/react-icons";
@@ -31,6 +32,7 @@ export function ConversationTopBar({
   newTaskDisabled,
   onSearch,
   searchDisabled,
+  onOpenRoles,
 }: {
   /** The session title, or the workspace name when no session is open. */
   title: string;
@@ -51,6 +53,8 @@ export function ConversationTopBar({
   newTaskDisabled?: boolean;
   onSearch: () => void;
   searchDisabled?: boolean;
+  /** Opens the standalone collaboration-role manager, outside Settings. */
+  onOpenRoles?: () => void;
 }) {
   const { t } = useCopy();
   return (
@@ -107,6 +111,17 @@ export function ConversationTopBar({
           </span>
         ) : null}
         <div className="ct-actions">
+          {onOpenRoles ? (
+            <button
+              type="button"
+              className="ct-icon-btn"
+              onClick={onOpenRoles}
+              aria-label="管理 Agent 角色"
+              title="Agent 角色"
+            >
+              <PersonIcon />
+            </button>
+          ) : null}
           <button
             type="button"
             className="ct-icon-btn"

@@ -6,6 +6,7 @@ import { SERVER_THEME_BOOTSTRAP_SCRIPT } from "../platform/server-theme-cache";
 import "../styles/product.css";
 import "../styles/product-v2.css";
 import "../styles/v3/index.css";
+import "../styles/collaboration.css";
 
 export const metadata: Metadata = {
   title: "rove",

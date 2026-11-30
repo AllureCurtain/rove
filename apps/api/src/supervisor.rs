@@ -91,6 +91,7 @@ pub(crate) async fn start_job_supervisor(state: ApiState, launch: JobLaunch) {
         .write()
         .await
         .insert(record.job_id, Arc::clone(&record));
+    crate::collaboration::on_job_started(&state, &record).await;
     let handle = state.inner.supervisors.spawn(async move {
         let _completion_guard = JobCompletionGuard::new(completion);
         let outcome = AssertUnwindSafe(run_job_supervisor(
@@ -283,6 +284,8 @@ pub(crate) async fn run_job_supervisor(
     } else {
         None
     };
+
+    crate::collaboration::on_job_finished(&state, &record, &public_terminal, runtime_durable).await;
 
     // The turn boundary just wrote the durable directory facts (the session's
     // status/outcome and any successor claim), so wake the product event stream
@@ -1037,6 +1040,7 @@ pub(crate) async fn recover_job_supervisor_panic(
     if finish_outcome.is_err() {
         tracing::warn!(job_id = %record.job_id, "product turn recovery panicked");
     }
+    crate::collaboration::on_job_finished(state, record, &terminal, false).await;
     state.notify_product_events();
     let terminal_published = {
         let status = record.status.lock().await;

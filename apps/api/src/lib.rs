@@ -58,6 +58,7 @@ use rove_state::task_state::TaskState;
 use rove_tools::mcp_proxy::McpServerRuntimeSnapshot;
 
 mod benchmark;
+mod collaboration;
 mod debug;
 mod docs;
 mod product;
@@ -144,6 +145,10 @@ struct ApiStateInner {
     config: AppConfig,
     product_store_path: PathBuf,
     product_store: Option<Arc<dyn ProductStore>>,
+    /// Direct SQLite collaboration control store. Canonical events remain in
+    /// the child product sessions and their runtime StateStores.
+    collaboration: Option<Arc<rove_product_store::CollaborationStore>>,
+    collaboration_actions: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
     /// Session-scoped attachment payloads, a sibling of `product.sqlite` under
     /// the same pinned user-data root and therefore never inside a workspace.
     attachment_storage: product::attachments::AttachmentStorage,
@@ -455,6 +460,17 @@ fn router_composed(state: ApiState) -> Router {
         .routes(routes!(product::routes::update_product_provider_profile))
         .routes(routes!(product::routes::delete_product_provider_profile))
         .routes(routes!(product::routes::list_product_provider_models))
+        .routes(routes!(collaboration::list_agent_roles))
+        .routes(routes!(collaboration::create_agent_role))
+        .routes(routes!(collaboration::update_agent_role))
+        .routes(routes!(collaboration::list_session_task_groups))
+        .routes(routes!(collaboration::get_task_group))
+        .routes(routes!(collaboration::stop_task_group))
+        .routes(routes!(collaboration::get_subtask))
+        .routes(routes!(collaboration::stop_subtask))
+        .routes(routes!(collaboration::append_subtask_message))
+        .routes(routes!(collaboration::retry_subtask))
+        .routes(routes!(product::provider_test::test_saved_provider_profile))
         .routes(routes!(
             product::provider_onboarding::onboard_product_provider
         ))

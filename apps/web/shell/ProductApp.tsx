@@ -146,6 +146,8 @@ import { SidebarResizeHandle } from "./SidebarResizeHandle";
 import { useSidebarWidth } from "./use-sidebar-width";
 import { useFontScalePreference } from "../settings/use-font-scale";
 import { useCompletionNotifications } from "../settings/use-completion-notifications";
+import { AgentRolesDialog } from "../collaboration/AgentRolesDialog";
+import { TaskGroupsPanel } from "../collaboration/TaskGroupsPanel";
 
 export type { UiSkin };
 
@@ -276,6 +278,11 @@ function ServerProductApp({ draftStore }: {
   // Evidence export is a per-session action on the rail's session menu
   // (design §8/A11): it opens a modal instead of occupying a work-panel tab.
   const [exportSessionId, setExportSessionId] = useState<string | null>(null);
+  const [agentRolesOpen, setAgentRolesOpen] = useState(false);
+  const [collaborationRefreshToken, setCollaborationRefreshToken] = useState(0);
+  const refreshCollaboration = useCallback(() => {
+    setCollaborationRefreshToken((value) => value + 1);
+  }, []);
 
   // ── Shared three-column width budget (design §5.0) ──
   const [shellNode, setShellNode] = useState<HTMLDivElement | null>(null);
@@ -2215,6 +2222,7 @@ function ServerProductApp({ draftStore }: {
               newTaskDisabled={server.catalogMutationBusy}
               onSearch={() => setSearchOverlay("all")}
               searchDisabled={!activeWorkspace && !activeSession}
+              onOpenRoles={() => setAgentRolesOpen(true)}
             />
             {server.catalogError ? (
               <div className="shell-alert" role="alert">
@@ -2246,6 +2254,16 @@ function ServerProductApp({ draftStore }: {
                 {server.sessionModelConfig?.sessionId === displaySession.id && isDemoModel(server.sessionModelConfig, server.profiles) ? (
                   <p className="session-demo-notice" role="note">{t("home.demoNotice")}</p>
                 ) : null}
+                <TaskGroupsPanel
+                  sessionId={displaySession.id}
+                  refreshToken={collaborationRefreshToken}
+                  onMutated={refreshCollaboration}
+                  onOpenTask={(taskId, taskLabel, trigger) => panel.openSubtask(taskId, taskLabel, trigger)}
+                  onOpenFile={(path) => {
+                    if (/\.(html|htm)$/iu.test(path)) panel.openPreview(path);
+                    else panel.openFile(path, null);
+                  }}
+                />
                 {/* §5.1: one mounted transcript pane per retained session. A
                     hidden pane keeps its DOM and viewport under
                     `visibility:hidden` — never `display:none` — and is inert so
@@ -2534,6 +2552,8 @@ function ServerProductApp({ draftStore }: {
               approvalError={continuity.approvalError}
               onApproval={continuity.approve}
               onStopSubagent={continuity.stopSubagent}
+              collaborationRefreshToken={collaborationRefreshToken}
+              onCollaborationMutated={refreshCollaboration}
               productSessionId={activeSession.id}
               workspaceId={activeWorkspace.id}
               workspaceRootPath={activeWorkspace.rootPath}
@@ -2579,6 +2599,9 @@ function ServerProductApp({ draftStore }: {
               sessionId={exportSessionId}
               onClose={() => setExportSessionId(null)}
             />
+          ) : null}
+          {agentRolesOpen ? (
+            <AgentRolesDialog onClose={() => setAgentRolesOpen(false)} />
           ) : null}
         </div>
       )}

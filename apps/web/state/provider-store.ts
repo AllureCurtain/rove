@@ -11,6 +11,75 @@ import {
 const PROFILES_KEY = "rove.product.providerProfiles";
 const SELECTION_KEY = "rove.product.providerSelection";
 
+export interface ProviderServicePreset {
+  id: string;
+  label: string;
+  providerType: ProviderType;
+  apiBase: string;
+  apiKeyEnv: string;
+  defaultModel: string;
+}
+
+/** Static connection defaults only; never embed credentials here. */
+export const PROVIDER_SERVICE_PRESETS: readonly ProviderServicePreset[] = [
+  {
+    id: "openai",
+    label: "OpenAI",
+    providerType: "openai",
+    apiBase: "https://api.openai.com/v1",
+    apiKeyEnv: "OPENAI_API_KEY",
+    defaultModel: "gpt-4.1-mini",
+  },
+  {
+    id: "anthropic",
+    label: "Anthropic",
+    providerType: "anthropic",
+    apiBase: "https://api.anthropic.com",
+    apiKeyEnv: "ANTHROPIC_API_KEY",
+    defaultModel: "claude-sonnet-4-5",
+  },
+  {
+    id: "deepseek",
+    label: "DeepSeek",
+    providerType: "openai",
+    apiBase: "https://api.deepseek.com/v1",
+    apiKeyEnv: "DEEPSEEK_API_KEY",
+    defaultModel: "deepseek-chat",
+  },
+  {
+    id: "siliconflow",
+    label: "SiliconFlow",
+    providerType: "openai",
+    apiBase: "https://api.siliconflow.cn/v1",
+    apiKeyEnv: "SILICONFLOW_API_KEY",
+    defaultModel: "deepseek-ai/DeepSeek-V3.2",
+  },
+  {
+    id: "openrouter",
+    label: "OpenRouter",
+    providerType: "openai",
+    apiBase: "https://openrouter.ai/api/v1",
+    apiKeyEnv: "OPENROUTER_API_KEY",
+    defaultModel: "openai/gpt-4o-mini",
+  },
+  {
+    id: "ollama",
+    label: "Ollama",
+    providerType: "ollama",
+    apiBase: "http://localhost:11434",
+    apiKeyEnv: "",
+    defaultModel: "llama3.2",
+  },
+  {
+    id: "custom-openai",
+    label: "Custom OpenAI-compatible",
+    providerType: "openai",
+    apiBase: "https://example.com/v1",
+    apiKeyEnv: "CUSTOM_OPENAI_API_KEY",
+    defaultModel: "",
+  },
+] as const;
+
 export function isDemoModel(
   selection: { model: string; profileId?: string } | null | undefined,
   profiles: readonly ProviderProfileRecord[],
@@ -68,6 +137,7 @@ export function upsertProviderProfile(
     apiBase: string;
     apiKeyEnv?: string;
     defaultModel?: string;
+    selectedModels?: string[];
   },
 ): ProviderProfileRecord[] {
   const now = new Date().toISOString();
@@ -83,6 +153,7 @@ export function upsertProviderProfile(
               apiBase: input.apiBase,
               apiKeyEnv: input.apiKeyEnv,
               defaultModel: input.defaultModel,
+              selectedModels: input.selectedModels,
               updatedAt: now,
             }
           : profile,
@@ -97,6 +168,7 @@ export function upsertProviderProfile(
     apiBase: input.apiBase,
     apiKeyEnv: input.apiKeyEnv,
     defaultModel: input.defaultModel,
+    selectedModels: input.selectedModels,
     updatedAt: now,
     catalogRevision: input.id
       ? profiles.find((profile) => profile.id === input.id)?.catalogRevision ??

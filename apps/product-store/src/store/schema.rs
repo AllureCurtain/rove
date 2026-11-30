@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::{ProductErrorCode, ProductStoreError};
 
-const CURRENT_SCHEMA_VERSION: i64 = 25;
+const CURRENT_SCHEMA_VERSION: i64 = 27;
 const MAX_BUSY_TIMEOUT_MS: u64 = 120_000;
 
 const MIGRATION_001: &str = r#"
@@ -648,6 +648,109 @@ CREATE INDEX IF NOT EXISTS idx_product_session_tags_tag
     ON product_session_tags(tag, product_session_id);
 "#;
 
+/// Durable collaboration roles, task groups, subtasks, and per-run attempts.
+///
+/// Canonical events and transcripts stay in each child product session's
+/// existing runtime store. These rows only own attribution, role snapshots,
+/// control state, and safe retry/idempotency facts. A child session may have
+/// several attempts; old child sessions are retained when a failed task is
+/// retried from a fresh conservative context.
+const MIGRATION_026: &str = r#"
+CREATE TABLE IF NOT EXISTS product_agent_roles (
+    role_id TEXT PRIMARY KEY,
+    role_json TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    instructions TEXT NOT NULL,
+    profile_id TEXT,
+    model TEXT,
+    capabilities_json TEXT NOT NULL,
+    max_steps INTEGER NOT NULL CHECK(max_steps > 0),
+    revision INTEGER NOT NULL CHECK(revision > 0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS product_task_groups (
+    group_id TEXT PRIMARY KEY,
+    parent_session_id TEXT NOT NULL,
+    parent_job_id TEXT,
+    parent_run_id TEXT,
+    parent_call_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(parent_session_id, idempotency_key),
+    FOREIGN KEY(parent_session_id) REFERENCES product_sessions(product_session_id)
+        ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS product_subtasks (
+    task_id TEXT PRIMARY KEY,
+    group_id TEXT NOT NULL,
+    child_session_id TEXT NOT NULL,
+    role_id TEXT,
+    role_name TEXT NOT NULL,
+    role_version INTEGER NOT NULL,
+    role_snapshot_json TEXT NOT NULL,
+    title TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    status TEXT NOT NULL,
+    desired_stop INTEGER NOT NULL DEFAULT 0 CHECK(desired_stop IN (0, 1)),
+    current_attempt_no INTEGER NOT NULL DEFAULT 0,
+    result_text TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    files_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(group_id) REFERENCES product_task_groups(group_id)
+        ON DELETE CASCADE,
+    FOREIGN KEY(child_session_id) REFERENCES product_sessions(product_session_id)
+        ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_product_subtasks_group
+    ON product_subtasks(group_id, created_at, task_id);
+CREATE INDEX IF NOT EXISTS idx_product_subtasks_child
+    ON product_subtasks(child_session_id);
+
+CREATE TABLE IF NOT EXISTS product_subtask_attempts (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    attempt_no INTEGER NOT NULL CHECK(attempt_no > 0),
+    kind TEXT NOT NULL,
+    child_session_id TEXT NOT NULL,
+    job_id TEXT,
+    run_id TEXT,
+    status TEXT NOT NULL,
+    idempotency_key TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    result_text TEXT,
+    usage_json TEXT,
+    files_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT,
+    UNIQUE(task_id, attempt_no),
+    UNIQUE(task_id, idempotency_key),
+    FOREIGN KEY(task_id) REFERENCES product_subtasks(task_id)
+        ON DELETE CASCADE,
+    FOREIGN KEY(child_session_id) REFERENCES product_sessions(product_session_id)
+        ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_product_subtask_attempts_child
+    ON product_subtask_attempts(child_session_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_product_subtask_attempts_run
+    ON product_subtask_attempts(run_id);
+
+"#;
+
 const MIGRATION_002: &str = r#"
 ALTER TABLE product_preferences
 ADD COLUMN revision INTEGER NOT NULL DEFAULT 0
@@ -993,6 +1096,8 @@ fn apply_migrations(
     apply_migration_023(connection)?;
     apply_migration_024(connection)?;
     apply_migration_025(connection)?;
+    apply_migration_026(connection)?;
+    apply_migration_027(connection)?;
     Ok(())
 }
 
@@ -1840,6 +1945,107 @@ fn apply_migration_025(connection: &mut Connection) -> Result<(), ProductStoreEr
         .map_err(|_| database_error(true))?;
     transaction.commit().map_err(|_| database_error(true))?;
     Ok(())
+}
+
+fn apply_migration_026(connection: &mut Connection) -> Result<(), ProductStoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| database_error(true))?;
+    if migration_is_applied(&transaction, 26)? {
+        transaction.commit().map_err(|_| database_error(true))?;
+        return Ok(());
+    }
+    if table_exists(&transaction, "product_sessions")? {
+        transaction
+            .execute_batch(MIGRATION_026)
+            .map_err(|_| database_error(true))?;
+    }
+    transaction
+        .execute(
+            "INSERT INTO product_schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
+            params![26, "agent_collaboration", super::repository::now_rfc3339()],
+        )
+        .map_err(|_| database_error(true))?;
+    transaction.commit().map_err(|_| database_error(true))?;
+    Ok(())
+}
+
+const MIGRATION_027: &str = r#"
+CREATE TABLE IF NOT EXISTS product_collaboration_sessions (
+    child_session_id TEXT PRIMARY KEY,
+    FOREIGN KEY(child_session_id) REFERENCES product_sessions(product_session_id)
+        ON DELETE CASCADE
+);
+INSERT OR IGNORE INTO product_collaboration_sessions(child_session_id)
+SELECT child_session_id FROM product_subtask_attempts;
+"#;
+
+fn apply_migration_027(connection: &mut Connection) -> Result<(), ProductStoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| database_error(true))?;
+    if migration_is_applied(&transaction, 27)? {
+        transaction.commit().map_err(|_| database_error(true))?;
+        return Ok(());
+    }
+    if table_exists(&transaction, "product_sessions")? {
+        transaction
+            .execute_batch(MIGRATION_027)
+            .map_err(|_| database_error(true))?;
+    }
+    transaction
+        .execute(
+            "INSERT INTO product_schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
+            params![
+                27,
+                "collaboration_child_sessions",
+                super::repository::now_rfc3339()
+            ],
+        )
+        .map_err(|_| database_error(true))?;
+    transaction.commit().map_err(|_| database_error(true))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod collaboration_migration_tests {
+    use super::{ProductDatabase, apply_migration_027, table_exists};
+
+    #[test]
+    fn child_session_visibility_migration_upgrades_and_replays_idempotently() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("product.sqlite");
+        let database = ProductDatabase::new(path, 5_000).unwrap();
+        database.initialize().unwrap();
+        let mut connection = database.connect().unwrap();
+        connection
+            .execute_batch(
+                "DROP TABLE product_collaboration_sessions;
+                 DELETE FROM product_schema_migrations WHERE version=27;",
+            )
+            .unwrap();
+        assert!(!table_exists(&connection, "product_collaboration_sessions").unwrap());
+        apply_migration_027(&mut connection).unwrap();
+        assert!(table_exists(&connection, "product_collaboration_sessions").unwrap());
+        let version_count: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM product_schema_migrations WHERE version=27",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(version_count, 1);
+        apply_migration_027(&mut connection).unwrap();
+        assert!(table_exists(&connection, "product_collaboration_sessions").unwrap());
+        let after_replay: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM product_schema_migrations WHERE version=27",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(after_replay, 1);
+    }
 }
 
 fn reconcile_productization_schema(
