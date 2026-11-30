@@ -170,6 +170,7 @@ pub(crate) struct ToolTurnContext<'a> {
     /// Durable artifact authority for this run, passed to every tool so a
     /// rich result can retain its payloads.
     pub tool_artifacts: Option<Arc<ToolArtifactStore>>,
+    pub session_evidence: Option<rove_state::state::session_evidence::SessionEvidenceSource>,
     pub agent_profile: Option<Arc<AgentRuntimeProfile>>,
     pub run_mode: rove_foundation::types::RunMode,
     /// Live model client, present whenever the engine has one at run time.
@@ -323,6 +324,11 @@ impl<'a> ToolTurnContext<'a> {
             self.tool_artifacts.clone(),
             self.run_mode,
         );
+        if self.subagent_depth == 0
+            && let Some(source) = &self.session_evidence
+        {
+            tool_context = tool_context.with_extension(Arc::new(source.clone()));
+        }
         if let Some(spawner) = self.build_subrun_spawner(call.call_id, subagent_events) {
             let spawner: Arc<dyn SubRunSpawn> = Arc::new(spawner);
             tool_context = tool_context.with_extension(Arc::new(spawner));
@@ -973,6 +979,7 @@ mod tests {
             hooks: HookRegistry::default(),
             cancel_token: CancellationToken::new(),
             tool_artifacts: None,
+            session_evidence: None,
             agent_profile: None,
             run_mode: rove_foundation::types::RunMode::Normal,
             model: None,
@@ -1018,6 +1025,7 @@ mod tests {
             hooks: HookRegistry::default(),
             cancel_token: CancellationToken::new(),
             tool_artifacts: None,
+            session_evidence: None,
             agent_profile: None,
             run_mode: rove_foundation::types::RunMode::Normal,
             model: None,
@@ -1060,6 +1068,7 @@ mod tests {
             hooks: HookRegistry::default(),
             cancel_token: CancellationToken::new(),
             tool_artifacts: None,
+            session_evidence: None,
             agent_profile: None,
             run_mode: rove_foundation::types::RunMode::Normal,
             model: None,
@@ -1113,6 +1122,7 @@ mod tests {
             hooks: HookRegistry::default(),
             cancel_token: CancellationToken::new(),
             tool_artifacts: Some(Arc::clone(&store)),
+            session_evidence: None,
             agent_profile: None,
             run_mode: rove_foundation::types::RunMode::Normal,
             model: None,

@@ -46,6 +46,8 @@ mod recovery;
 mod request_input_tool;
 #[path = "review.rs"]
 mod review;
+#[path = "session_evidence.rs"]
+mod session_evidence;
 #[path = "stress.rs"]
 mod stress;
 #[path = "tool_safety.rs"]

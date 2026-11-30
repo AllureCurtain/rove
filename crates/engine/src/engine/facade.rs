@@ -1243,6 +1243,11 @@ impl Engine {
                     workspace: &self.workspace,
                     environment: self.environment.clone(),
                     memory_paths: &self.memory_paths,
+                    session_evidence: trace_writer.as_ref().map(|_| {
+                        rove_state::state::session_evidence::SessionEvidenceSource::new(
+                            self.workspace.clone(), self.memory_paths.durable_dir.clone(), session_id, run_id,
+                        )
+                    }),
                     session_id,
                     max_steps: self.config.max_steps,
                     execution_policy: execution_policy.clone(),

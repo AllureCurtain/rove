@@ -56,6 +56,7 @@ futures = "0.3.32"
 globset = "0.4.20"
 ignore = "0.4.23"
 keyring = "4.1.6"
+libc = "0.2"
 insta = "1"
 pretty_assertions = "1"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29", "unstable-rendered-line-info"] }

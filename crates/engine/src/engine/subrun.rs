@@ -322,6 +322,7 @@ impl SubagentKernelHost {
             hooks: self.approval.hooks.clone(),
             cancel_token,
             tool_artifacts: self.services.tool_artifacts.clone(),
+            session_evidence: None,
             agent_profile: None,
             run_mode: self.approval.run_mode,
             // No model on the child's own tool context: even if the child

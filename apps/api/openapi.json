@@ -4775,6 +4775,9 @@
             "minimum": 0,
             "type": "integer"
           },
+          "session_retrieval": {
+            "type": "boolean"
+          },
           "tool_retrieval": {
             "type": "boolean"
           }
@@ -11931,6 +11934,13 @@
           },
           "model_proposals": {
             "type": "boolean"
+          },
+          "session_retrieval": {
+            "description": "Omission preserves this purpose for compatibility with older operators.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "tool_retrieval": {
             "type": "boolean"

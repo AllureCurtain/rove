@@ -26,6 +26,7 @@ use rove_tools::memory::{
 use rove_tools::repository::RepositoryMapTool;
 use rove_tools::request_input::RequestInputTool;
 use rove_tools::search::SearchCodeTool;
+use rove_tools::session_evidence::{SessionReadTool, SessionSearchTool};
 use rove_tools::shell::{
     ShellOutputTool, ShellPolicy, ShellPtyTool, ShellTerminateTool, ShellTool,
 };
@@ -65,6 +66,8 @@ pub fn tool_registry_with_shell_policy(
     registry.register(Box::new(ResolveToolArtifactTool));
     registry.register(Box::new(ReadMemoryTopicTool::new()));
     registry.register(Box::new(SearchMemoryTool::new()));
+    registry.register(Box::new(SessionSearchTool));
+    registry.register(Box::new(SessionReadTool));
     registry.register(Box::new(SaveMemoryTool::new()));
     registry.register(Box::new(UpdateMemoryIndexTool::new()));
     registry.register(Box::new(RequestInputTool));

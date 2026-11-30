@@ -2585,6 +2585,21 @@ async fn product_memory_permissions_are_revisioned_and_legacy_is_explicitly_unma
     let other: serde_json::Value = decode_json(get_response(&app, &other_url).await).await;
     assert!(other["permissions"].is_null());
     assert!(!other_root.path().join("platform-memory").exists());
+    let grant_session = serde_json::json!({"expected_revision":1,"automatic_recall":true,"tool_retrieval":false,"model_proposals":true,"session_retrieval":true});
+    let granted = request_json(&app, "PUT", &url, grant_session).await;
+    assert_eq!(granted.status(), StatusCode::OK);
+    let granted: serde_json::Value = decode_json(granted).await;
+    assert_eq!(granted["permissions"]["session_retrieval"], true);
+    let old_operator = serde_json::json!({"expected_revision":2,"automatic_recall":false,"tool_retrieval":false,"model_proposals":false});
+    let preserved = request_json(&app, "PUT", &url, old_operator).await;
+    assert_eq!(preserved.status(), StatusCode::OK);
+    let preserved: serde_json::Value = decode_json(preserved).await;
+    assert_eq!(preserved["permissions"]["revision"], 3);
+    assert_eq!(preserved["permissions"]["session_retrieval"], true);
+    let revoked = request_json(&app,"PUT",&url,serde_json::json!({"expected_revision":3,"automatic_recall":false,"tool_retrieval":false,"model_proposals":false,"session_retrieval":false})).await;
+    assert_eq!(revoked.status(), StatusCode::OK);
+    let revoked: serde_json::Value = decode_json(revoked).await;
+    assert_eq!(revoked["permissions"]["session_retrieval"], false);
 }
 
 #[tokio::test]
@@ -2612,11 +2627,14 @@ async fn product_memory_permissions_reject_invalid_requests_and_unsafe_storage()
     oversized_revision["expected_revision"] = u64::MAX.into();
     let mut invalid_boolean = valid.clone();
     invalid_boolean["model_proposals"] = "private-canary".into();
+    let mut invalid_session = valid.clone();
+    invalid_session["session_retrieval"] = "private-canary".into();
     for invalid in [
         serde_json::json!({}),
         unknown,
         oversized_revision,
         invalid_boolean,
+        invalid_session,
     ] {
         let response = request_json(&app, "PUT", &url, invalid).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);

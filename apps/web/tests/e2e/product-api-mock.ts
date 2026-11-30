@@ -85,7 +85,7 @@ export interface MockProductApiOptions {
   transcripts?: Record<string, MockTranscript>;
   providerProfiles?: MockProviderProfileSeed[];
   memoryTopics?: Record<string, ProductMemoryTopicContentResponse>;
-  memoryPermissions?: { revision: number; automatic_recall: boolean; tool_retrieval: boolean; model_proposals: boolean } | null;
+  memoryPermissions?: { revision: number; automatic_recall: boolean; tool_retrieval: boolean; model_proposals: boolean; session_retrieval: boolean } | null;
   memoryMutationFailures?: number;
   mcpServers?: Record<string, ProductMcpServerConfig[]>;
   mcpHealth?: Record<string, ProductMcpHealthSnapshot[]>;
@@ -237,7 +237,7 @@ export interface MockProductApiState {
     expectedRevision?: string;
   }>;
   memoryTopics: Record<string, ProductMemoryTopicContentResponse>;
-  memoryPermissions: { revision: number; automatic_recall: boolean; tool_retrieval: boolean; model_proposals: boolean } | null;
+  memoryPermissions: { revision: number; automatic_recall: boolean; tool_retrieval: boolean; model_proposals: boolean; session_retrieval: boolean } | null;
   memoryPermissionRequests: unknown[];
   memoryWorkspaceRequests: Array<string | null>;
   memoryMutationRequests: number;
@@ -450,7 +450,7 @@ export async function installMockProductApi(
     providerCatalogRevision: initialProviderCatalogRevision,
     providerProfileMutationRequests: [],
     memoryTopics: structuredClone(options.memoryTopics ?? {}),
-    memoryPermissions: structuredClone(options.memoryPermissions === undefined ? { revision: 0, automatic_recall: false, tool_retrieval: false, model_proposals: false } : options.memoryPermissions),
+    memoryPermissions: structuredClone(options.memoryPermissions === undefined ? { revision: 0, automatic_recall: false, tool_retrieval: false, model_proposals: false, session_retrieval: false } : options.memoryPermissions),
     memoryPermissionRequests: [],
     memoryWorkspaceRequests: [],
     memoryMutationRequests: 0,
@@ -2299,12 +2299,12 @@ export async function installMockProductApi(
         return json(route, { code: "product_not_found", error: "product workspace was not found" }, 404);
       }
       if (method === "PUT") {
-        const request = route.request().postDataJSON() as { expected_revision: number; automatic_recall: boolean; tool_retrieval: boolean; model_proposals: boolean };
+        const request = route.request().postDataJSON() as { expected_revision: number; automatic_recall: boolean; tool_retrieval: boolean; model_proposals: boolean; session_retrieval: boolean };
         state.memoryPermissionRequests.push(request);
         if (!state.memoryPermissions || request.expected_revision !== state.memoryPermissions.revision) {
           return json(route, { code: "product_memory_conflict", error: "memory permissions changed" }, 409);
         }
-        state.memoryPermissions = { revision: state.memoryPermissions.revision + 1, automatic_recall: request.automatic_recall, tool_retrieval: request.tool_retrieval, model_proposals: request.model_proposals };
+        state.memoryPermissions = { revision: state.memoryPermissions.revision + 1, automatic_recall: request.automatic_recall, tool_retrieval: request.tool_retrieval, model_proposals: request.model_proposals, session_retrieval: request.session_retrieval ?? state.memoryPermissions.session_retrieval };
       }
       return json(route, { permissions: state.memoryPermissions });
     }

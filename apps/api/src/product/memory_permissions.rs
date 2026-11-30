@@ -74,6 +74,7 @@ pub(crate) async fn set_memory_permissions(
             request.automatic_recall,
             request.tool_retrieval,
             request.model_proposals,
+            request.session_retrieval,
         )
     })
     .await
@@ -109,5 +110,6 @@ fn product_permissions(permissions: permissions::MemoryPermissions) -> ProductMe
         permissions.automatic_recall,
         permissions.tool_retrieval,
         permissions.model_proposals,
+        permissions.session_retrieval,
     )
 }

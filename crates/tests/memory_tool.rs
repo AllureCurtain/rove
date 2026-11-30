@@ -43,7 +43,8 @@ async fn sqlite_memory_tools_obey_separate_proposal_and_retrieval_permissions() 
         .await
         .unwrap_err();
     assert_eq!(denied.error_code(), "permission_denied");
-    rove_state::memory::permissions::set_permissions(&directory, 0, false, false, true).unwrap();
+    rove_state::memory::permissions::set_permissions(&directory, 0, false, false, true, None)
+        .unwrap();
     SaveMemoryTool::new().execute(proposal, &ctx).await.unwrap();
 
     let query = serde_json::json!({"query":"Aurora"});
@@ -58,7 +59,8 @@ async fn sqlite_memory_tools_obey_separate_proposal_and_retrieval_permissions() 
         .unwrap_err();
     assert_eq!(denied.error_code(), "permission_denied");
 
-    rove_state::memory::permissions::set_permissions(&directory, 1, false, true, false).unwrap();
+    rove_state::memory::permissions::set_permissions(&directory, 1, false, true, false, None)
+        .unwrap();
     let search = SearchMemoryTool::new()
         .execute(query.clone(), &ctx)
         .await
@@ -70,7 +72,8 @@ async fn sqlite_memory_tools_obey_separate_proposal_and_retrieval_permissions() 
             .await
             .is_ok()
     );
-    rove_state::memory::permissions::set_permissions(&directory, 2, false, false, false).unwrap();
+    rove_state::memory::permissions::set_permissions(&directory, 2, false, false, false, None)
+        .unwrap();
     let denied = SearchMemoryTool::new()
         .execute(query, &ctx)
         .await
@@ -91,7 +94,8 @@ async fn sqlite_tools_and_product_reads_share_confirmation_deletion_and_repair()
     let workspace = Workspace::detect(tmp.path()).unwrap();
     let directory = workspace.state_dir.join("memory");
     store::migrate_memory(&directory, true).unwrap();
-    rove_state::memory::permissions::set_permissions(&directory, 0, true, true, true).unwrap();
+    rove_state::memory::permissions::set_permissions(&directory, 0, true, true, true, None)
+        .unwrap();
     let mut registry = ToolRegistry::new();
     registry.register(Box::new(SaveMemoryTool::new()));
     registry.register(Box::new(SearchMemoryTool::new()));

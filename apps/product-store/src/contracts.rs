@@ -2031,6 +2031,8 @@ pub struct ProductMemoryPermissions {
     pub automatic_recall: bool,
     pub tool_retrieval: bool,
     pub model_proposals: bool,
+    #[serde(default)]
+    pub session_retrieval: bool,
 }
 
 impl ProductMemoryPermissions {
@@ -2039,12 +2041,14 @@ impl ProductMemoryPermissions {
         automatic_recall: bool,
         tool_retrieval: bool,
         model_proposals: bool,
+        session_retrieval: bool,
     ) -> Self {
         Self {
             revision,
             automatic_recall,
             tool_retrieval,
             model_proposals,
+            session_retrieval,
         }
     }
 }
@@ -2071,6 +2075,9 @@ pub struct UpdateProductMemoryPermissionsRequest {
     pub automatic_recall: bool,
     pub tool_retrieval: bool,
     pub model_proposals: bool,
+    /// Omission preserves this purpose for compatibility with older operators.
+    #[serde(default)]
+    pub session_retrieval: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

@@ -399,6 +399,17 @@ struct EventSnapshotMetadata {
     event_json_bytes: usize,
 }
 
+fn session_evidence_query(exact_run: bool) -> &'static str {
+    if exact_run {
+        "SELECT run_id,session_id,job_id,status,run_dir,trace_path,task_state_path,report_path,last_event_seq
+         FROM runs WHERE session_id=?1 AND run_id=?2 LIMIT ?3"
+    } else {
+        "SELECT run_id,session_id,job_id,status,run_dir,trace_path,task_state_path,report_path,last_event_seq
+         FROM runs INDEXED BY idx_runs_session_started WHERE session_id=?1 AND ?2 IS NULL
+         ORDER BY started_at DESC,run_id DESC LIMIT ?3"
+    }
+}
+
 impl StateIndex {
     pub fn new(state_dir: &Path) -> Self {
         Self::with_path(
@@ -1100,6 +1111,31 @@ impl StateIndex {
             records.push(row.map_err(io_other)?);
         }
         Ok(records)
+    }
+
+    /// Bounded identity selection for session evidence; paths are not evidence authority.
+    pub fn session_evidence_runs(
+        &self,
+        session_id: SessionId,
+        run_id: Option<RunId>,
+        limit: usize,
+    ) -> std::io::Result<Vec<RunIndexRecord>> {
+        let conn = self.connect_read_only()?;
+        let mut statement = conn
+            .prepare(session_evidence_query(run_id.is_some()))
+            .map_err(io_other)?;
+        statement
+            .query_map(
+                params![
+                    session_id.to_string(),
+                    run_id.map(|id| id.to_string()),
+                    limit.clamp(1, 33) as i64
+                ],
+                run_record_from_row,
+            )
+            .map_err(io_other)?
+            .map(|row| row.map_err(io_other))
+            .collect()
     }
 
     pub async fn run_records_for_job_async(
@@ -3208,6 +3244,49 @@ fn io_other(err: rusqlite::Error) -> std::io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_evidence_exact_and_missing_ids_use_a_unique_seek_instead_of_a_session_scan() {
+        let (_temp, index, session, _, run_id) = indexed_run();
+        let connection = index.connect_read_only().unwrap();
+        for id in [run_id, RunId::new()] {
+            let plan: String = connection
+                .query_row(
+                    &format!("EXPLAIN QUERY PLAN {}", session_evidence_query(true)),
+                    params![session.to_string(), id.to_string(), 1],
+                    |row| row.get(3),
+                )
+                .unwrap();
+            assert!(plan.contains("run_id=?"), "{plan}");
+            assert!(!plan.contains("SCAN"), "{plan}");
+        }
+        let plan: String = connection
+            .query_row(
+                &format!("EXPLAIN QUERY PLAN {}", session_evidence_query(false)),
+                params![session.to_string(), Option::<String>::None, 33],
+                |row| row.get(3),
+            )
+            .unwrap();
+        assert!(plan.contains("idx_runs_session_started"), "{plan}");
+        assert!(
+            index
+                .session_evidence_runs(session, Some(RunId::new()), 1)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            index
+                .session_evidence_runs(SessionId::new(), Some(run_id), 1)
+                .unwrap()
+                .is_empty()
+        );
+        index
+            .connect()
+            .unwrap()
+            .execute_batch("DROP INDEX idx_runs_session_started")
+            .unwrap();
+        assert!(index.session_evidence_runs(session, None, 1).is_err());
+    }
 
     #[tokio::test]
     async fn session_history_index_migrates_v5_without_changing_runs() {

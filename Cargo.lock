@@ -4668,6 +4668,7 @@ dependencies = [
  "chrono",
  "fs2",
  "insta",
+ "libc",
  "rove-agents",
  "rove-core",
  "rove-foundation",

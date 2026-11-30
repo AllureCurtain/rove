@@ -70,9 +70,9 @@ def main():
         checks.append("two-process apply is idempotent; views repair")
 
         initial_permissions = run("permissions")
-        assert initial_permissions == {"revision": 0, "automatic_recall": False, "tool_retrieval": False, "model_proposals": False}
+        assert initial_permissions == {"revision": 0, "automatic_recall": False, "tool_retrieval": False, "model_proposals": False, "session_retrieval": False}
         granted = run("set-permissions", "--expected-revision", "0", "--automatic-recall", "true", "--tool-retrieval", "true", "--model-proposals", "false")
-        assert granted == {"revision": 1, "automatic_recall": True, "tool_retrieval": True, "model_proposals": False}
+        assert granted == {"revision": 1, "automatic_recall": True, "tool_retrieval": True, "model_proposals": False, "session_retrieval": False}
         run("set-permissions", "--expected-revision", "0", "--automatic-recall", "false", "--tool-retrieval", "false", "--model-proposals", "false", success=False)
         assert run("permissions") == granted
         checks.append("purpose grants are operator-owned and stale revisions cannot undo changes")
@@ -114,6 +114,17 @@ def main():
         assert (custom / "memory.sqlite").is_file()
         assert run("status", trusted=True)["status"]["topics"] == 1
         checks.append("explicit project trust selects the runtime memory directory")
+
+        session_grant = run("set-permissions", "--expected-revision", "0", "--automatic-recall", "false", "--tool-retrieval", "false", "--model-proposals", "false", "--session-retrieval", "true", trusted=True)
+        assert session_grant["session_retrieval"] and session_grant["revision"] == 1
+        assert run("set-permissions", "--expected-revision", "1", "--automatic-recall", "false", "--tool-retrieval", "false", "--model-proposals", "false", trusted=True) == session_grant
+        assert not run("set-permissions", "--expected-revision", "1", "--automatic-recall", "false", "--tool-retrieval", "false", "--model-proposals", "false", "--session-retrieval", "false", trusted=True)["session_retrieval"]
+        with sqlite3.connect(custom / "memory.sqlite") as connection:
+            connection.executescript("ALTER TABLE memory_permissions DROP COLUMN session_retrieval; PRAGMA user_version=2;")
+        assert run("migrate", trusted=True)["schema_upgrade_required"]
+        run("migrate", "--apply", trusted=True)
+        assert run("permissions", trusted=True) == {**initial_permissions, "revision": 2}
+        checks.append("session evidence grant is independent; older CLI preserves it; v2 upgrades keep existing revision and add default deny")
 
         with sqlite3.connect(custom / "memory.sqlite") as connection:
             connection.executescript("DROP TABLE memory_permissions; PRAGMA user_version=1;")

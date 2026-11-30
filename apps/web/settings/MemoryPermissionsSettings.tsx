@@ -6,7 +6,7 @@ import { useCopy } from "../copy/CopyProvider";
 import type { ProductMemoryPermissions } from "./settings-platform-api-types";
 import type { SettingsPlatformClient } from "./settings-platform-client";
 
-const PURPOSES = ["automatic_recall", "tool_retrieval", "model_proposals"] as const;
+const PURPOSES = ["automatic_recall", "tool_retrieval", "model_proposals", "session_retrieval"] as const;
 
 export function MemoryPermissionsSettings({ client, workspaceId }: {
   client: SettingsPlatformClient;
@@ -45,6 +45,7 @@ export function MemoryPermissionsSettings({ client, workspaceId }: {
         automatic_recall: permissions.automatic_recall,
         tool_retrieval: permissions.tool_retrieval,
         model_proposals: permissions.model_proposals,
+        session_retrieval: permissions.session_retrieval ?? false,
         expected_revision: permissions.revision,
         [purpose]: allowed,
       });
@@ -74,7 +75,7 @@ export function MemoryPermissionsSettings({ client, workspaceId }: {
           {PURPOSES.map((purpose) => (
             <div className="memory-permission-row" key={purpose}>
               <label>
-                <input type="checkbox" checked={permissions[purpose]} disabled={status !== "ready"} onChange={(event) => void update(purpose, event.target.checked)} />
+                <input type="checkbox" checked={Boolean(permissions[purpose])} disabled={status !== "ready"} onChange={(event) => void update(purpose, event.target.checked)} />
                 {t(`memory.permission_${purpose}`)}
               </label>
             </div>

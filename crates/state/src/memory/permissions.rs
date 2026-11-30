@@ -15,6 +15,8 @@ pub struct MemoryPermissions {
     pub automatic_recall: bool,
     pub tool_retrieval: bool,
     pub model_proposals: bool,
+    #[serde(default)]
+    pub session_retrieval: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -22,18 +24,20 @@ pub enum MemoryPurpose {
     AutomaticRecall,
     ToolRetrieval,
     ModelProposals,
+    SessionRetrieval,
 }
 
 impl MemoryStore {
     pub fn permissions(&self) -> std::io::Result<MemoryPermissions> {
         self.connection.query_row(
-            "SELECT revision,automatic_recall,tool_retrieval,model_proposals FROM memory_permissions WHERE singleton=1",
+            "SELECT revision,automatic_recall,tool_retrieval,model_proposals,session_retrieval FROM memory_permissions WHERE singleton=1",
             [],
             |row| Ok(MemoryPermissions {
                 revision: row.get(0)?,
                 automatic_recall: row.get(1)?,
                 tool_retrieval: row.get(2)?,
                 model_proposals: row.get(3)?,
+                session_retrieval: row.get(4)?,
             }),
         ).map_err(store::database_error)
     }
@@ -44,6 +48,7 @@ impl MemoryStore {
             MemoryPurpose::AutomaticRecall => permissions.automatic_recall,
             MemoryPurpose::ToolRetrieval => permissions.tool_retrieval,
             MemoryPurpose::ModelProposals => permissions.model_proposals,
+            MemoryPurpose::SessionRetrieval => permissions.session_retrieval,
         };
         if !allowed {
             return Err(Error::new(
@@ -61,6 +66,7 @@ impl MemoryStore {
         automatic_recall: bool,
         tool_retrieval: bool,
         model_proposals: bool,
+        session_retrieval: Option<bool>,
     ) -> std::io::Result<MemoryPermissions> {
         if expected_revision > i64::MAX as u64 {
             return Err(Error::new(
@@ -69,19 +75,24 @@ impl MemoryStore {
             ));
         }
         let current = self.permissions()?;
+        let session_retrieval = session_retrieval.unwrap_or(current.session_retrieval);
         if expected_revision != current.revision {
             return Err(Error::new(
                 ErrorKind::AlreadyExists,
                 "memory permissions changed; reload before updating",
             ));
         }
-        if (automatic_recall, tool_retrieval, model_proposals)
-            == (
-                current.automatic_recall,
-                current.tool_retrieval,
-                current.model_proposals,
-            )
-        {
+        if (
+            automatic_recall,
+            tool_retrieval,
+            model_proposals,
+            session_retrieval,
+        ) == (
+            current.automatic_recall,
+            current.tool_retrieval,
+            current.model_proposals,
+            current.session_retrieval,
+        ) {
             return Ok(current);
         }
         let tx = self
@@ -89,8 +100,8 @@ impl MemoryStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(store::database_error)?;
         let changed = tx.execute(
-            "UPDATE memory_permissions SET revision=revision+1,automatic_recall=?1,tool_retrieval=?2,model_proposals=?3 WHERE singleton=1 AND revision=?4 AND revision<9223372036854775807",
-            params![automatic_recall, tool_retrieval, model_proposals, expected_revision],
+            "UPDATE memory_permissions SET revision=revision+1,automatic_recall=?1,tool_retrieval=?2,model_proposals=?3,session_retrieval=?4 WHERE singleton=1 AND revision=?5 AND revision<9223372036854775807",
+            params![automatic_recall, tool_retrieval, model_proposals, session_retrieval, expected_revision],
         ).map_err(store::database_error)?;
         if changed != 1 {
             return Err(Error::new(
@@ -126,6 +137,7 @@ pub fn set_permissions(
     automatic_recall: bool,
     tool_retrieval: bool,
     model_proposals: bool,
+    session_retrieval: Option<bool>,
 ) -> std::io::Result<MemoryPermissions> {
     let _guard = management::management_guard()?;
     if !store::sqlite_memory_enabled(directory)? {
@@ -139,5 +151,6 @@ pub fn set_permissions(
         automatic_recall,
         tool_retrieval,
         model_proposals,
+        session_retrieval,
     )
 }

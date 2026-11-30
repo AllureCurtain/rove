@@ -16,6 +16,7 @@ const denied: ProductMemoryPermissions = {
   automatic_recall: false,
   tool_retrieval: false,
   model_proposals: false,
+  session_retrieval: false,
 };
 
 function deferred<T>() {
@@ -65,6 +66,17 @@ function controls() {
 }
 
 describe("MemoryPermissionsSettings", () => {
+  it("changes current-session evidence independently from durable memory grants", async () => {
+    const setMemoryPermissions = vi.fn(async () => ({ permissions: { ...denied, revision: 1, session_retrieval: true } }));
+    await render(clientWith({ setMemoryPermissions }));
+    await act(async () => { controls()[3].click(); });
+    expect(setMemoryPermissions).toHaveBeenCalledExactlyOnceWith("workspace-1", {
+      expected_revision: 0, automatic_recall: false, tool_retrieval: false,
+      model_proposals: false, session_retrieval: true,
+    });
+    expect(controls().map((control) => control.checked)).toEqual([false, false, false, true]);
+  });
+
   it("waits for authoritative grants and labels legacy storage as unmanaged", async () => {
     const response = deferred<ProductMemoryPermissionsResponse>();
     const client = clientWith({ getMemoryPermissions: vi.fn(() => response.promise) });
@@ -83,7 +95,7 @@ describe("MemoryPermissionsSettings", () => {
     const response = deferred<ProductMemoryPermissionsResponse>();
     const setMemoryPermissions = vi.fn(() => response.promise);
     await render(clientWith({ setMemoryPermissions }));
-    expect(controls().map((control) => control.checked)).toEqual([false, false, false]);
+    expect(controls().map((control) => control.checked)).toEqual([false, false, false, false]);
 
     await act(async () => { controls()[2].click(); });
     expect(setMemoryPermissions).toHaveBeenCalledExactlyOnceWith("workspace-1", {
@@ -91,15 +103,16 @@ describe("MemoryPermissionsSettings", () => {
       automatic_recall: false,
       tool_retrieval: false,
       model_proposals: true,
+      session_retrieval: false,
     });
     expect(controls().every((control) => control.disabled)).toBe(true);
-    expect(controls().map((control) => control.checked)).toEqual([false, false, false]);
+    expect(controls().map((control) => control.checked)).toEqual([false, false, false, false]);
     expect(container.textContent).toContain("正在保存授权");
 
     await act(async () => {
       response.resolve({ permissions: { ...denied, revision: 1, model_proposals: true } });
     });
-    expect(controls().map((control) => control.checked)).toEqual([false, false, true]);
+    expect(controls().map((control) => control.checked)).toEqual([false, false, true, false]);
     expect(controls().every((control) => !control.disabled)).toBe(true);
   });
 
@@ -137,20 +150,21 @@ describe("MemoryPermissionsSettings", () => {
       automatic_recall: true,
       tool_retrieval: false,
       model_proposals: false,
+  session_retrieval: false,
     }]);
 
     await act(async () => {
       oldSave.resolve({ permissions: { ...denied, revision: 1, model_proposals: true } });
     });
     expect(controls().every((control) => control.disabled)).toBe(true);
-    expect(controls().map((control) => control.checked)).toEqual([false, false, false]);
+    expect(controls().map((control) => control.checked)).toEqual([false, false, false, false]);
     await act(async () => { controls()[2].click(); });
     expect(setMemoryPermissions).toHaveBeenCalledTimes(2);
 
     await act(async () => {
       newSave.resolve({ permissions: { ...denied, revision: 9, automatic_recall: true } });
     });
-    expect(controls().map((control) => control.checked)).toEqual([true, false, false]);
+    expect(controls().map((control) => control.checked)).toEqual([true, false, false, false]);
     expect(controls().every((control) => !control.disabled)).toBe(true);
   });
 
@@ -167,7 +181,7 @@ describe("MemoryPermissionsSettings", () => {
     expect(setMemoryPermissions).toHaveBeenCalledTimes(1);
 
     await act(async () => { container.querySelector<HTMLButtonElement>("button")!.click(); });
-    expect(controls().map((control) => control.checked)).toEqual([false, true, false]);
+    expect(controls().map((control) => control.checked)).toEqual([false, true, false, false]);
     expect(controls().every((control) => !control.disabled)).toBe(true);
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
@@ -182,7 +196,7 @@ describe("MemoryPermissionsSettings", () => {
     expect(controls()).toHaveLength(0);
 
     await act(async () => { container.querySelector<HTMLButtonElement>("button")!.click(); });
-    expect(controls()).toHaveLength(3);
+    expect(controls()).toHaveLength(4);
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 });

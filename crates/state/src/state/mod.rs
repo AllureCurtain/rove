@@ -8,6 +8,7 @@ pub mod reconcile;
 pub mod report;
 pub mod resume;
 pub mod reverse_trace_scanner;
+pub mod session_evidence;
 pub mod store;
 pub mod tool_artifacts;
 pub mod trace;

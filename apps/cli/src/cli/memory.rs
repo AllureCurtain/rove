@@ -30,12 +30,14 @@ pub fn run(cwd: Option<String>, trust_project: bool, command: MemoryCommand) -> 
             automatic_recall,
             tool_retrieval,
             model_proposals,
+            session_retrieval,
         } => serde_json::to_value(permissions::set_permissions(
             &directory,
             expected_revision,
             automatic_recall,
             tool_retrieval,
             model_proposals,
+            session_retrieval,
         )?)?,
         MemoryCommand::Migrate { apply } => {
             serde_json::to_value(store::migrate_memory(&directory, apply)?)?

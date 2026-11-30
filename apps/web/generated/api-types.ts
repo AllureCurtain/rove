@@ -3207,6 +3207,7 @@ export interface components {
             model_proposals: boolean;
             /** Format: int64 */
             revision: number;
+            session_retrieval?: boolean;
             tool_retrieval: boolean;
         };
         /** @description `None` identifies legacy Markdown storage, which has no purpose enforcement. */
@@ -5446,6 +5447,8 @@ export interface components {
             /** Format: int64 */
             expected_revision: number;
             model_proposals: boolean;
+            /** @description Omission preserves this purpose for compatibility with older operators. */
+            session_retrieval?: boolean | null;
             tool_retrieval: boolean;
         };
         UpdateProductMemoryTopicRequest: {

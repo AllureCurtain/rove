@@ -22,7 +22,7 @@ fn initialized() -> (tempfile::TempDir, PathBuf) {
     let temp = tempfile::TempDir::new().unwrap();
     let directory = temp.path().join("memory");
     migrate_memory(&directory, true).unwrap();
-    super::super::permissions::set_permissions(&directory, 0, true, true, true).unwrap();
+    super::super::permissions::set_permissions(&directory, 0, true, true, true, None).unwrap();
     (temp, directory)
 }
 
@@ -73,7 +73,7 @@ fn preview_is_read_only_and_apply_preserves_legacy_admission_and_tombstones() {
     assert!(!directory.join(AUTHORITY_MARKER).exists());
     assert!(migrate_memory(&directory, true).unwrap().applied);
     assert!(migrate_memory(&directory, true).unwrap().already_enabled);
-    super::super::permissions::set_permissions(&directory, 0, true, true, true).unwrap();
+    super::super::permissions::set_permissions(&directory, 0, true, true, true, None).unwrap();
     let store = MemoryStore::open(&directory).unwrap();
     assert_eq!(store.status().unwrap().topics, 3);
     assert_eq!(store.status().unwrap().tombstones, 1);
@@ -294,7 +294,7 @@ fn full_text_search_crosses_navigation_limit_and_handles_cjk_without_fts_syntax_
     )
     .unwrap();
     migrate_memory(&directory, true).unwrap();
-    super::super::permissions::set_permissions(&directory, 0, true, true, true).unwrap();
+    super::super::permissions::set_permissions(&directory, 0, true, true, true, None).unwrap();
     let store = MemoryStore::open(&directory).unwrap();
     assert_eq!(search(&store, "数据库", false)[0].slug, "zz-database");
     assert_eq!(search(&store, "Postgres", false)[0].slug, "zz-database");

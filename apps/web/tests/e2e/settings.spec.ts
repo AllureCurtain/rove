@@ -483,6 +483,16 @@ test("memory management, runtime health, and critical shortcuts are live", async
   await proposalPermission.click();
   await expect.poll(() => api.memoryPermissions?.model_proposals).toBe(false);
   expect(api.memoryPermissionRequests.map((request) => (request as { expected_revision: number }).expected_revision)).toEqual([0, 1, 2, 3]);
+  const sessionPermission = page.getByLabel("允许模型检索和读取当前会话的证据，不包含其他会话或分叉来源会话。");
+  await expect(sessionPermission).not.toBeChecked();
+  await sessionPermission.click();
+  await expect.poll(() => api.memoryPermissions?.session_retrieval).toBe(true);
+  await expect(sessionPermission).toBeChecked();
+  expect(api.memoryPermissions?.model_proposals).toBe(false);
+  await sessionPermission.click();
+  await expect.poll(() => api.memoryPermissions?.session_retrieval).toBe(false);
+  await expect(sessionPermission).not.toBeChecked();
+
 
   await page.getByLabel("搜索").fill("does-not-match");
   await page.getByRole("button", { name: "搜索", exact: true }).click();

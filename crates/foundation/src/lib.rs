@@ -24,6 +24,7 @@ pub mod mcp_types;
 pub mod prompt_metadata;
 pub mod root;
 pub mod runtime_identity;
+pub mod secret_patterns;
 pub mod secrets;
 pub mod selector;
 pub mod session;
@@ -49,3 +50,5 @@ pub use runtime_identity::*;
 pub use selector::*;
 pub use session::*;
 pub use types::*;
+
+pub mod text;

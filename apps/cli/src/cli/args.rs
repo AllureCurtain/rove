@@ -143,6 +143,9 @@ pub enum MemoryCommand {
         tool_retrieval: bool,
         #[arg(long, action = clap::ArgAction::Set, required = true)]
         model_proposals: bool,
+        /// Authorize only the current session's model evidence tools; omission preserves it.
+        #[arg(long, action = clap::ArgAction::Set)]
+        session_retrieval: Option<bool>,
     },
     /// Preview Markdown to SQLite conversion; stop other rove processes before applying.
     Migrate {

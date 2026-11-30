@@ -19,6 +19,7 @@ pub mod request_input;
 pub mod review;
 pub mod runtime_context;
 pub mod search;
+pub mod session_evidence;
 pub mod shell;
 #[doc(hidden)]
 pub mod tool_input;

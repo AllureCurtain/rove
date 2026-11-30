@@ -3,7 +3,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use super::store;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 2;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 3;
 const APPLICATION_ID: i64 = 0x524d454d;
 
 pub(super) fn verify(connection: &Connection) -> std::io::Result<()> {
@@ -135,6 +135,14 @@ pub(super) fn migrate(connection: &mut Connection) -> std::io::Result<()> {
         )
         .map_err(store::database_error)?;
         tx.pragma_update(None, "user_version", 2)
+            .map_err(store::database_error)?;
+    }
+    if version < 3 {
+        tx.execute_batch(
+            "ALTER TABLE memory_permissions ADD COLUMN session_retrieval INTEGER NOT NULL DEFAULT 0 CHECK(session_retrieval IN (0,1));",
+        )
+        .map_err(store::database_error)?;
+        tx.pragma_update(None, "user_version", 3)
             .map_err(store::database_error)?;
     }
     tx.commit().map_err(store::database_error)

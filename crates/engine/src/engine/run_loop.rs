@@ -103,6 +103,7 @@ pub(crate) struct LoopContext<'a> {
     pub steer_lifecycle: Option<SteerLifecycle>,
     /// Durable Tool Artifact authority for this run.
     pub tool_artifacts: Option<Arc<ToolArtifactStore>>,
+    pub session_evidence: Option<rove_state::state::session_evidence::SessionEvidenceSource>,
     /// Exact Agent snapshot for capability filtering and resume identity.
     pub agent_profile: Option<Arc<AgentRuntimeProfile>>,
     /// Content-free Agent/procedure summary supplied to the Planner.
@@ -133,6 +134,7 @@ impl<'a> LoopContext<'a> {
             hooks: self.hooks.clone(),
             cancel_token,
             tool_artifacts: self.tool_artifacts.clone(),
+            session_evidence: self.session_evidence.clone(),
             agent_profile: self.agent_profile.clone(),
             run_mode: self.run_mode,
             model: self.model_shared.clone(),
