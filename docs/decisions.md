@@ -2,6 +2,15 @@
 
 New decisions go on top. Do not delete overturned decisions; mark them "superseded" and note which entry replaced them.
 
+## 2026-11-30 Opt-in SQLite authority for durable memory
+
+- Status: experimental, independently reviewed, stacked `feature/memory-sqlite` on the admission foundation; isolated pending owner review.
+- Decision: add a separate workspace `memory.sqlite` with versioned migrations in `crates/state/src/memory/schema.rs`. StateIndex remains a rebuildable run index; ProductStore keeps product control data. Explicit `rove memory migrate` previews bounded legacy files; `--apply` activates the SQLite authority and a durable no-fallback marker. Existing workspaces stay on Markdown until migrated. Stop other rove processes and preserve an offline backup before applying; older binaries do not know this authority contract. There is no automatic reverse migration.
+- Consistency: fresh operation-scoped handles hold the shared cross-process barrier through reads, writes and view publication. Current records, revision history, tokenized FTS5/BM25 entries and the latest per-memory view job commit in one transaction. Replays of an existing tool invocation cannot roll back a later revision; user changes keep timestamp CAS. Markdown is a derived view after conversion and edits are ignored by controlled reads. Repair re-publishes the database state. Failed publication keeps a durable retry job; no model work or autonomous worker is added.
+- Deletion: clear current content and every prior revision payload, remove FTS entries, retain identity tombstones and hashes of normalized prior bodies/tool-call references in the same transaction. Reject writes of those exact excluded bodies or sources under another identity. Current-state/revision joins block stale FTS versions; a missing/corrupt/newer database fails closed instead of reading old Markdown. File views may lag; conversations, summaries, traces, arbitrary file reads, backups and provider contexts are outside this erasure boundary.
+- Why: the current 200-line Markdown navigation cannot cover larger stores, and process-local file guards cannot transact revisions, deletion and repair obligations. Existing bundled rusqlite includes FTS5, so this adds no dependency or model/network requirement. BM25 relevance is separate from reported confidence; legacy lexical ranking stays unchanged for unmigrated workspaces.
+- Deferred: embeddings/RRF (optional external capability decision still applies), authorized extraction, purpose grants/revocation, agent/session access-control identities, derivation graphs, valid-time queries, evidence retrieval and context invalidation. Revision timestamps provide recorded history, not a bitemporal fact model.
+
 ## 2026-11-30 Independent multi-agent tasks reuse Product Sessions and Engine
 
 - Status: implemented and independently reviewed; affected Rust/Web checks and the isolated real-HTTP regression matrix passed. Evidence: `evidence/pilot/2026-11-30-collaboration/VALIDATION.md`.

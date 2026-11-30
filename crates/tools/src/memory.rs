@@ -1,3 +1,5 @@
+//! Memory tools routed through runtime-owned workspace and admission boundaries.
+
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -14,11 +16,13 @@ use rove_state::memory::durable::{
     MemoryScope, MemoryType, RecallOptions, parse_frontmatter, read_topic_file_sync,
     recall_with_candidates_from_dir_sync,
 };
+use rove_state::memory::management::ManagedMemoryTopicWrite;
 use rove_state::memory::management::{
     PRODUCT_MEMORY_CONTENT_LIMIT_BYTES, checked_topic_file, is_valid_memory_topic_slug,
     management_guard, persist_topic_document, recover_interrupted_index_replacement,
     recover_interrupted_topic_replacements, write_memory_index_unlocked,
 };
+use rove_state::memory::store::{self, MemoryStore};
 
 const MAX_MEMORY_INDEX_LINES: usize = 200;
 const MAX_MEMORY_INDEX_BYTES: usize = 25_000;
@@ -157,7 +161,7 @@ impl Tool for UpdateMemoryIndexTool {
     fn schema(&self) -> ToolDescriptor {
         ToolDescriptor {
             name: "reindex_memory".to_string(),
-            description: "Rebuild the durable memory index from saved topic files.".to_string(),
+            description: "Repair durable memory navigation and derived topic views from the current authoritative store.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {}
@@ -371,6 +375,21 @@ struct MemoryTopicWrite<'a> {
 
 fn save_memory_topic_sync(memory_dir: &Path, topic: MemoryTopicWrite<'_>) -> std::io::Result<()> {
     let _guard = management_guard()?;
+    if store::sqlite_memory_enabled(memory_dir)? {
+        MemoryStore::open(memory_dir)?.propose(
+            ManagedMemoryTopicWrite {
+                slug: topic.slug.into(),
+                title: topic.title.into(),
+                memory_type: topic.memory_type,
+                scope: topic.scope,
+                confidence: topic.confidence,
+                description: String::new(),
+                content: topic.content.into(),
+            },
+            topic.source_ref.into(),
+        )?;
+        return Ok(());
+    }
     let topics_dir = memory_dir.join("topics");
     fs::create_dir_all(&topics_dir)?;
     recover_interrupted_index_replacement(memory_dir)?;
@@ -454,6 +473,10 @@ fn save_memory_topic_sync(memory_dir: &Path, topic: MemoryTopicWrite<'_>) -> std
 
 fn rebuild_memory_index_sync(memory_dir: &Path) -> std::io::Result<()> {
     let _guard = management_guard()?;
+    if store::sqlite_memory_enabled(memory_dir)? {
+        MemoryStore::open(memory_dir)?.rebuild_views()?;
+        return Ok(());
+    }
     fs::create_dir_all(memory_dir)?;
     recover_interrupted_index_replacement(memory_dir)?;
     recover_interrupted_topic_replacements(memory_dir)?;

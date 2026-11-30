@@ -2496,7 +2496,20 @@ async fn product_memory_routes_are_workspace_scoped_bounded_and_redacted() {
 
 #[tokio::test]
 async fn product_memory_crud_search_filters_and_cas_use_the_real_workspace() {
+    product_memory_crud_flow(false).await;
+}
+
+#[tokio::test]
+async fn product_memory_sqlite_crud_search_filters_and_cas_use_the_real_workspace() {
+    product_memory_crud_flow(true).await;
+}
+
+async fn product_memory_crud_flow(sqlite: bool) {
     let server = tempfile::TempDir::new().unwrap();
+    if sqlite {
+        rove_state::memory::store::migrate_memory(&server.path().join("platform-memory"), true)
+            .unwrap();
+    }
     let mut config = test_config();
     config.memory.durable_dir = "platform-memory".into();
     let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());

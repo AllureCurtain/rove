@@ -30,6 +30,129 @@ fn tool_context(workspace: &Workspace) -> ToolContext<'_> {
 }
 
 #[tokio::test]
+async fn sqlite_tools_and_product_reads_share_confirmation_deletion_and_repair() {
+    use rove_state::memory::management;
+    use rove_state::memory::store;
+    let tmp = tempfile::TempDir::new().unwrap();
+    let workspace = Workspace::detect(tmp.path()).unwrap();
+    let directory = workspace.state_dir.join("memory");
+    store::migrate_memory(&directory, true).unwrap();
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(SaveMemoryTool::new()));
+    registry.register(Box::new(SearchMemoryTool::new()));
+    registry.register(Box::new(ReadMemoryTopicTool::new()));
+    registry.register(Box::new(UpdateMemoryIndexTool::new()));
+    let executor = Executor::new(&registry);
+    let ctx = tool_context(&workspace);
+    let args =
+        serde_json::json!({"topic":"Database", "content":"Use Aurora database", "type":"project"});
+    executor
+        .run(&ctx, "save_memory", args.clone(), CallId::new())
+        .await
+        .unwrap();
+    let result = executor
+        .run(
+            &ctx,
+            "memory_search",
+            serde_json::json!({"query":"Aurora"}),
+            CallId::new(),
+        )
+        .await
+        .unwrap();
+    assert!(result.output.contains("candidate"));
+    assert!(
+        recall_with_scores_sync(&workspace, "Aurora", RecallOptions::default())
+            .unwrap()
+            .is_empty()
+    );
+    let candidate = management::list_memory_topics_for_product_sync(&directory)
+        .unwrap()
+        .remove(0);
+    let confirmed = management::update_memory_topic_for_product_sync(
+        &directory,
+        ManagedMemoryTopicWrite {
+            slug: "database".into(),
+            title: "Database".into(),
+            memory_type: MemoryType::Project,
+            scope: MemoryScope::Project,
+            confidence: 0.7,
+            description: String::new(),
+            content: "Use Aurora database\n".into(),
+        },
+        candidate.updated_at.as_deref(),
+    )
+    .unwrap();
+    assert_eq!(candidate.source_ref, confirmed.source_ref);
+    assert_eq!(
+        recall_with_scores_sync(&workspace, "Aurora", RecallOptions::default())
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        executor
+            .run(
+                &tool_context(&workspace),
+                "save_memory",
+                args.clone(),
+                CallId::new()
+            )
+            .await
+            .is_err()
+    );
+    // Damaged derived files never replace authoritative content during reads/reindex.
+    std::fs::write(directory.join("topics/database.md"), "poisoned view").unwrap();
+    let read = executor
+        .run(
+            &ctx,
+            "read_memory",
+            serde_json::json!({"name":"database"}),
+            CallId::new(),
+        )
+        .await
+        .unwrap();
+    assert!(read.output.contains("Aurora"));
+    executor
+        .run(&ctx, "reindex_memory", serde_json::json!({}), CallId::new())
+        .await
+        .unwrap();
+    assert!(
+        !std::fs::read_to_string(directory.join("topics/database.md"))
+            .unwrap()
+            .contains("poisoned")
+    );
+    management::delete_memory_topic_for_product_sync(&directory, "database").unwrap();
+    executor
+        .run(&ctx, "reindex_memory", serde_json::json!({}), CallId::new())
+        .await
+        .unwrap();
+    assert!(
+        management::read_memory_topic_for_product_sync(&directory, "database")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        recall_with_scores_sync(&workspace, "Aurora", RecallOptions::default())
+            .unwrap()
+            .is_empty()
+    );
+    // Exact excluded evidence cannot reappear under a fresh slug.
+    let mut replay = args;
+    replay["topic"] = serde_json::json!("Reintroduced");
+    assert!(
+        executor
+            .run(
+                &tool_context(&workspace),
+                "save_memory",
+                replay,
+                CallId::new()
+            )
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn save_memory_writes_topic_and_index_inside_workspace() {
     let tmp = tempfile::TempDir::new().unwrap();
     let workspace = Workspace::detect(tmp.path()).unwrap();

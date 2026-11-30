@@ -1,6 +1,6 @@
 # Memory subsystem: admission foundation and research plan
 
-Updated: 2026-11-30. Experimental branch: `feature/memory-subsystem`.
+Updated: 2026-11-30. Experimental branches: `feature/memory-subsystem` (foundation), `feature/memory-sqlite` (stacked storage stage).
 Keep this work isolated; it has not been approved for merging into `main`.
 
 ## Implemented boundary
@@ -15,23 +15,35 @@ Legacy files without status retain confirmed behavior; unknown statuses are disp
 
 Delete replaces the topic with a minimal tombstone containing no old title, body or source, then removes its navigation entry. Direct reads, automatic recall, explicit search, product/debug listing, and reindexing consult current topic state and exclude tombstones. Stale navigation entries cannot restore deleted content. Deletion works on oversized, malformed and invalid-UTF-8 bodies. Topic replacement uses the existing temporary/ready/backup protocol and process memory guard; interrupted replacements recover before access. This is not a cross-process database transaction.
 
+## Opt-in SQLite storage stage
+
+The stacked storage stage adds a distinct `memory.sqlite` authority with versioned schema migrations; it does not change StateIndex or ProductStore schemas. `rove memory migrate` performs a read-only bounded preview, and `--apply` explicitly converts regular legacy topics including unindexed entries and tombstones. Stop other rove processes and keep an offline backup before applying. A ready database plus `SQLITE_AUTHORITY` prevents fallback to stale files. Incomplete imports are transactional and resumable; corrupt, foreign and newer databases are refused. There is no automatic downgrade or live mixed-version compatibility.
+
+Records have stable ULIDs and monotonically increasing revisions. Current records, recorded revisions, CJK-tokenized FTS5/BM25 entries and latest-revision Markdown publication obligations commit together. Fresh operation-scoped store handles serialize cooperating processes through the shared file barrier. Tool-call references deduplicate retries across later revisions and slugs; user writes retain timestamp CAS. History payloads are preserved until explicit deletion, not an assertion of valid-time truth. Public product contracts remain unchanged.
+
+Controlled reads (Settings/API, tools, debug and prompt recall) use SQLite after conversion. Topic Markdown and bounded navigation are derived views; editing them cannot change a fact. Failed publication leaves a durable outbox job. Subsequent writes, `rove memory repair` and `reindex_memory` retry views using the latest database record. There is no autonomous worker yet. Full-text search reaches beyond the 200-line navigation; current state, type and indexed revision are checked before LIMIT. BM25 relevance and reported confidence remain distinct; no embeddings or RRF are added.
+
+Deletion clears current content and prior revision payloads, removes FTS rows, retains a tombstone and exact normalized-body/source-reference exclusion hashes, and enqueues view cleanup in one transaction. Controlled reads exclude the deleted record immediately. Exact excluded evidence cannot be saved under a new identity; paraphrases, semantic equivalents and arbitrary derivations are not detected. Views may lag after filesystem errors, so raw file access is not an immediate erasure guarantee. Already loaded contexts, history/traces, summaries, artifacts, provider caches and backups remain outside this stage. Legacy tombstones contain no recoverable evidence to hash.
+
+Limits: 4,096 identities including tombstones; 128 revisions per identity (deletion remains permitted); 64 KiB content, 72 KiB import documents and 32 MiB total import. Search queries are bounded to 4,096 bytes and 64 normalized terms, with at most 200 results internally and 20 from `memory_search`. Navigation remains 200 lines/25,000 bytes. Migration and revision details: `docs/development.md`.
+
 ## Coverage of the nine sections
 
 | Article section | Implemented or reused | Work still required |
 | --- | --- | --- |
 | 1. Admission | Model proposals, four lifecycle states, source categories, validated invocation reference, existing secret/transient rejection | Authorized structured extraction; separate retention/purpose consent; independent evidence and quality rules |
 | 2. Hierarchy | Existing working/session/durable layers, bounded navigation/recall, full-topic reads | Explicit L0/L1/L2 contracts and token budgets, evidence links and progressive L2 loading |
-| 3. Dual-path writing | Synchronous user CRUD/confirmation, timestamp CAS, guarded recoverable topic writes | Async extraction, transactional idempotency, conflict relations, frozen snapshots and correction stream |
-| 4. Active retrieval | Bounded `memory_search`, existing `read_memory`, CJK lexical ranking and current-state filtering | `session_search`, structured lookup, FTS5/BM25, optional embedding evaluation and RRF; relevance/trust separation |
+| 3. Dual-path writing | Synchronous user CRUD/confirmation, CAS; opt-in SQLite identities/revisions, transactions and invocation replay protection | Async extraction, fact-conflict relations, frozen snapshots and correction stream |
+| 4. Active retrieval | Bounded `memory_search`/`read_memory`; legacy lexical ranking or opt-in CJK FTS5/BM25 with current-state/revision filtering and separate confidence | `session_search`, richer structured lookup, optional embedding evaluation and RRF |
 | 5. Dreaming | Existing deterministic session summary hook | Persistent outbox/worker/cursors, consolidation/reflection/promotion/demotion, derivation graph and feedback-loop prevention |
-| 6. Temporal/forgetting | Existing timestamps and recency ranking; content-free tombstones and slug-reuse denial | Bitemporal versions, supersedes/validity/invalidation, source-fragment exclusion, derivative cleanup and worker race protection |
+| 6. Temporal/forgetting | Timestamps, recorded revisions; tombstones, revision-body erasure and exact body/invocation exclusions in SQLite | Bitemporal valid-time facts, supersedes/invalidation, fragment/derivation-aware exclusion, context cleanup and worker races |
 | 7. Governance | Workspace boundary, Project Trust, tool capabilities/approvals; candidates excluded from automatic recall | Enforced User/Agent/Project/Team and session identities, purpose revocation, removal from already loaded messages/summaries/tool results before the next model call |
 | 8. Procedures | Existing Procedure Catalog, trust/risk controls and run snapshots | Evidence-backed skill extraction/review/promotion, SQLite effective-version authority linked to Git |
-| 9. Storage | Local Markdown topics and rebuildable bounded navigation | Approved SQLite authority migration; derived Markdown; FTS5/vector/outbox storage |
+| 9. Storage | Explicit SQLite authority migration, derived Markdown, FTS5/BM25, transactional view outbox; legacy file mode retained | Automatic worker, optional semantic retrieval and RRF |
 
-No embedding backend, sqlite-vec dependency, new worker, or schema migration is introduced. The decision that semantic retrieval must be an optional external capability remains in force. Moving memory authority to SQLite requires a separate explicit decision and migration design.
+The admission foundation introduced no schema migration. The stacked storage stage introduces a dedicated versioned memory schema; no embedding backend, sqlite-vec dependency or autonomous worker is introduced. The decision that semantic retrieval must be an optional external capability remains in force. The opt-in authority decision and migration boundary are recorded separately in `docs/decisions.md`.
 
-## Limits
+## Admission foundation limits (legacy file mode)
 
 - `memory_search`: query 1–4,096 bytes without controls; integer limit 1–20, default 8; snippets at most 1,200 bytes. Automatic recall uses the configured count and a 200-line/25,000-byte prompt payload.
 - Tool/product writes accept at most 64 KiB of content. Full tool reads allow at most 72 KiB including metadata and explicitly reject larger documents. Product content reads cap at 64 KiB and report truncation.
@@ -43,7 +55,7 @@ No embedding backend, sqlite-vec dependency, new worker, or schema migration is 
 
 ## Next implementation stages
 
-1. Specify identifiers, immutable revisions, evidence fragments, scope identities, purpose grants and revocation epoch. Design legacy Markdown upgrade/rollback before changing storage. Keep StateIndex and ProductStore responsibilities explicit.
+1. SQLite storage stage adds identities/revisions and view repair; next specify evidence fragments, enforced scope identities, purpose grants and revocation epochs. Keep StateIndex and ProductStore responsibilities explicit.
 2. Build authorized evidence retrieval, including session search. Add quality/latency/cost fixtures before choosing optional semantic retrieval.
 3. Add an outbox and worker using the existing Engine for model work. Commit memory changes/jobs together; test idempotency, crash windows, deletion races and feedback loops.
 4. Add temporal facts, derivation-aware erasure and active-context invalidation before claiming immediate revocation across all surfaces.
@@ -64,4 +76,6 @@ Start with deterministic offline fixtures, then authorized real-provider runs. S
 
 ## Validation
 
-Completed checks, browser observations and review fixes are recorded in `evidence/pilot/2026-11-30-memory/VALIDATION.md`. Foundation acceptance requires proposal → review → confirmation → automatic recall → deletion → inaccessible, with negative tests for state, sources, revisions, paths and budgets.
+Admission-foundation checks, browser observations and review fixes are recorded in `evidence/pilot/2026-11-30-memory/VALIDATION.md`. Foundation acceptance requires proposal → review → confirmation → automatic recall → deletion → inaccessible, with negative tests for state, sources, revisions, paths and budgets.
+
+Storage-stage validation, review findings and remaining local test failures: `evidence/pilot/2026-11-30-memory-sqlite/VALIDATION.md`.

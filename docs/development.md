@@ -17,7 +17,26 @@ cd apps/web && pnpm install --frozen-lockfile && cd ../..
 cp .env.example .env    # only needed for real-provider integration runs
 ```
 
-No database initialization: both SQLite databases are created and migrated on first open.
+Run-index and ProductStore databases are created and migrated on first open. Experimental durable-memory SQLite authority requires explicit operator migration.
+
+## Experimental memory storage maintenance
+
+Use the selected workspace's resolved `memory_durable_dir` (`rove state paths`) and stop other rove processes before converting. Preserve an offline copy of that memory directory if rollback to an older binary may be needed. Commands honor the runtime's `--trust-project` configuration override and require no provider key or network:
+
+```bash
+rove -C /path/to/workspace memory status
+rove -C /path/to/workspace memory migrate          # read-only preview
+rove -C /path/to/workspace memory migrate --apply  # explicit one-way activation
+rove -C /path/to/workspace memory repair           # re-publish derived Markdown
+```
+
+Build `rove-cli`, then run `python3 scripts/memory-sqlite-smoke.py /absolute/path/to/target/debug/rove` to verify preview/apply, concurrent-process idempotency, authority loss, explicit project trust and symlink escape rejection in disposable roots.
+
+The migration scans regular `topics/*.md` files rather than the truncated navigation index (4,096 topics, 32 MiB aggregate, 72 KiB/document and 64 KiB/body). Invalid metadata/UTF-8, unsafe paths or unsupported databases fail explicitly. Memory maintenance rejects configured `..` path components before normalization; use a normalized path so maintenance and runtime resolve the same store. A preview requiring legacy replacement recovery fails without modifying files; use the existing `reindex_memory` operation to recover first. An interrupted import is transactional and can resume with `--apply`. Existing unknown, corrupt or newer databases are never overwritten. Ready imports are idempotent.
+
+After activation, do not remove `memory.sqlite`/`SQLITE_AUTHORITY` or edit Markdown to change facts. Reads use SQLite, and `memory repair`/`reindex_memory` overwrites views from it. Automatic reads never revert to files on a database error. `memory status` returns only counters and backend metadata. Publication failures retain durable jobs and return committed writes successfully; inspect `pending_views`, remove the filesystem obstruction, then repair. Revisions are capped at 128 per identity (deletion remains available at the cap); slugs including tombstones are capped at 4,096.
+
+There is no live downgrade. Restore the **whole pre-migration directory** from an offline backup with every rove process stopped to return to the pre-migration state; this loses subsequent SQLite changes and restores that backup's deletion state. Never mix a snapshot's Markdown with another database or run an older binary against the converted directory. Tests use disposable synthetic directories; this task does not migrate the operator's real memory.
 
 ## Environment variables
 

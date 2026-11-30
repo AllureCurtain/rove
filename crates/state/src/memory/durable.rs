@@ -1,3 +1,5 @@
+//! Bounded durable-memory reads and recall across legacy and SQLite stores.
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
@@ -11,6 +13,7 @@ use super::admission::{MemorySourceKind, MemoryStatus};
 use super::management::{
     management_guard, memory_source_ref, recover_interrupted_topic_replacements,
 };
+use super::store::{self, MemoryStore};
 
 const MAX_MEMORY_INDEX_LINES: usize = 200;
 const MAX_MEMORY_INDEX_BYTES: usize = 25_000;
@@ -133,6 +136,23 @@ pub fn read_memory_index_sync(workspace: &Workspace) -> std::io::Result<Option<S
 
 pub fn read_memory_index_from_dir_sync(memory_dir: &Path) -> std::io::Result<Option<String>> {
     let _guard = management_guard()?;
+    if store::sqlite_memory_enabled(memory_dir)? {
+        let records = MemoryStore::open(memory_dir)?.list()?;
+        let mut index = String::from("# rove Memory\n\n");
+        for record in records
+            .into_iter()
+            .filter(|record| record.status == MemoryStatus::Confirmed)
+        {
+            index.push_str(&format!(
+                "- [{}](topics/{}.md) — {} {} memory\n",
+                record.title.replace(['[', ']'], " "),
+                record.slug,
+                record.scope.as_str(),
+                record.memory_type.as_str()
+            ));
+        }
+        return Ok(Some(truncate_memory_index(&index)));
+    }
     read_memory_index_unlocked(memory_dir)
 }
 
@@ -180,9 +200,22 @@ pub fn recall_durable_memory_from_dir_sync(
     query: &str,
     limit: usize,
 ) -> std::io::Result<Option<String>> {
+    // Automatic recall receives the full task, which commonly contains newlines
+    // and code. Keep work bounded without applying explicit-search rejection to
+    // ordinary task formatting. Interactive search still validates its own input.
+    let query: String = truncate_to_byte_boundary(query, 4096)
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
     let hits = recall_with_scores_from_dir_sync(
         memory_dir,
-        query,
+        &query,
         RecallOptions {
             limit,
             type_filter: None,
@@ -248,6 +281,9 @@ fn recall_with_policy_from_dir_sync(
     include_unconfirmed: bool,
 ) -> std::io::Result<Vec<RecallHit>> {
     let _guard = management_guard()?;
+    if store::sqlite_memory_enabled(memory_dir)? {
+        return MemoryStore::open(memory_dir)?.search(query, opts, include_unconfirmed);
+    }
     recover_interrupted_topic_replacements(memory_dir)?;
     let limit = if opts.limit == 0 {
         8
@@ -435,6 +471,26 @@ pub fn list_memory_topics_from_dir_sync(
     memory_dir: &Path,
 ) -> std::io::Result<Vec<MemoryTopicInfo>> {
     let _guard = management_guard()?;
+    if store::sqlite_memory_enabled(memory_dir)? {
+        return Ok(MemoryStore::open(memory_dir)?
+            .list()?
+            .into_iter()
+            .map(|record| MemoryTopicInfo {
+                slug: record.slug,
+                title: record.title,
+                memory_type: record.memory_type,
+                scope: record.scope,
+                source: record.source,
+                confidence: record.confidence,
+                status: record.status,
+                source_kind: record.source_kind,
+                source_ref: record.source_ref,
+                created_at: Some(record.created_at),
+                updated_at: Some(record.updated_at),
+                description: record.description,
+            })
+            .collect());
+    }
     recover_interrupted_topic_replacements(memory_dir)?;
     let Some(content) = read_memory_index_unlocked(memory_dir)? else {
         return Ok(Vec::new());
@@ -463,6 +519,11 @@ pub fn list_memory_topics_from_dir_sync(
 /// Read a topic file's full content (including frontmatter).
 pub fn read_topic_file_sync(memory_dir: &Path, slug: &str) -> std::io::Result<Option<String>> {
     let _guard = management_guard()?;
+    if store::sqlite_memory_enabled(memory_dir)? {
+        return Ok(MemoryStore::open(memory_dir)?
+            .read(slug)?
+            .map(|record| record.document()));
+    }
     recover_interrupted_topic_replacements(memory_dir)?;
     let Some(content) = read_topic_document_unlocked(memory_dir, slug)? else {
         return Ok(None);
@@ -656,7 +717,7 @@ pub fn parse_frontmatter(content: &str) -> BTreeMap<String, String> {
 /// - For Latin/Cyrillic/other alphabetic scripts: split on non-alphanumeric
 ///   boundaries, lowercase, filter by minimum length.
 /// - Numbers are kept as-is (regardless of length).
-fn tokenize(text: &str) -> BTreeSet<String> {
+pub(crate) fn tokenize(text: &str) -> BTreeSet<String> {
     let mut terms = BTreeSet::new();
     if text.is_empty() {
         return terms;

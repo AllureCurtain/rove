@@ -1,3 +1,5 @@
+//! Shared product-memory lifecycle and recoverable Markdown publication.
+
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
@@ -11,6 +13,7 @@ use rove_foundation::types::CallId;
 
 use super::admission::{MemorySourceKind, MemoryStatus};
 use super::durable::{MemoryScope, MemoryType, parse_frontmatter, strip_frontmatter};
+use super::store::{self, MemoryStore};
 
 pub const PRODUCT_MEMORY_CONTENT_LIMIT_BYTES: usize = 64 * 1_024;
 
@@ -99,6 +102,14 @@ pub fn read_memory_topic_for_product_sync(
     slug: &str,
 ) -> std::io::Result<Option<ManagedMemoryTopicContent>> {
     let _guard = management_guard()?;
+    if store::sqlite_memory_enabled(memory_dir)? {
+        return Ok(MemoryStore::open(memory_dir)?.read(slug)?.map(|record| {
+            ManagedMemoryTopicContent {
+                content: record.content,
+                truncated: false,
+            }
+        }));
+    }
     recover_interrupted_index_replacement(memory_dir)?;
     recover_interrupted_topic_replacements(memory_dir)?;
     if !is_valid_memory_topic_slug(slug) {
@@ -127,6 +138,13 @@ pub fn list_memory_topics_for_product_sync(
     memory_dir: &Path,
 ) -> std::io::Result<Vec<ManagedMemoryTopicInfo>> {
     let _guard = management_guard()?;
+    if store::sqlite_memory_enabled(memory_dir)? {
+        return Ok(MemoryStore::open(memory_dir)?
+            .list()?
+            .iter()
+            .map(|record| record.topic_info())
+            .collect());
+    }
     recover_interrupted_index_replacement(memory_dir)?;
     recover_interrupted_topic_replacements(memory_dir)?;
     list_memory_topics_unlocked(memory_dir)
@@ -137,6 +155,14 @@ pub fn delete_memory_topic_for_product_sync(
     slug: &str,
 ) -> std::io::Result<MemoryTopicDeleteOutcome> {
     let _guard = management_guard()?;
+    if store::sqlite_memory_enabled(memory_dir)? {
+        let mut store = MemoryStore::open(memory_dir)?;
+        let topic_deleted = store.delete(slug)?;
+        return Ok(MemoryTopicDeleteOutcome {
+            topic_deleted,
+            index_entry_removed: topic_deleted && store.status()?.pending_views == 0,
+        });
+    }
     recover_interrupted_index_replacement(memory_dir)?;
     recover_interrupted_topic_replacements(memory_dir)?;
     if !is_valid_memory_topic_slug(slug) {
@@ -213,6 +239,15 @@ fn write_memory_topic_for_product_sync(
 ) -> std::io::Result<ManagedMemoryTopicInfo> {
     validate_memory_topic_write(&topic)?;
     let _guard = management_guard()?;
+    if store::sqlite_memory_enabled(memory_dir)? {
+        return Ok(MemoryStore::open(memory_dir)?
+            .write_user(
+                topic,
+                mode == MemoryTopicWriteMode::Create,
+                expected_updated_at,
+            )?
+            .topic_info());
+    }
     ensure_memory_layout(memory_dir)?;
     recover_interrupted_index_replacement(memory_dir)?;
     recover_interrupted_topic_replacements(memory_dir)?;
@@ -287,7 +322,7 @@ fn write_memory_topic_for_product_sync(
         .ok_or_else(|| invalid_data("memory topic was not indexed after write"))
 }
 
-fn validate_memory_topic_write(topic: &ManagedMemoryTopicWrite) -> std::io::Result<()> {
+pub(crate) fn validate_memory_topic_write(topic: &ManagedMemoryTopicWrite) -> std::io::Result<()> {
     if !is_valid_memory_topic_slug(&topic.slug) {
         return Err(invalid_input("invalid memory topic slug"));
     }
@@ -432,6 +467,22 @@ fn render_topic_document(
 fn render_tombstone_document() -> String {
     let now = Utc::now().to_rfc3339();
     format!("---\nstatus: tombstone\nupdated_at: {now}\n---\n")
+}
+
+pub(crate) fn publish_derived_topic(
+    memory_dir: &Path,
+    slug: &str,
+    document: &[u8],
+) -> std::io::Result<()> {
+    ensure_memory_layout(memory_dir)?;
+    recover_interrupted_topic_replacements(memory_dir)?;
+    let original = match checked_topic_file(memory_dir, slug)? {
+        Some(path) => {
+            TopicOriginal::Generation(IndexGeneration::from_metadata(&fs::metadata(path)?))
+        }
+        None => TopicOriginal::Missing,
+    };
+    persist_topic_document_checked(memory_dir, slug, document, original)
 }
 
 fn prepare_index_upsert(
@@ -790,7 +841,7 @@ fn read_utf8_with_limit(
     Ok(ManagedMemoryTopicContent { content, truncated })
 }
 
-fn product_topic_body(content: &str) -> std::io::Result<&str> {
+pub(crate) fn product_topic_body(content: &str) -> std::io::Result<&str> {
     if let Some(content) = content.strip_prefix("---\n") {
         return content
             .split_once("\n---\n")

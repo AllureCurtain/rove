@@ -1,0 +1,108 @@
+//! Versioned schema for the independent memory authority (not StateIndex).
+use rusqlite::{Connection, TransactionBehavior};
+
+use super::store;
+
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 1;
+const APPLICATION_ID: i64 = 0x524d454d;
+
+pub(super) fn verify(connection: &Connection) -> std::io::Result<()> {
+    let version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(store::database_error)?;
+    let application: i64 = connection
+        .pragma_query_value(None, "application_id", |row| row.get(0))
+        .map_err(store::database_error)?;
+    if version != CURRENT_SCHEMA_VERSION || application != APPLICATION_ID {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "unsupported memory database schema",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn migrate(connection: &mut Connection) -> std::io::Result<()> {
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(store::database_error)?;
+    let version: i64 = tx
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(store::database_error)?;
+    let application: i64 = tx
+        .pragma_query_value(None, "application_id", |row| row.get(0))
+        .map_err(store::database_error)?;
+    if version > CURRENT_SCHEMA_VERSION || (application != 0 && application != APPLICATION_ID) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "unsupported memory database schema",
+        ));
+    }
+    if version == 0 {
+        let tables: i64 = tx
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(store::database_error)?;
+        if tables != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "memory database is not an empty or recognized store",
+            ));
+        }
+        tx.execute_batch(
+            "CREATE TABLE memory_metadata (
+                singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+                ready INTEGER NOT NULL DEFAULT 0 CHECK(ready IN (0,1)),
+                epoch INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO memory_metadata(singleton) VALUES(1);
+            CREATE TABLE memory_records (
+                id TEXT PRIMARY KEY,
+                slug TEXT NOT NULL UNIQUE,
+                revision INTEGER NOT NULL CHECK(revision > 0),
+                status TEXT NOT NULL CHECK(status IN ('candidate','confirmed','disputed','tombstone')),
+                payload TEXT NOT NULL CHECK(length(CAST(payload AS BLOB)) <= 450000)
+                    CHECK(json_valid(payload) AND json_extract(payload,'$.id')=id
+                        AND json_extract(payload,'$.slug')=slug
+                        AND json_extract(payload,'$.revision')=revision
+                        AND json_extract(payload,'$.status')=status)
+            );
+            CREATE TABLE memory_versions (
+                memory_id TEXT NOT NULL REFERENCES memory_records(id),
+                revision INTEGER NOT NULL CHECK(revision > 0),
+                recorded_at TEXT NOT NULL,
+                replaced_at TEXT,
+                payload TEXT NOT NULL CHECK(length(CAST(payload AS BLOB)) <= 450000),
+                PRIMARY KEY(memory_id, revision)
+            );
+            CREATE TABLE memory_view_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                memory_id TEXT NOT NULL REFERENCES memory_records(id),
+                revision INTEGER NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(memory_id, revision)
+            );
+            CREATE TABLE memory_exclusions(value TEXT PRIMARY KEY CHECK(length(value) <= 128));
+            CREATE INDEX memory_versions_source ON memory_versions(json_extract(payload,'$.source_ref'));
+            CREATE VIRTUAL TABLE memory_fts USING fts5(memory_id UNINDEXED, revision UNINDEXED, title, description, body, tokenize='unicode61');"
+        ).map_err(store::database_error)?;
+        tx.execute(
+            "INSERT INTO memory_fts(memory_fts,rank) VALUES('secure-delete',1)",
+            [],
+        )
+        .map_err(store::database_error)?;
+        tx.pragma_update(None, "application_id", APPLICATION_ID)
+            .map_err(store::database_error)?;
+        tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
+            .map_err(store::database_error)?;
+    } else if application != APPLICATION_ID {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "memory database identity is invalid",
+        ));
+    }
+    tx.commit().map_err(store::database_error)
+}

@@ -1,3 +1,5 @@
+//! Command-line contracts for runtime sessions and operator maintenance.
+
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -110,6 +112,11 @@ pub enum Command {
         #[command(subcommand)]
         command: StateCommand,
     },
+    /// Inspect or explicitly migrate durable memory storage.
+    Memory {
+        #[command(subcommand)]
+        command: MemoryCommand,
+    },
     /// Query or change durable Project Trust for the selected workspace.
     Trust {
         #[command(subcommand)]
@@ -120,6 +127,20 @@ pub enum Command {
         #[command(subcommand)]
         command: ProviderCommand,
     },
+}
+
+#[derive(Clone, Debug, Subcommand)]
+pub enum MemoryCommand {
+    /// Preview Markdown to SQLite conversion; stop other rove processes before applying.
+    Migrate {
+        /// Switch this workspace's memory authority to SQLite (one-way).
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Show the storage backend and bounded SQLite counters without memory content.
+    Status,
+    /// Retry pending derived Markdown views from the authoritative database.
+    Repair,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]

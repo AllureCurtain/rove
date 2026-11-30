@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Exercise the built memory CLI using only disposable roots and fake models."""
+
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+def main():
+    binary = Path(sys.argv[1]).resolve(strict=True)
+    checks = []
+    with tempfile.TemporaryDirectory(prefix="rove-memory-smoke-") as temporary:
+        root = Path(temporary).resolve()
+        workspace = root / "workspace"
+        workspace.mkdir()
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("ROVE_")
+            and key not in {"OPENAI_API_KEY", "ANTHROPIC_API_KEY"}
+        }
+        env.update(
+            ROVE_CONFIG_ROOT=str(root / "config"),
+            ROVE_DATA_ROOT=str(root / "data"),
+            ROVE_PROJECT_TRUST_STORE=str(root / "trust.json"),
+            ROVE_MODEL="fake",
+            ROVE_PROVIDER="fake",
+        )
+
+        def run(*arguments, extra_env=None, trusted=False, success=True):
+            arguments = [str(binary), "-C", str(workspace)] + (
+                ["--trust-project"] if trusted else []
+            ) + ["memory", *arguments]
+            result = subprocess.run(
+                arguments,
+                env={**env, **(extra_env or {})},
+                text=True,
+                capture_output=True,
+                timeout=45,
+                check=False,
+            )
+            if not success:
+                assert result.returncode != 0, "unsafe operation unexpectedly succeeded"
+                return None
+            assert result.returncode == 0, result.stderr
+            return json.loads(result.stdout)
+
+        assert run("status")["backend"] == "markdown"
+        before = sorted(str(path.relative_to(root)) for path in root.rglob("*"))
+        assert not run("migrate")["applied"]
+        after = sorted(str(path.relative_to(root)) for path in root.rglob("*"))
+        assert before == after, "preview changed files"
+        checks.append("read-only preview")
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: run("migrate", "--apply"), range(2)))
+        assert sum(result["applied"] for result in results) == 1
+        assert sum(result["already_enabled"] for result in results) == 1
+        assert run("status")["status"]["epoch"] == 1
+        assert run("repair")["status"]["pending_views"] == 0
+        checks.append("two-process apply is idempotent; views repair")
+
+        database = next((root / "data").rglob("memory.sqlite"))
+        database.rename(database.with_suffix(".saved"))
+        run("status", success=False)
+        run("migrate", "--apply", success=False)
+        checks.append("missing database cannot fall back to Markdown")
+
+        custom = workspace / "custom-memory"
+        (custom / "topics").mkdir(parents=True)
+        (custom / "topics" / "rules.md").write_text(
+            "---\ntitle: Rules\ntype: project\n---\nRun focused tests first.\n",
+            encoding="utf-8",
+        )
+        (workspace / ".rove").mkdir()
+        (workspace / ".rove" / "config.toml").write_text(
+            '[memory]\ndurable_dir = "custom-memory"\n', encoding="utf-8"
+        )
+        trusted_preview = run("migrate", trusted=True)
+        assert trusted_preview["topics"] == 1
+        assert not (custom / "memory.sqlite").exists()
+        assert run("migrate", "--apply", trusted=True)["topics"] == 1
+        assert (custom / "memory.sqlite").is_file()
+        assert run("status", trusted=True)["status"]["topics"] == 1
+        checks.append("explicit project trust selects the runtime memory directory")
+
+        alias_store = workspace / "alias-memory"
+        (alias_store / "topics").mkdir(parents=True)
+        (alias_store / "topics" / "rules.md").write_text("Aurora database", encoding="utf-8")
+        alias_override = {"ROVE_MEMORY_DURABLE_DIR": "uncreated/../alias-memory"}
+        run("migrate", extra_env=alias_override, success=False)
+        run("migrate", "--apply", extra_env=alias_override, success=False)
+        assert not (alias_store / "memory.sqlite").exists()
+        checks.append("parent-segment path cannot activate a different runtime store")
+
+        outside = root / "outside"
+        outside.mkdir()
+        try:
+            (workspace / "escape").symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            checks.append("symlink escape: skipped (OS privilege/support)")
+        else:
+            override = {"ROVE_MEMORY_DURABLE_DIR": "escape/new-memory"}
+            run("migrate", extra_env=override, success=False)
+            run("migrate", "--apply", extra_env=override, success=False)
+            assert not (outside / "new-memory").exists()
+            checks.append("nonexistent destination cannot escape via symlink ancestor")
+
+    print(json.dumps({"passed": checks, "all_fixtures_removed": True}, indent=2))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        raise SystemExit("usage: memory-sqlite-smoke.py /absolute/path/to/rove")
+    main()

@@ -1,3 +1,5 @@
+//! CLI binary startup and command dispatch.
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -81,6 +83,9 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
     match args.command.clone() {
         Some(Command::Sessions) => return sessions::run(args.cwd.clone()).await,
         Some(Command::State { command }) => return cli_state::run(args.cwd.clone(), command).await,
+        Some(Command::Memory { command }) => {
+            return rove_cli::cli::memory::run(args.cwd.clone(), args.trust_project, command);
+        }
         Some(Command::Trust { command }) => return cli_trust::run(args.cwd.clone(), command),
         Some(Command::Provider { command }) => {
             return cli_provider::run(
