@@ -2023,6 +2023,56 @@ pub struct ProductProviderProfilesResponse {
     pub provider_profiles: Vec<ProductProviderProfile>,
 }
 
+/// Workspace authorization for model memory use, independent of topic confirmation.
+#[non_exhaustive]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProductMemoryPermissions {
+    pub revision: u64,
+    pub automatic_recall: bool,
+    pub tool_retrieval: bool,
+    pub model_proposals: bool,
+}
+
+impl ProductMemoryPermissions {
+    pub fn new(
+        revision: u64,
+        automatic_recall: bool,
+        tool_retrieval: bool,
+        model_proposals: bool,
+    ) -> Self {
+        Self {
+            revision,
+            automatic_recall,
+            tool_retrieval,
+            model_proposals,
+        }
+    }
+}
+
+/// `None` identifies legacy Markdown storage, which has no purpose enforcement.
+#[non_exhaustive]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProductMemoryPermissionsResponse {
+    pub permissions: Option<ProductMemoryPermissions>,
+}
+
+impl ProductMemoryPermissionsResponse {
+    pub fn new(permissions: Option<ProductMemoryPermissions>) -> Self {
+        Self { permissions }
+    }
+}
+
+/// Whole-set operator update. Stale revisions are refused without changing grants.
+#[non_exhaustive]
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateProductMemoryPermissionsRequest {
+    pub expected_revision: u64,
+    pub automatic_recall: bool,
+    pub tool_retrieval: bool,
+    pub model_proposals: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProductMemoryType {

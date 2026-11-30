@@ -13,7 +13,7 @@ use rove_core::ToolDescriptor;
 use rove_core::{Tool, ToolContext, ToolError, ToolOutput};
 use rove_state::memory::admission::{MemorySourceKind, MemoryStatus};
 use rove_state::memory::durable::{
-    MemoryScope, MemoryType, RecallOptions, parse_frontmatter, read_topic_file_sync,
+    MemoryScope, MemoryType, RecallOptions, parse_frontmatter, read_topic_for_model_sync,
     recall_with_candidates_from_dir_sync,
 };
 use rove_state::memory::management::ManagedMemoryTopicWrite;
@@ -228,14 +228,15 @@ impl Tool for ReadMemoryTopicTool {
         let slug = normalize_topic(raw_name)?;
         let memory_dir = memory_dir(ctx)?;
         let requested_slug = slug.clone();
-        let content =
-            tokio::task::spawn_blocking(move || read_topic_file_sync(&memory_dir, &requested_slug))
-                .await
-                .map_err(memory_task_failed)?
-                .map_err(execution_failed)?
-                .ok_or_else(|| ToolError::InvalidInput {
-                    reason: format!("memory topic not found: {slug}"),
-                })?;
+        let content = tokio::task::spawn_blocking(move || {
+            read_topic_for_model_sync(&memory_dir, &requested_slug)
+        })
+        .await
+        .map_err(memory_task_failed)?
+        .map_err(execution_failed)?
+        .ok_or_else(|| ToolError::InvalidInput {
+            reason: format!("memory topic not found: {slug}"),
+        })?;
 
         Ok(ToolOutput::text(content))
     }
@@ -801,6 +802,14 @@ fn unsafe_topic_error() -> ToolError {
 }
 
 fn execution_failed(err: std::io::Error) -> ToolError {
+    if err.kind() == ErrorKind::PermissionDenied
+        && err.to_string()
+            == "memory purpose is not authorized; an operator can update Memory permissions"
+    {
+        return ToolError::PermissionDenied {
+            reason: "this memory purpose is not authorized".to_string(),
+        };
+    }
     ToolError::ExecutionFailed {
         reason: err.to_string(),
     }

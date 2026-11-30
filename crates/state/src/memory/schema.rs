@@ -3,7 +3,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use super::store;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 1;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 2;
 const APPLICATION_ID: i64 = 0x524d454d;
 
 pub(super) fn verify(connection: &Connection) -> std::io::Result<()> {
@@ -22,6 +22,22 @@ pub(super) fn verify(connection: &Connection) -> std::io::Result<()> {
     Ok(())
 }
 
+pub(super) fn verify_compatible(connection: &Connection) -> std::io::Result<()> {
+    let version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(store::database_error)?;
+    let application: i64 = connection
+        .pragma_query_value(None, "application_id", |row| row.get(0))
+        .map_err(store::database_error)?;
+    if !(1..=CURRENT_SCHEMA_VERSION).contains(&version) || application != APPLICATION_ID {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "unsupported memory database schema",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn migrate(connection: &mut Connection) -> std::io::Result<()> {
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -32,7 +48,9 @@ pub(super) fn migrate(connection: &mut Connection) -> std::io::Result<()> {
     let application: i64 = tx
         .pragma_query_value(None, "application_id", |row| row.get(0))
         .map_err(store::database_error)?;
-    if version > CURRENT_SCHEMA_VERSION || (application != 0 && application != APPLICATION_ID) {
+    if !(0..=CURRENT_SCHEMA_VERSION).contains(&version)
+        || (application != 0 && application != APPLICATION_ID)
+    {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "unsupported memory database schema",
@@ -96,13 +114,28 @@ pub(super) fn migrate(connection: &mut Connection) -> std::io::Result<()> {
         .map_err(store::database_error)?;
         tx.pragma_update(None, "application_id", APPLICATION_ID)
             .map_err(store::database_error)?;
-        tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
+        tx.pragma_update(None, "user_version", 1)
             .map_err(store::database_error)?;
     } else if application != APPLICATION_ID {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "memory database identity is invalid",
         ));
+    }
+    if version < 2 {
+        tx.execute_batch(
+            "CREATE TABLE memory_permissions (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),
+                automatic_recall INTEGER NOT NULL DEFAULT 0 CHECK(automatic_recall IN (0,1)),
+                tool_retrieval INTEGER NOT NULL DEFAULT 0 CHECK(tool_retrieval IN (0,1)),
+                model_proposals INTEGER NOT NULL DEFAULT 0 CHECK(model_proposals IN (0,1))
+            );
+            INSERT INTO memory_permissions(singleton) VALUES(1);",
+        )
+        .map_err(store::database_error)?;
+        tx.pragma_update(None, "user_version", 2)
+            .map_err(store::database_error)?;
     }
     tx.commit().map_err(store::database_error)
 }

@@ -131,6 +131,19 @@ pub enum Command {
 
 #[derive(Clone, Debug, Subcommand)]
 pub enum MemoryCommand {
+    /// Inspect workspace memory permissions (SQLite only).
+    Permissions,
+    /// Replace workspace permissions using the inspected revision (operator only).
+    SetPermissions {
+        #[arg(long)]
+        expected_revision: u64,
+        #[arg(long, action = clap::ArgAction::Set, required = true)]
+        automatic_recall: bool,
+        #[arg(long, action = clap::ArgAction::Set, required = true)]
+        tool_retrieval: bool,
+        #[arg(long, action = clap::ArgAction::Set, required = true)]
+        model_proposals: bool,
+    },
     /// Preview Markdown to SQLite conversion; stop other rove processes before applying.
     Migrate {
         /// Switch this workspace's memory authority to SQLite (one-way).

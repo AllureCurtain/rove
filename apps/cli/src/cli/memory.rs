@@ -5,8 +5,8 @@ use std::path::{Component, PathBuf};
 use rove_app_bootstrap::{AppConfig, AppConfigOverrides};
 use rove_foundation::boundary;
 use rove_foundation::root::Workspace;
-use rove_state::memory::management;
 use rove_state::memory::store::{self, MemoryStore};
+use rove_state::memory::{management, permissions};
 
 use super::args::MemoryCommand;
 
@@ -22,6 +22,21 @@ pub fn run(cwd: Option<String>, trust_project: bool, command: MemoryCommand) -> 
     )?;
     let directory = resolved_directory(&workspace, &config)?;
     let report = match command {
+        MemoryCommand::Permissions => {
+            serde_json::to_value(permissions::read_permissions(&directory)?)?
+        }
+        MemoryCommand::SetPermissions {
+            expected_revision,
+            automatic_recall,
+            tool_retrieval,
+            model_proposals,
+        } => serde_json::to_value(permissions::set_permissions(
+            &directory,
+            expected_revision,
+            automatic_recall,
+            tool_retrieval,
+            model_proposals,
+        )?)?,
         MemoryCommand::Migrate { apply } => {
             serde_json::to_value(store::migrate_memory(&directory, apply)?)?
         }

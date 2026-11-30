@@ -31,6 +31,7 @@ describe("MemorySettings", () => {
     expect(html).toContain("新建持久主题");
     expect(html).toContain("正在加载持久记忆主题");
     expect(html).toContain("记忆");
+    expect(html).toContain("记忆用途授权");
     expect(html).toContain('for="memory-type-filter">类型');
     expect(html).toContain('for="memory-source-filter">来源');
     expect(html).toContain('value="reference">参考');

@@ -226,6 +226,36 @@ describe("settings platform API types", () => {
 });
 
 describe("settings platform client", () => {
+  it("reads and replaces memory purposes with the explicit permission revision", async () => {
+    const calls: Array<{ url: string; method: string; body?: string }> = [];
+    const fetchMock: typeof globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      const body = typeof init?.body === "string" ? init.body : undefined;
+      calls.push({ url: String(input), method, body });
+      return jsonResponse({ permissions: {
+        revision: method === "PUT" ? 1 : 0,
+        automatic_recall: method === "PUT",
+        tool_retrieval: false,
+        model_proposals: false,
+      } });
+    });
+    const client = createSettingsPlatformClient({ fetch: fetchMock });
+
+    await client.getMemoryPermissions("workspace-1");
+    const result = await client.setMemoryPermissions("workspace-1", {
+      expected_revision: 0,
+      automatic_recall: true,
+      tool_retrieval: false,
+      model_proposals: false,
+    });
+
+    expect(result.permissions?.revision).toBe(1);
+    expect(calls).toEqual([
+      { url: "/api/product/memory/permissions?workspace_id=workspace-1", method: "GET", body: undefined },
+      { url: "/api/product/memory/permissions?workspace_id=workspace-1", method: "PUT", body: JSON.stringify({ expected_revision: 0, automatic_recall: true, tool_retrieval: false, model_proposals: false }) },
+    ]);
+  });
+
   it("uses the authenticated Desktop loopback transport", async () => {
     vi.stubGlobal("window", {
       __ROVE_API_URL__: "http://127.0.0.1:49152",

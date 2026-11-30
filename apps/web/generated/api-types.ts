@@ -372,6 +372,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/product/memory/permissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_memory_permissions"];
+        put: operations["set_memory_permissions"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/product/memory/topics": {
         parameters: {
             query?: never;
@@ -3185,6 +3201,18 @@ export interface components {
         ProductMcpTransport: "stdio" | "sse" | "streamable_http";
         /** @enum {string} */
         ProductMemoryLayer: "durable";
+        /** @description Workspace authorization for model memory use, independent of topic confirmation. */
+        ProductMemoryPermissions: {
+            automatic_recall: boolean;
+            model_proposals: boolean;
+            /** Format: int64 */
+            revision: number;
+            tool_retrieval: boolean;
+        };
+        /** @description `None` identifies legacy Markdown storage, which has no purpose enforcement. */
+        ProductMemoryPermissionsResponse: {
+            permissions?: null | components["schemas"]["ProductMemoryPermissions"];
+        };
         /** @enum {string} */
         ProductMemoryScope: "global" | "project" | "session";
         /** @enum {string} */
@@ -5412,6 +5440,14 @@ export interface components {
             transport: components["schemas"]["ProductMcpTransport"];
             url?: string | null;
         };
+        /** @description Whole-set operator update. Stale revisions are refused without changing grants. */
+        UpdateProductMemoryPermissionsRequest: {
+            automatic_recall: boolean;
+            /** Format: int64 */
+            expected_revision: number;
+            model_proposals: boolean;
+            tool_retrieval: boolean;
+        };
         UpdateProductMemoryTopicRequest: {
             /** Format: float */
             confidence: number;
@@ -6771,6 +6807,146 @@ export interface operations {
             };
             /** @description MCP probe timed out */
             504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    get_memory_permissions: {
+        parameters: {
+            query: {
+                /** @description Server-owned product workspace identity. Client paths are never accepted. */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Workspace memory permissions; null in unmanaged legacy file mode */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductMemoryPermissionsResponse"];
+                };
+            };
+            /** @description Invalid workspace query */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Unknown workspace */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Memory storage unsafe, corrupt, or requires explicit schema upgrade */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Memory permission read failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    set_memory_permissions: {
+        parameters: {
+            query: {
+                /** @description Server-owned product workspace identity. Client paths are never accepted. */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateProductMemoryPermissionsRequest"];
+            };
+        };
+        responses: {
+            /** @description Committed operator memory permissions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductMemoryPermissionsResponse"];
+                };
+            };
+            /** @description Invalid body or workspace query, or unmanaged legacy storage */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Unknown workspace */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Stale permission revision or unsafe memory storage */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Memory permission update failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

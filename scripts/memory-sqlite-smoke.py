@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sqlite3
 import sys
 import tempfile
 
@@ -43,6 +44,8 @@ def main():
                 timeout=45,
                 check=False,
             )
+            if success is None:
+                return result
             if not success:
                 assert result.returncode != 0, "unsafe operation unexpectedly succeeded"
                 return None
@@ -50,6 +53,8 @@ def main():
             return json.loads(result.stdout)
 
         assert run("status")["backend"] == "markdown"
+        assert run("permissions") is None
+        run("set-permissions", "--expected-revision", "0", "--automatic-recall", "true", "--tool-retrieval", "true", "--model-proposals", "true", success=False)
         before = sorted(str(path.relative_to(root)) for path in root.rglob("*"))
         assert not run("migrate")["applied"]
         after = sorted(str(path.relative_to(root)) for path in root.rglob("*"))
@@ -63,6 +68,28 @@ def main():
         assert run("status")["status"]["epoch"] == 1
         assert run("repair")["status"]["pending_views"] == 0
         checks.append("two-process apply is idempotent; views repair")
+
+        initial_permissions = run("permissions")
+        assert initial_permissions == {"revision": 0, "automatic_recall": False, "tool_retrieval": False, "model_proposals": False}
+        granted = run("set-permissions", "--expected-revision", "0", "--automatic-recall", "true", "--tool-retrieval", "true", "--model-proposals", "false")
+        assert granted == {"revision": 1, "automatic_recall": True, "tool_retrieval": True, "model_proposals": False}
+        run("set-permissions", "--expected-revision", "0", "--automatic-recall", "false", "--tool-retrieval", "false", "--model-proposals", "false", success=False)
+        assert run("permissions") == granted
+        checks.append("purpose grants are operator-owned and stale revisions cannot undo changes")
+
+        revoked = run("set-permissions", "--expected-revision", "1", "--automatic-recall", "false", "--tool-retrieval", "false", "--model-proposals", "false")
+        assert revoked == {**initial_permissions, "revision": 2}
+        epoch = run("status")["status"]["epoch"]
+        assert run("set-permissions", "--expected-revision", "2", "--automatic-recall", "false", "--tool-retrieval", "false", "--model-proposals", "false") == revoked
+        assert run("status")["status"]["epoch"] == epoch
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            updates = list(pool.map(
+                lambda _: run("set-permissions", "--expected-revision", "2", "--automatic-recall", "false", "--tool-retrieval", "true", "--model-proposals", "false", success=None),
+                range(2),
+            ))
+        assert sum(update.returncode == 0 for update in updates) == 1
+        assert run("permissions") == {**initial_permissions, "revision": 3, "tool_retrieval": True}
+        checks.append("revocation and no-op epochs persist; concurrent operator writes use revision CAS")
 
         database = next((root / "data").rglob("memory.sqlite"))
         database.rename(database.with_suffix(".saved"))
@@ -87,6 +114,31 @@ def main():
         assert (custom / "memory.sqlite").is_file()
         assert run("status", trusted=True)["status"]["topics"] == 1
         checks.append("explicit project trust selects the runtime memory directory")
+
+        with sqlite3.connect(custom / "memory.sqlite") as connection:
+            connection.executescript("DROP TABLE memory_permissions; PRAGMA user_version=1;")
+        before_upgrade = (custom / "memory.sqlite").read_bytes()
+        run("permissions", trusted=True, success=False)
+        assert run("migrate", trusted=True)["schema_upgrade_required"]
+        assert (custom / "memory.sqlite").read_bytes() == before_upgrade
+        assert not run("migrate", "--apply", trusted=True)["schema_upgrade_required"]
+        assert run("permissions", trusted=True) == initial_permissions
+        assert run("status", trusted=True)["status"]["topics"] == 1
+        checks.append("version-1 upgrade is explicit, preview is read-only, and new grants default off")
+
+        interrupted = workspace / "interrupted-memory"
+        (interrupted / "topics").mkdir(parents=True)
+        (interrupted / "topics" / "rules.md").write_text("Use Aurora database", encoding="utf-8")
+        sqlite3.connect(interrupted / "memory.sqlite").close()
+        interrupted_override = {"ROVE_MEMORY_DURABLE_DIR": "interrupted-memory"}
+        run("permissions", extra_env=interrupted_override, success=False)
+        before_recovery = (interrupted / "memory.sqlite").read_bytes()
+        run("migrate", extra_env=interrupted_override, success=False)
+        assert (interrupted / "memory.sqlite").read_bytes() == before_recovery
+        assert run("migrate", "--apply", extra_env=interrupted_override)["applied"]
+        assert run("permissions", extra_env=interrupted_override) == initial_permissions
+        assert run("status", extra_env=interrupted_override)["status"]["topics"] == 1
+        checks.append("explicit apply recovers an interruption before schema creation without enabling grants")
 
         alias_store = workspace / "alias-memory"
         (alias_store / "topics").mkdir(parents=True)

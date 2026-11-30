@@ -2,6 +2,15 @@
 
 New decisions go on top. Do not delete overturned decisions; mark them "superseded" and note which entry replaced them.
 
+## 2026-11-30 Operator-owned memory purpose grants default to deny
+
+- Status: experimental, stacked `feature/memory-permissions` on the SQLite authority stage; isolated pending owner review.
+- Decision: store three workspace purposes in memory schema version 2: automatic prompt recall, model search/read, and model candidate proposals. Each defaults off for fresh SQLite stores and explicit version-1 upgrades. Topic confirmation establishes admission state, not permission for any model use. The CLI, Product API and Settings are operator surfaces; memory tool arguments and topic metadata cannot write grants. Human topic CRUD remains available without model grants. Legacy Markdown stays explicitly unmanaged until the operator converts it; displaying settings never activates or upgrades storage.
+- Consistency: changed whole-set updates require the current revision and advance the permission revision and memory epoch in one transaction. No-op writes preserve both counters; stale updates fail even if the desired booleans already match. Operation-scoped handles hold the existing cross-process memory barrier through purpose checks and controlled reads/writes, so revocation takes effect before subsequent operations. The Settings panel waits for committed state, refuses another update after failure until refreshed, and discards results from prior workspace generations.
+- Migration: normal access requires the current schema. Read-only preview reports a recognized version-1 upgrade; only explicit `migrate --apply` changes it. Explicit apply can recover a proven-empty database left before the initial schema transaction, while preview and ordinary access refuse it. Foreign, corrupt, negative-version and future databases remain rejected without conversion.
+- Why: independent purposes let an operator permit proposals without authorizing stored facts to enter prompts, or enable retrieval without automatic injection. Keeping grants beside the memory authority makes checks and revocation share its existing consistency boundary without duplicating state into ProductStore, adding a dependency, or introducing another Engine or lifecycle event.
+- Limits: these controls do not sandbox general filesystem/shell/HTTP access, erase prior messages/traces/summaries or provider contexts, or implement per-agent/session/team identities. Derived Markdown remains readable to any separately authorized filesystem tool. Removal from loaded context, derivation-aware revocation, evidence retrieval and workers remain later stages; old binaries must not be used on an upgraded store.
+
 ## 2026-11-30 Opt-in SQLite authority for durable memory
 
 - Status: experimental, independently reviewed, stacked `feature/memory-sqlite` on the admission foundation; isolated pending owner review.

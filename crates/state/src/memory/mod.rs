@@ -5,6 +5,7 @@ pub mod durable;
 pub mod layered;
 pub mod management;
 pub mod paths;
+pub mod permissions;
 pub mod record;
 mod schema;
 pub mod session;

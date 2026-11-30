@@ -2504,6 +2504,193 @@ async fn product_memory_sqlite_crud_search_filters_and_cas_use_the_real_workspac
     product_memory_crud_flow(true).await;
 }
 
+#[tokio::test]
+async fn product_memory_permissions_are_revisioned_and_legacy_is_explicitly_unmanaged() {
+    use axum::http::Request;
+    use axum::http::header::CONTENT_TYPE;
+    use tower::ServiceExt;
+
+    let server = tempfile::TempDir::new().unwrap();
+    let mut config = test_config();
+    config.memory.durable_dir = "platform-memory".into();
+    let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
+    let workspace = create_product_workspace(&app, server.path()).await;
+    let workspace_id = workspace["id"].as_str().unwrap();
+    let url = format!("/product/memory/permissions?workspace_id={workspace_id}");
+    let legacy = app
+        .clone()
+        .oneshot(Request::builder().uri(&url).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(legacy.status(), StatusCode::OK);
+    let legacy: serde_json::Value = decode_json(legacy).await;
+    assert!(legacy["permissions"].is_null());
+
+    let directory = server.path().join("platform-memory");
+    let body = serde_json::json!({"expected_revision":0,"automatic_recall":true,"tool_retrieval":false,"model_proposals":true});
+    let refused = request_json(&app, "PUT", &url, body.clone()).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert!(!directory.exists());
+    rove_state::memory::store::migrate_memory(&directory, true).unwrap();
+    let initial = app
+        .clone()
+        .oneshot(Request::builder().uri(&url).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let initial: serde_json::Value = decode_json(initial).await;
+    assert_eq!(initial["permissions"]["revision"], 0);
+    assert_eq!(initial["permissions"]["automatic_recall"], false);
+    let changed = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(&url)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed.status(), StatusCode::OK);
+    let changed: serde_json::Value = decode_json(changed).await;
+    assert_eq!(changed["permissions"]["revision"], 1);
+    assert_eq!(changed["permissions"]["automatic_recall"], true);
+    let stale = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(&url)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let current = rove_state::memory::permissions::read_permissions(&directory)
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.revision, 1);
+    assert!(current.automatic_recall);
+    assert!(current.model_proposals);
+
+    let other_root = tempfile::TempDir::new().unwrap();
+    let other_workspace = create_product_workspace(&app, other_root.path()).await;
+    let other_url = format!(
+        "/product/memory/permissions?workspace_id={}",
+        other_workspace["id"].as_str().unwrap()
+    );
+    let other: serde_json::Value = decode_json(get_response(&app, &other_url).await).await;
+    assert!(other["permissions"].is_null());
+    assert!(!other_root.path().join("platform-memory").exists());
+}
+
+#[tokio::test]
+async fn product_memory_permissions_reject_invalid_requests_and_unsafe_storage() {
+    let server = tempfile::TempDir::new().unwrap();
+    let mut config = test_config();
+    config.memory.durable_dir = "platform-memory".into();
+    let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
+    let workspace = create_product_workspace(&app, server.path()).await;
+    let url = format!(
+        "/product/memory/permissions?workspace_id={}",
+        workspace["id"].as_str().unwrap()
+    );
+    let directory = server.path().join("platform-memory");
+    rove_state::memory::store::migrate_memory(&directory, true).unwrap();
+    let valid = serde_json::json!({
+        "expected_revision": 0,
+        "automatic_recall": false,
+        "tool_retrieval": false,
+        "model_proposals": false
+    });
+    let mut unknown = valid.clone();
+    unknown["private-canary"] = "untrusted error text".into();
+    let mut oversized_revision = valid.clone();
+    oversized_revision["expected_revision"] = u64::MAX.into();
+    let mut invalid_boolean = valid.clone();
+    invalid_boolean["model_proposals"] = "private-canary".into();
+    for invalid in [
+        serde_json::json!({}),
+        unknown,
+        oversized_revision,
+        invalid_boolean,
+    ] {
+        let response = request_json(&app, "PUT", &url, invalid).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let error: serde_json::Value = decode_json(response).await;
+        assert_eq!(error["code"], "product_invalid_input");
+        assert!(!error.to_string().contains("private-canary"));
+    }
+    assert_eq!(
+        rove_state::memory::permissions::read_permissions(&directory)
+            .unwrap()
+            .unwrap(),
+        rove_state::memory::permissions::MemoryPermissions::default()
+    );
+    for invalid in [
+        "/product/memory/permissions",
+        "/product/memory/permissions?workspace_id=invalid",
+    ] {
+        assert_eq!(
+            get_response(&app, invalid).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        get_response(
+            &app,
+            "/product/memory/permissions?workspace_id=01J00000000000000000000009"
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    std::fs::write(
+        directory.join("memory.sqlite"),
+        b"private-canary corrupt database",
+    )
+    .unwrap();
+    for method in ["GET", "PUT"] {
+        let response = request_json(&app, method, &url, valid.clone()).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let error: serde_json::Value = decode_json(response).await;
+        assert_eq!(error["code"], "product_memory_conflict");
+        assert!(!error.to_string().contains("private-canary"));
+    }
+    std::fs::remove_file(directory.join("memory.sqlite")).unwrap();
+    assert_eq!(
+        get_response(&app, &url).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        request_json(&app, "PUT", &url, valid).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert!(!directory.join("memory.sqlite").exists());
+}
+
+#[tokio::test]
+async fn product_memory_permissions_preserve_bearer_authentication() {
+    let server = tempfile::TempDir::new().unwrap();
+    let mut config = test_config();
+    config.api.token_auth = Some("memory-permission-test-token".into());
+    let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
+    for method in ["GET", "PUT"] {
+        let response = request_json(
+            &app,
+            method,
+            "/product/memory/permissions?workspace_id=01J00000000000000000000009",
+            serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+}
+
 async fn product_memory_crud_flow(sqlite: bool) {
     let server = tempfile::TempDir::new().unwrap();
     if sqlite {

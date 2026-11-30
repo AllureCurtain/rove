@@ -4761,6 +4761,48 @@
         ],
         "type": "string"
       },
+      "ProductMemoryPermissions": {
+        "description": "Workspace authorization for model memory use, independent of topic confirmation.",
+        "properties": {
+          "automatic_recall": {
+            "type": "boolean"
+          },
+          "model_proposals": {
+            "type": "boolean"
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tool_retrieval": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revision",
+          "automatic_recall",
+          "tool_retrieval",
+          "model_proposals"
+        ],
+        "type": "object"
+      },
+      "ProductMemoryPermissionsResponse": {
+        "description": "`None` identifies legacy Markdown storage, which has no purpose enforcement.",
+        "properties": {
+          "permissions": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProductMemoryPermissions"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
       "ProductMemoryScope": {
         "enum": [
           "global",
@@ -11875,6 +11917,33 @@
         ],
         "type": "object"
       },
+      "UpdateProductMemoryPermissionsRequest": {
+        "additionalProperties": false,
+        "description": "Whole-set operator update. Stale revisions are refused without changing grants.",
+        "properties": {
+          "automatic_recall": {
+            "type": "boolean"
+          },
+          "expected_revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "model_proposals": {
+            "type": "boolean"
+          },
+          "tool_retrieval": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "automatic_recall",
+          "tool_retrieval",
+          "model_proposals"
+        ],
+        "type": "object"
+      },
       "UpdateProductMemoryTopicRequest": {
         "additionalProperties": false,
         "properties": {
@@ -13869,6 +13938,186 @@
               }
             },
             "description": "MCP probe timed out"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/memory/permissions": {
+      "get": {
+        "operationId": "get_memory_permissions",
+        "parameters": [
+          {
+            "description": "Server-owned product workspace identity. Client paths are never accepted.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductMemoryPermissionsResponse"
+                }
+              }
+            },
+            "description": "Workspace memory permissions; null in unmanaged legacy file mode"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid workspace query"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unknown workspace"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Memory storage unsafe, corrupt, or requires explicit schema upgrade"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Memory permission read failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      },
+      "put": {
+        "operationId": "set_memory_permissions",
+        "parameters": [
+          {
+            "description": "Server-owned product workspace identity. Client paths are never accepted.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProductMemoryPermissionsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductMemoryPermissionsResponse"
+                }
+              }
+            },
+            "description": "Committed operator memory permissions"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid body or workspace query, or unmanaged legacy storage"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unknown workspace"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stale permission revision or unsafe memory storage"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Memory permission update failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore unavailable"
           }
         },
         "security": [

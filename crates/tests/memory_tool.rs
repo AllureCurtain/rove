@@ -1,7 +1,6 @@
 use std::path::Path;
 
-use rove_core::ToolError;
-use rove_core::ToolRegistry;
+use rove_core::{Tool, ToolError, ToolRegistry};
 use rove_foundation::root::Workspace;
 use rove_foundation::types::{ApprovalPolicy, CallId, ToolContext};
 use rove_state::memory::durable::{MemoryScope, MemoryType};
@@ -30,6 +29,61 @@ fn tool_context(workspace: &Workspace) -> ToolContext<'_> {
 }
 
 #[tokio::test]
+async fn sqlite_memory_tools_obey_separate_proposal_and_retrieval_permissions() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let workspace = Workspace::detect(tmp.path()).unwrap();
+    let directory = workspace.state_dir.join("memory");
+    rove_state::memory::store::migrate_memory(&directory, true).unwrap();
+    let ctx = tool_context(&workspace);
+    let proposal =
+        serde_json::json!({"topic":"Database", "content":"Use Aurora database", "type":"project"});
+
+    let denied = SaveMemoryTool::new()
+        .execute(proposal.clone(), &ctx)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.error_code(), "permission_denied");
+    rove_state::memory::permissions::set_permissions(&directory, 0, false, false, true).unwrap();
+    SaveMemoryTool::new().execute(proposal, &ctx).await.unwrap();
+
+    let query = serde_json::json!({"query":"Aurora"});
+    let denied = SearchMemoryTool::new()
+        .execute(query.clone(), &ctx)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.error_code(), "permission_denied");
+    let denied = ReadMemoryTopicTool::new()
+        .execute(serde_json::json!({"name":"database"}), &ctx)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.error_code(), "permission_denied");
+
+    rove_state::memory::permissions::set_permissions(&directory, 1, false, true, false).unwrap();
+    let search = SearchMemoryTool::new()
+        .execute(query.clone(), &ctx)
+        .await
+        .unwrap();
+    assert!(search.content.contains("candidate"));
+    assert!(
+        ReadMemoryTopicTool::new()
+            .execute(serde_json::json!({"name":"database"}), &ctx)
+            .await
+            .is_ok()
+    );
+    rove_state::memory::permissions::set_permissions(&directory, 2, false, false, false).unwrap();
+    let denied = SearchMemoryTool::new()
+        .execute(query, &ctx)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.error_code(), "permission_denied");
+    assert!(
+        rove_state::memory::management::read_memory_topic_for_product_sync(&directory, "database")
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
 async fn sqlite_tools_and_product_reads_share_confirmation_deletion_and_repair() {
     use rove_state::memory::management;
     use rove_state::memory::store;
@@ -37,6 +91,7 @@ async fn sqlite_tools_and_product_reads_share_confirmation_deletion_and_repair()
     let workspace = Workspace::detect(tmp.path()).unwrap();
     let directory = workspace.state_dir.join("memory");
     store::migrate_memory(&directory, true).unwrap();
+    rove_state::memory::permissions::set_permissions(&directory, 0, true, true, true).unwrap();
     let mut registry = ToolRegistry::new();
     registry.register(Box::new(SaveMemoryTool::new()));
     registry.register(Box::new(SearchMemoryTool::new()));

@@ -67,6 +67,10 @@ export const PRODUCT_MEMORY_SOURCE_KINDS = [
 ] as const;
 export type ProductMemorySourceKind = Schema<"ProductMemorySourceKind">;
 
+export type ProductMemoryPermissions = Schema<"ProductMemoryPermissions">;
+export type ProductMemoryPermissionsResponse = Schema<"ProductMemoryPermissionsResponse">;
+export type UpdateProductMemoryPermissionsRequest = Schema<"UpdateProductMemoryPermissionsRequest">;
+
 export type ProductMemoryTopic = Schema<"ProductMemoryTopic">;
 
 export type ProductMemoryTopicsResponse = Schema<"ProductMemoryTopicsResponse">;

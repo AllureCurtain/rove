@@ -27,6 +27,8 @@ import {
   type ProductMcpServerConfig,
   type ProductMcpServersResponse,
   type ProductMemoryListFilters,
+  type ProductMemoryPermissionsResponse,
+  type UpdateProductMemoryPermissionsRequest,
   type ProductMemoryTopicContentResponse,
   type ProductMemoryTopicsResponse,
   type ProductRuntimeInfo,
@@ -52,6 +54,8 @@ export interface SettingsPlatformRequestOptions {
 }
 
 export interface SettingsPlatformClient {
+  getMemoryPermissions(workspaceId: string, options?: SettingsPlatformRequestOptions): Promise<ProductMemoryPermissionsResponse>;
+  setMemoryPermissions(workspaceId: string, request: UpdateProductMemoryPermissionsRequest, options?: SettingsPlatformRequestOptions): Promise<ProductMemoryPermissionsResponse>;
   getProjectTrust(
     workspaceId: string,
     options?: SettingsPlatformRequestOptions,
@@ -393,6 +397,14 @@ export function createSettingsPlatformClient(
   };
 
   return {
+    getMemoryPermissions(workspaceId, requestOptions) {
+      return requestJson<ProductMemoryPermissionsResponse>(fetchImpl, productUrl(apiPrefix, `/product/memory/permissions?${memoryWorkspaceQuery(workspaceId)}`), getRequest(requestOptions?.signal));
+    },
+    setMemoryPermissions(workspaceId, request, requestOptions) {
+      return requestJson<ProductMemoryPermissionsResponse>(fetchImpl, productUrl(apiPrefix, `/product/memory/permissions?${memoryWorkspaceQuery(workspaceId)}`), {
+        method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(request), signal: requestOptions?.signal,
+      });
+    },
     async getProjectTrust(workspaceId, requestOptions) {
       const validWorkspaceId = validateProductMemoryWorkspaceId(workspaceId);
       const response = await requestJson<ProductTrustStatus>(

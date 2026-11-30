@@ -13,6 +13,7 @@ use super::admission::{MemorySourceKind, MemoryStatus};
 use super::management::{
     management_guard, memory_source_ref, recover_interrupted_topic_replacements,
 };
+use super::permissions::MemoryPurpose;
 use super::store::{self, MemoryStore};
 
 const MAX_MEMORY_INDEX_LINES: usize = 200;
@@ -137,7 +138,9 @@ pub fn read_memory_index_sync(workspace: &Workspace) -> std::io::Result<Option<S
 pub fn read_memory_index_from_dir_sync(memory_dir: &Path) -> std::io::Result<Option<String>> {
     let _guard = management_guard()?;
     if store::sqlite_memory_enabled(memory_dir)? {
-        let records = MemoryStore::open(memory_dir)?.list()?;
+        let store = MemoryStore::open(memory_dir)?;
+        store.require_purpose(MemoryPurpose::AutomaticRecall)?;
+        let records = store.list()?;
         let mut index = String::from("# rove Memory\n\n");
         for record in records
             .into_iter()
@@ -518,11 +521,26 @@ pub fn list_memory_topics_from_dir_sync(
 
 /// Read a topic file's full content (including frontmatter).
 pub fn read_topic_file_sync(memory_dir: &Path, slug: &str) -> std::io::Result<Option<String>> {
+    read_topic_with_purpose_sync(memory_dir, slug, None)
+}
+
+/// Model reads require explicit retrieval permission; operator inspection remains available.
+pub fn read_topic_for_model_sync(memory_dir: &Path, slug: &str) -> std::io::Result<Option<String>> {
+    read_topic_with_purpose_sync(memory_dir, slug, Some(MemoryPurpose::ToolRetrieval))
+}
+
+fn read_topic_with_purpose_sync(
+    memory_dir: &Path,
+    slug: &str,
+    purpose: Option<MemoryPurpose>,
+) -> std::io::Result<Option<String>> {
     let _guard = management_guard()?;
     if store::sqlite_memory_enabled(memory_dir)? {
-        return Ok(MemoryStore::open(memory_dir)?
-            .read(slug)?
-            .map(|record| record.document()));
+        let store = MemoryStore::open(memory_dir)?;
+        if let Some(purpose) = purpose {
+            store.require_purpose(purpose)?;
+        }
+        return Ok(store.read(slug)?.map(|record| record.document()));
     }
     recover_interrupted_topic_replacements(memory_dir)?;
     let Some(content) = read_topic_document_unlocked(memory_dir, slug)? else {

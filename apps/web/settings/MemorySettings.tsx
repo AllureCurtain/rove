@@ -36,6 +36,7 @@ import {
   type ProductMemoryType,
   type UpdateProductMemoryTopicRequest,
 } from "./settings-platform-api-types";
+import { MemoryPermissionsSettings } from "./MemoryPermissionsSettings";
 import type { SettingsPlatformClient } from "./settings-platform-client";
 
 export interface MemorySettingsProps {
@@ -551,6 +552,8 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
       <p className="lede">
         {t("settings.lede")}
       </p>
+
+      <MemoryPermissionsSettings key={workspaceId} client={client} workspaceId={workspaceId} />
 
       <form className="settings-card" onSubmit={applyFilters}>
         <div className="settings-card-head">

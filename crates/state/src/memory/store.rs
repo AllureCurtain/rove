@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use super::admission::{MemorySourceKind, MemoryStatus};
 use super::durable::{self, MemoryScope, MemoryType, RecallHit, RecallOptions};
 use super::management::{self, ManagedMemoryTopicWrite};
+use super::permissions::MemoryPurpose;
 use super::record::MemoryRecord;
 use crate::state::migration_lock::{self, MigrationLock};
 
@@ -29,7 +30,7 @@ const MAX_DOCUMENT_BYTES: usize = 72 * 1024;
 const MAX_PAYLOAD_BYTES: usize = 450_000;
 
 pub struct MemoryStore {
-    connection: Connection,
+    pub(super) connection: Connection,
     directory: PathBuf,
     _guard: MigrationLock,
 }
@@ -40,6 +41,7 @@ pub struct MemoryMigrationReport {
     pub source_bytes: usize,
     pub applied: bool,
     pub already_enabled: bool,
+    pub schema_upgrade_required: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -161,6 +163,10 @@ impl MemoryStore {
     }
 
     pub fn status(&self) -> std::io::Result<MemoryStoreStatus> {
+        let schema_version = self
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(database_error)?;
         let epoch = self
             .connection
             .query_row(
@@ -175,7 +181,7 @@ impl MemoryStore {
                 .map_err(database_error)
         };
         Ok(MemoryStoreStatus {
-            schema_version: super::schema::CURRENT_SCHEMA_VERSION,
+            schema_version,
             epoch,
             topics: count("SELECT count(*) FROM memory_records WHERE status!='tombstone'")?,
             tombstones: count("SELECT count(*) FROM memory_records WHERE status='tombstone'")?,
@@ -293,6 +299,7 @@ impl MemoryStore {
         topic: ManagedMemoryTopicWrite,
         source_ref: String,
     ) -> std::io::Result<MemoryRecord> {
+        self.require_purpose(MemoryPurpose::ModelProposals)?;
         management::validate_memory_topic_write(&topic)?;
         // Invocation identity is global across topics and survives later edits.
         // Retrying an older successful invocation must never roll a topic back.
@@ -463,6 +470,11 @@ impl MemoryStore {
         options: RecallOptions,
         include_candidates: bool,
     ) -> std::io::Result<Vec<RecallHit>> {
+        self.require_purpose(if include_candidates {
+            MemoryPurpose::ToolRetrieval
+        } else {
+            MemoryPurpose::AutomaticRecall
+        })?;
         if query.len() > 4096 || query.chars().any(char::is_control) {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
@@ -630,22 +642,41 @@ impl MemoryStore {
 pub fn migrate_memory(directory: &Path, apply: bool) -> std::io::Result<MemoryMigrationReport> {
     let _process = management::management_guard()?;
     if sqlite_memory_enabled(directory)? {
-        match MemoryStore::open(directory) {
-            Ok(store) => {
-                if apply {
-                    publish_authority_marker(&store.directory)?;
-                }
-                return Ok(MemoryMigrationReport {
-                    topics: store.status()?.topics,
-                    source_bytes: 0,
-                    applied: false,
-                    already_enabled: true,
-                });
-            }
+        let mut store = MemoryStore::connect(directory, false)?;
+        match super::schema::verify_compatible(&store.connection) {
+            Ok(()) => {}
             Err(error) if !apply => return Err(error),
-            // Only schema::migrate may accept an incomplete, recognized store.
-            // A corrupt, foreign or newer database is never overwritten.
-            Err(_) => {}
+            // Only an explicit apply may recover a proven-empty pre-schema store.
+            Err(_) => super::schema::migrate(&mut store.connection)?,
+        }
+        let ready: bool = store
+            .connection
+            .query_row(
+                "SELECT ready FROM memory_metadata WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(database_error)?;
+        if ready {
+            if apply {
+                super::schema::migrate(&mut store.connection)?;
+                publish_authority_marker(&store.directory)?;
+            }
+            let status = store.status()?;
+            return Ok(MemoryMigrationReport {
+                topics: status.topics,
+                source_bytes: 0,
+                applied: false,
+                already_enabled: true,
+                schema_upgrade_required: status.schema_version
+                    < super::schema::CURRENT_SCHEMA_VERSION,
+            });
+        }
+        if !apply {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "memory migration is incomplete; rerun memory migrate --apply",
+            ));
         }
     }
     let preview = import_records(directory)?;
@@ -656,6 +687,7 @@ pub fn migrate_memory(directory: &Path, apply: bool) -> std::io::Result<MemoryMi
             source_bytes: preview.iter().map(|(_, document, _)| document.len()).sum(),
             applied: false,
             already_enabled: false,
+            schema_upgrade_required: false,
         });
     }
     drop(preview);
@@ -671,6 +703,7 @@ pub fn migrate_memory(directory: &Path, apply: bool) -> std::io::Result<MemoryMi
         source_bytes: records.iter().map(|(_, document, _)| document.len()).sum(),
         applied: true,
         already_enabled: false,
+        schema_upgrade_required: false,
     };
     let tx = store
         .connection

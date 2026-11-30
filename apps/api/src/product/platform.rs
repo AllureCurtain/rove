@@ -310,7 +310,7 @@ fn product_memory_search_query(query: Option<String>) -> Result<Option<String>, 
     Ok(Some(query.to_lowercase()))
 }
 
-async fn product_memory_dir(
+pub(super) async fn product_memory_dir(
     state: &ApiState,
     workspace_id: &ProductWorkspaceId,
 ) -> Result<std::path::PathBuf, ApiError> {
@@ -419,7 +419,7 @@ fn validate_product_memory_slug(slug: &str) -> Result<(), ApiError> {
     }
 }
 
-fn map_memory_io_error(error: std::io::Error) -> ApiError {
+pub(super) fn map_memory_io_error(error: std::io::Error) -> ApiError {
     match error.kind() {
         ErrorKind::InvalidInput => ApiError::bad_request_with_code(
             ProductErrorCode::ProductInvalidInput.as_str(),

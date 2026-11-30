@@ -465,6 +465,25 @@ test("memory management, runtime health, and critical shortcuts are live", async
   });
 
   await page.goto("/settings/memory");
+  const proposalPermission = page.getByLabel("允许模型提出待确认的记忆候选。关闭后人工仍可查看、新建、编辑和删除。");
+  const recallPermission = page.getByLabel("允许自动将已确认记忆加入新提示词");
+  const retrievalPermission = page.getByLabel("允许模型通过记忆工具主动检索和读取");
+  await expect(proposalPermission).toBeVisible();
+  await expect(proposalPermission).not.toBeChecked();
+  await expect(recallPermission).not.toBeChecked();
+  await expect(retrievalPermission).not.toBeChecked();
+  await proposalPermission.click();
+  await expect.poll(() => api.memoryPermissions?.model_proposals).toBe(true);
+  await expect(proposalPermission).toBeChecked();
+  await recallPermission.click();
+  await expect.poll(() => api.memoryPermissions?.automatic_recall).toBe(true);
+  await retrievalPermission.click();
+  await expect.poll(() => api.memoryPermissions?.tool_retrieval).toBe(true);
+  await expect.poll(() => api.memoryPermissions?.revision).toBe(3);
+  await proposalPermission.click();
+  await expect.poll(() => api.memoryPermissions?.model_proposals).toBe(false);
+  expect(api.memoryPermissionRequests.map((request) => (request as { expected_revision: number }).expected_revision)).toEqual([0, 1, 2, 3]);
+
   await page.getByLabel("搜索").fill("does-not-match");
   await page.getByRole("button", { name: "搜索", exact: true }).click();
   await expect(
