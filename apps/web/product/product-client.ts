@@ -17,6 +17,7 @@ import {
   parsePromoteProductMessageRequest,
   parseReorderProductMessagesRequest,
   parseSetProductSessionTagsRequest,
+  parseTestProductProviderProfileRequest,
   parseProductTranscriptResponse,
   parseUpdateProductMessageAnnotationRequest,
   parseUpdateProductPreferencesRequest,
@@ -48,8 +49,10 @@ import {
   type ProductForkResponse,
   type ProductForksResponse,
   type ProductProviderProfile,
+  type ProductProviderProfileTestResponse,
   type ProductProviderModelsResponse,
   type ProductProviderProfilesResponse,
+  type TestProductProviderProfileRequest,
   type ProductReview,
   type ProductReviewFindingsResponse,
   type ProductScheduledTask,
@@ -388,6 +391,10 @@ export interface ProductApiClient {
   ): Promise<ProductProviderProfile>;
   deleteProviderProfile(profileId: string, expectedRevision?: string): Promise<void>;
   listProviderModels(profileId: string): Promise<ProductProviderModelsResponse>;
+  testProviderProfile(
+    profileId: string,
+    request?: TestProductProviderProfileRequest,
+  ): Promise<ProductProviderProfileTestResponse>;
   /**
    * Store a raw provider credential in the OS credential store and publish
    * the profile in one step. Loopback-only on the server; the credential is
@@ -1569,6 +1576,18 @@ export function createProductApiClient(
           `/product/provider-profiles/${encodeURIComponent(profileId)}/models`,
         ),
         undefined
+      );
+    },
+
+    async testProviderProfile(profileId, input = {}) {
+      const request = parseTestProductProviderProfileRequest(input);
+      return requestJson<ProductProviderProfileTestResponse>(
+        fetchImpl,
+        productUrl(
+          apiPrefix,
+          `/product/provider-profiles/${encodeURIComponent(profileId)}/test`,
+        ),
+        jsonRequest("POST", JSON.stringify(request)),
       );
     },
 

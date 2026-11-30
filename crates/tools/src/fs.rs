@@ -337,6 +337,17 @@ impl Tool for FsWriteTool {
                 reason: "observation_id and version must be supplied together".to_string(),
             });
         }
+        if mode == "overwrite"
+            && existing_kind.is_some()
+            && observation_id.is_none()
+            && ctx
+                .extension::<crate::collaboration::CollaborationTaskContext>()
+                .is_some()
+        {
+            return Err(ToolError::PreconditionRequired {
+                reason: "协作任务覆盖已有文件前必须先 read_file 获取 observation_id/version；若文件已被其他任务修改，请重新读取并合并，避免静默覆盖".to_string(),
+            });
+        }
         if let (Some(observation_id), Some(version)) = (observation_id, version) {
             let current = services
                 .environment

@@ -76,13 +76,32 @@ impl<'a> Executor<'a> {
         // Step 4: permission boundary
         check_tool_allowed(&schema, services.approval_policy)?;
 
-        // Step 5: execute
+        // Step 5: execute. Destructive operations share a workspace write
+        // lease so independent agents cannot interleave check-then-write
+        // sequences. Read-only tools remain concurrent.
+        let write_guard = if schema.destructive {
+            if let Some(lock) = ctx.extension::<crate::collaboration::WorkspaceWriteLock>() {
+                tokio::select! {
+                    guard = lock.0.clone().lock_owned() => Some(guard),
+                    _ = ctx.cancel_token.cancelled() => {
+                        return Err(ToolError::ExecutionFailed {
+                            reason: "cancelled while waiting for the workspace write lock".to_string(),
+                        });
+                    }
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let mut output = rove_foundation::user_input::scope(
             call_id,
             input_events,
             self.registry.execute(name, args.clone(), ctx),
         )
         .await?;
+        drop(write_guard);
         retain_eligible_output(ctx, name, &mut output).await;
         let metadata = completion_metadata(&schema, &output.mutations, output.outcome());
 

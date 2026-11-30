@@ -36,17 +36,30 @@ export function quickModelOptions(
   currentModel: string,
   profileDefaults: Array<string | undefined>,
   inventory: ProductModelDescriptor[] | undefined,
+  selectedModels: readonly string[] = [],
 ): string[] {
   return Array.from(
     new Set(
       [
         currentModel,
         ...(inventory?.map(({ id }) => id) ?? profileDefaults),
+        ...selectedModels,
       ]
         .filter((value): value is string => Boolean(value?.trim()))
         .map((value) => value.trim()),
     ),
   );
+}
+
+export function filterQuickModelOptions(
+  options: readonly string[],
+  query: string,
+): string[] {
+  const needle = query.trim().toLocaleLowerCase();
+  if (!needle) {
+    return [...options];
+  }
+  return options.filter((option) => option.toLocaleLowerCase().includes(needle));
 }
 
 export function quickModelReasoning(
@@ -66,14 +79,31 @@ export function quickModelReasoning(
       reason: "The selected model was not reported by the provider.",
     };
   }
-  return descriptor.supports_reasoning
-    ? { available: true, reason: "Reasoning controls are available for this model." }
-    : {
-        available: false,
-        reason:
-          descriptor.reasoning_unavailable_reason ??
-          "The provider reports no reasoning controls for this model.",
-      };
+  const reasoningSupported = descriptor.reasoning
+    ? descriptor.reasoning.state === "supported"
+    : descriptor.supports_reasoning;
+  if (reasoningSupported) {
+    return {
+      available: true,
+      reason: descriptor.reasoning?.source === "inferred"
+        ? "Reasoning controls are inferred from the wire protocol, not confirmed for this model."
+        : "Reasoning controls are available for this model.",
+    };
+  }
+  if (descriptor.reasoning?.state === "unsupported") {
+    return {
+      available: false,
+      reason:
+        descriptor.reasoning_unavailable_reason ??
+        "The provider reports that this model does not support reasoning controls.",
+    };
+  }
+  return {
+    available: false,
+    reason:
+      descriptor.reasoning_unavailable_reason ??
+      "Reasoning support is unknown for this model; this is not a report that it is unsupported.",
+  };
 }
 
 export function QuickModelControl({
@@ -93,6 +123,7 @@ export function QuickModelControl({
   const [open, setOpen] = useState(false);
   const [profileId, setProfileId] = useState(modelConfig.profileId ?? "");
   const [model, setModel] = useState(modelConfig.model);
+  const [modelQuery, setModelQuery] = useState("");
   const [reasoning, setReasoning] = useState<ProductReasoningPreference>(
     modelConfig.reasoning,
   );
@@ -100,7 +131,6 @@ export function QuickModelControl({
   const [result, setResult] = useState<"idle" | "saved" | "error">("idle");
   const [inventory, setInventory] = useState<ModelInventoryState | null>(null);
   const [inventoryReload, setInventoryReload] = useState(0);
-  const modelListId = useId();
   const popoverId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -210,13 +240,32 @@ export function QuickModelControl({
         reason: "Select a provider profile to use explicit reasoning controls.",
       };
   const reasoningAvailable = reasoningCapability.available;
+  const reasoningDescriptor = loadedInventory?.find(({ id }) => id === model.trim());
+  const reasoningStateLabel = !profileId
+    ? null
+    : reasoningDescriptor?.reasoning?.state === "unsupported"
+      ? t("modelControl.reasoningUnsupported")
+      : reasoningDescriptor?.reasoning?.state === "supported"
+        ? reasoningDescriptor.reasoning.source === "inferred"
+          ? t("modelControl.reasoningInferred")
+          : t("modelControl.reasoningSupported")
+        : t("modelControl.reasoningUnknown");
+  const activeProfile = profiles.find((profile) => profile.id === profileId);
+  const selectedModels = inventory?.status === "ready"
+    ? inventory.response.selected_models
+    : activeProfile?.selectedModels;
   const modelOptions = useMemo(
     () => quickModelOptions(
-      modelConfig.model,
+      model,
       profiles.map((profile) => profile.defaultModel),
       loadedInventory,
+      selectedModels ?? [],
     ),
-    [loadedInventory, modelConfig.model, profiles],
+    [loadedInventory, model, profiles, selectedModels],
+  );
+  const filteredModelOptions = useMemo(
+    () => filterQuickModelOptions(modelOptions, modelQuery),
+    [modelOptions, modelQuery],
   );
 
   async function save() {
@@ -313,7 +362,6 @@ export function QuickModelControl({
             <input
               aria-label={t("modelControl.model")}
               value={model}
-              list={modelListId}
               disabled={saving}
               onChange={(event) => {
                 selectModel(event.target.value);
@@ -326,10 +374,43 @@ export function QuickModelControl({
                 }
               }}
             />
-            <datalist id={modelListId}>
-              {modelOptions.map((option) => <option value={option} key={option} />)}
-            </datalist>
           </label>
+          <label>
+            <span>{t("modelControl.searchModels")}</span>
+            <input
+              type="search"
+              aria-label={t("modelControl.searchModels")}
+              value={modelQuery}
+              placeholder={t("modelControl.searchModelsPlaceholder")}
+              disabled={saving}
+              onChange={(event) => setModelQuery(event.target.value)}
+            />
+          </label>
+          {modelQuery && filteredModelOptions.length === 0 ? (
+            <small role="status">{t("modelControl.noModelResults")}</small>
+          ) : null}
+          {filteredModelOptions.length > 0 ? (
+            <div className="quick-model__model-list" role="listbox" aria-label={t("modelControl.model")}>
+              {filteredModelOptions.map((option) => (
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={model.trim() === option}
+                  data-selected={model.trim() === option}
+                  key={option}
+                  disabled={saving}
+                  onClick={() => {
+                    selectModel(option);
+                    setModelQuery("");
+                    setResult("idle");
+                  }}
+                >
+                  <code>{option}</code>
+                  {selectedModels?.includes(option) ? <small>{t("modelControl.saved")}</small> : null}
+                </button>
+              ))}
+            </div>
+          ) : null}
           {profileId ? (
             <span className="quick-model__inventory">
               <small
@@ -380,6 +461,11 @@ export function QuickModelControl({
               ))}
             </select>
           </label>
+          {reasoningStateLabel ? (
+            <small className="quick-model__capability" role="status">
+              {reasoningStateLabel}
+            </small>
+          ) : null}
           <label>
             <span>{t("modelControl.maxSteps")}</span>
             <input

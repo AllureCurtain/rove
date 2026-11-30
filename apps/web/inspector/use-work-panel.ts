@@ -19,6 +19,7 @@ import {
   moveWorkPanelTab,
   openWorkPanelFileTab,
   openWorkPanelPreviewTab,
+  openWorkPanelSubtaskTab,
   openWorkPanelTab,
   parseStoredWorkPanelTabs,
   replaceWorkPanelTab,
@@ -283,6 +284,14 @@ export function useWorkPanel(
     });
     writeStoredPanelOpen(true);
   }
+  function openSubtask(taskId: string, taskLabel?: string, trigger?: HTMLElement | null) {
+    update({
+      collapsed: false,
+      tabs: openWorkPanelSubtaskTab(selection.tabs, taskId, taskLabel),
+      returnFocus: trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null),
+    });
+    writeStoredPanelOpen(true);
+  }
   function close() {
     update({ collapsed: true });
     writeStoredPanelOpen(false);
@@ -315,6 +324,7 @@ export function useWorkPanel(
     open,
     openFile,
     openPreview,
+    openSubtask,
     close,
     openTab: (kind: WorkPanelTabKind) =>
       setTabs(openWorkPanelTab(selection.tabs, kind)),

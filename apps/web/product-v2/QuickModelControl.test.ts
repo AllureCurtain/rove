@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import type { ProductModelDescriptor } from "../product/product-api-types";
-import { quickModelOptions, quickModelReasoning } from "./QuickModelControl";
+import {
+  filterQuickModelOptions,
+  quickModelOptions,
+  quickModelReasoning,
+} from "./QuickModelControl";
 
 const catalog: ProductModelDescriptor[] = [
   {
@@ -22,6 +26,29 @@ describe("QuickModelControl inventory", () => {
     expect(
       quickModelOptions("current-model", ["stale-profile-default"], catalog),
     ).toEqual(["current-model", "provider-model-a", "provider-model-b"]);
+  });
+
+  it("keeps saved quick models and the current model outside search results", () => {
+    const options = quickModelOptions(
+      "current-model",
+      [],
+      catalog,
+      ["saved-model", "provider-model-a"],
+    );
+    expect(options).toContain("current-model");
+    expect(options).toContain("saved-model");
+    expect(filterQuickModelOptions(options, "provider-model-a")).toEqual(["provider-model-a"]);
+    expect(options).toContain("current-model");
+  });
+
+  it("distinguishes unknown reasoning from unsupported legacy metadata", () => {
+    const unknown = quickModelReasoning("unknown-reasoning", [{
+      id: "unknown-reasoning",
+      reasoning: { state: "unknown", source: "unknown" },
+    }]);
+    expect(unknown.available).toBe(false);
+    expect(unknown.reason).toContain("unknown");
+    expect(unknown.reason).not.toContain("no reasoning controls");
   });
 
   it("derives reasoning availability from the selected provider model", () => {

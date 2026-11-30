@@ -289,9 +289,21 @@ impl ProviderProfileConfig {
                 .ok_or_else(|| anyhow::anyhow!("profile header `{name}` has no value"))?;
             headers.push(ResolvedHeader::try_new(name, resolved)?);
         }
+        let protocol_id = wire_protocol_for_provider_type(&self.provider_type)?;
+        let base_url = self.base_url.trim().trim_end_matches('/').to_string();
+        // Anthropic Messages appends `/v1/messages` itself. Accept both the
+        // canonical host root and a user-supplied `/v1` base without doubling.
+        let base_url = if protocol_id.as_str() == "anthropic-messages" {
+            base_url
+                .strip_suffix("/v1")
+                .map(str::to_string)
+                .unwrap_or(base_url)
+        } else {
+            base_url
+        };
         Ok(ResolvedProviderProfile {
-            protocol_id: wire_protocol_for_provider_type(&self.provider_type)?,
-            base_url: self.base_url.trim().trim_end_matches('/').to_string(),
+            protocol_id,
+            base_url,
             model,
             auth,
             headers,

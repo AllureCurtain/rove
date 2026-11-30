@@ -43,7 +43,14 @@ function diffEntryStats(diff: string | undefined): { additions: number; deletion
   return { additions, deletions };
 }
 
-export function DiffPanel({ sessionId }: { sessionId: string }) {
+export function DiffPanel({
+  sessionId,
+  refreshToken = 0,
+}: {
+  sessionId: string;
+  /** Optional external invalidation after a subtask mutation. */
+  refreshToken?: number;
+}) {
   const { t } = useCopy();
   const client = useMemo(() => createProductApiClient(), []);
   const [entries, setEntries] = useState<ProductDiffEntry[]>([]);
@@ -75,7 +82,7 @@ export function DiffPanel({ sessionId }: { sessionId: string }) {
         setLoading(false);
       }
     }
-  }, [client, sessionId]);
+  }, [client, sessionId, refreshToken]);
 
   useEffect(() => {
     void load();

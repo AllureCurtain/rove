@@ -83,7 +83,7 @@ test("provider profiles support durable create and update", async ({ page }) => 
 
   await page.getByLabel("名称").fill("Relay Updated");
   await page.getByLabel("API 地址").fill("https://relay-updated.test/v1");
-  await page.getByLabel("默认模型").fill("relay/model-b");
+  await page.getByRole("textbox", { name: "默认模型", exact: true }).fill("relay/model-b");
   await page.getByRole("button", { name: "保存更改" }).click();
 
   await expect(
@@ -130,7 +130,7 @@ test("quick model control persists the session-scoped next-run model", async ({ 
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: "会话模型" });
   await expect(dialog).toContainText("更改将在本会话的下一轮生效。");
-  await dialog.getByLabel("会话模型", { exact: true }).fill("relay/model-v2");
+  await dialog.getByRole("textbox", { name: "会话模型", exact: true }).fill("relay/model-v2");
   await dialog.getByLabel("会话最大步数").fill("19");
   await dialog.getByRole("button", { name: "保存会话模型" }).click();
 
@@ -155,7 +155,7 @@ test("quick model control rolls back after a real session-config failure", async
   await page.goto(`/w/${workspace.id}/s/${session.id}`);
   await page.getByRole("button", { name: "更改会话模型设置" }).click();
   const dialog = page.getByRole("dialog", { name: "会话模型" });
-  const modelInput = dialog.getByLabel("会话模型", { exact: true });
+  const modelInput = dialog.getByRole("textbox", { name: "会话模型", exact: true });
   await modelInput.fill("relay/model-not-saved");
   await dialog.getByRole("button", { name: "保存会话模型" }).click();
 
@@ -177,7 +177,7 @@ test("quick model control recovers a session-config CAS conflict to server truth
   await expect(trigger).toBeVisible();
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: "会话模型" });
-  const modelInput = dialog.getByLabel("会话模型", { exact: true });
+  const modelInput = dialog.getByRole("textbox", { name: "会话模型", exact: true });
   Object.assign(api.sessionModelConfigs[session.id]!, {
     model: "relay/server-confirmed",
     revision: 2,

@@ -951,6 +951,24 @@ export function useServerProductState() {
         const record = fromProductSessionModelConfig(saved);
         sessionModelConfigRef.current = record;
         setSessionModelConfig(record);
+        // The composer's model picker also chooses the default for subsequent
+        // sessions/tasks. Persist that default after the session update; run
+        // snapshots already recorded remain immutable.
+        const preferences = preferencesRef.current;
+        if (preferences) {
+          const previous = preferences.provider_selection;
+          await persistPreferences({
+            ...preferences,
+            provider_selection: {
+              profile_id: next.profileId,
+              model: next.model.trim(),
+              approval: previous?.approval
+                ?? preferences.default_approval_policy
+                ?? "ask",
+              max_steps: next.maxSteps,
+            },
+          });
+        }
         setCatalogError(null);
         setConnection("ok");
         return true;
@@ -967,7 +985,7 @@ export function useServerProductState() {
         setSessionModelConfigMutationBusy(false);
       }
     },
-    [catalogRef, loadSessionModelConfig, productClient],
+    [catalogRef, loadSessionModelConfig, persistPreferences, productClient],
   );
 
   const changeSelection = useCallback(
@@ -1078,6 +1096,7 @@ export function useServerProductState() {
           api_base: input.apiBase,
           api_key_env: input.apiKeyEnv,
           default_model: input.defaultModel,
+          selected_models: input.selectedModels,
           expected_revision:
             profiles.find((profile) => profile.id === profileId)?.catalogRevision ??
             providerCatalogRevisionRef.current ??

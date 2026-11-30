@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
@@ -16,6 +16,14 @@ use super::{
 };
 use crate::{ApiError, ProviderProfileRequest};
 
+/// Namespaced metadata in the existing catalog profile. Built-in wire protocols
+/// read only their own known options, so this never becomes a provider request
+/// parameter. Keeping it in the catalog avoids a ProductStore migration and
+/// preserves one authoritative source for saved provider configuration.
+pub(crate) const SELECTED_MODELS_OPTION: &str = "rove_selected_models";
+const MAX_SELECTED_MODELS: usize = 128;
+const MAX_SELECTED_MODELS_JSON_BYTES: usize = 32 * 1024;
+
 pub(crate) fn list(catalog: &ProviderCatalog) -> Result<Vec<ProductProviderProfile>, ApiError> {
     catalog
         .profiles()
@@ -29,6 +37,25 @@ pub(crate) fn get(
     profile_id: &ProductProviderProfileId,
 ) -> Result<ProductProviderProfile, ApiError> {
     product_profile(catalog, &catalog_id(profile_id)?)
+}
+
+pub(crate) type InventoryRequestParts = (
+    ProviderProfileRequest,
+    Option<String>,
+    Vec<String>,
+    ProductProviderType,
+    HeaderMap,
+);
+
+struct ProfileParts<'a> {
+    label: String,
+    provider_type: ProductProviderType,
+    api_base: String,
+    api_key_env: Option<String>,
+    default_model: Option<String>,
+    selected_models: Option<Vec<String>>,
+    existing: Option<&'a ProviderProfileConfig>,
+    credential_root: &'a Path,
 }
 
 pub(crate) fn create(
@@ -45,15 +72,16 @@ pub(crate) fn create(
         .expected_revision
         .as_deref()
         .unwrap_or(current.revision());
-    let profile = profile_from_parts(
-        request.label,
-        request.provider_type,
-        request.api_base,
-        request.api_key_env,
-        request.default_model,
-        None,
-        &service.paths().root,
-    )?;
+    let profile = profile_from_parts(ProfileParts {
+        label: request.label,
+        provider_type: request.provider_type,
+        api_base: request.api_base,
+        api_key_env: request.api_key_env,
+        default_model: request.default_model,
+        selected_models: request.selected_models,
+        existing: None,
+        credential_root: &service.paths().root,
+    })?;
     let updated = service
         .upsert_profile(expected, profile_id.clone(), profile)
         .map_err(catalog_error)?;
@@ -75,15 +103,16 @@ pub(crate) fn update(
         .expected_revision
         .as_deref()
         .unwrap_or(current.revision());
-    let profile = profile_from_parts(
-        request.label,
-        request.provider_type,
-        request.api_base,
-        request.api_key_env,
-        request.default_model,
-        Some(&existing),
-        &service.paths().root,
-    )?;
+    let profile = profile_from_parts(ProfileParts {
+        label: request.label,
+        provider_type: request.provider_type,
+        api_base: request.api_base,
+        api_key_env: request.api_key_env,
+        default_model: request.default_model,
+        selected_models: request.selected_models,
+        existing: Some(&existing),
+        credential_root: &service.paths().root,
+    })?;
     let updated = service
         .upsert_profile(expected, profile_id.clone(), profile)
         .map_err(catalog_error)?;
@@ -108,15 +137,7 @@ pub(crate) fn inventory_request(
     catalog: &ProviderCatalog,
     profile_id: &ProductProviderProfileId,
     credential_root: &Path,
-) -> Result<
-    (
-        ProviderProfileRequest,
-        Option<String>,
-        ProductProviderType,
-        HeaderMap,
-    ),
-    ApiError,
-> {
+) -> Result<InventoryRequestParts, ApiError> {
     let profile_id = catalog_id(profile_id)?;
     let profile = catalog.profile_config(&profile_id).map_err(catalog_error)?;
     let provider_type = product_provider_type(&profile.provider_type)?;
@@ -135,20 +156,23 @@ pub(crate) fn inventory_request(
             api_key_env,
         },
         Some(profile.model.clone()),
+        selected_models_from_profile(profile),
         provider_type,
         headers,
     ))
 }
 
-fn profile_from_parts(
-    label: String,
-    provider_type: ProductProviderType,
-    api_base: String,
-    api_key_env: Option<String>,
-    default_model: Option<String>,
-    existing: Option<&ProviderProfileConfig>,
-    credential_root: &Path,
-) -> Result<ProviderProfileConfig, ApiError> {
+fn profile_from_parts(parts: ProfileParts<'_>) -> Result<ProviderProfileConfig, ApiError> {
+    let ProfileParts {
+        label,
+        provider_type,
+        api_base,
+        api_key_env,
+        default_model,
+        selected_models,
+        existing,
+        credential_root,
+    } = parts;
     let label = bounded_text("provider profile label", label)?;
     let model = bounded_text(
         "default model",
@@ -156,12 +180,43 @@ fn profile_from_parts(
             .or_else(|| existing.map(|profile| profile.model.clone()))
             .unwrap_or_else(|| "default".to_string()),
     )?;
+    let existing_secret = existing
+        .and_then(|profile| auth_secret_source(&profile.auth))
+        .cloned();
     let auth = match (provider_type, api_key_env) {
+        (_, None)
+            if existing.is_some_and(|profile| {
+                profile.provider_type == provider_type_name(provider_type)
+            }) =>
+        {
+            existing
+                .expect("the unchanged provider has existing authentication")
+                .auth
+                .clone()
+        }
         (ProductProviderType::Fake | ProductProviderType::Ollama, None) => ProviderAuthConfig::None,
         (ProductProviderType::Fake | ProductProviderType::Ollama, Some(_)) => {
             return Err(invalid(
                 "local provider profiles cannot reference an API key",
             ));
+        }
+        (_, Some(env))
+            if existing.is_some_and(|profile| {
+                profile.provider_type == provider_type_name(provider_type)
+                    && matches!(profile.auth, ProviderAuthConfig::Header { .. })
+            }) =>
+        {
+            let ProviderAuthConfig::Header { header, .. } =
+                &existing.expect("existing header authentication").auth
+            else {
+                unreachable!()
+            };
+            ProviderAuthConfig::Header {
+                header: header.clone(),
+                secret: SecretSource::Env {
+                    env: validate_env(env)?,
+                },
+            }
         }
         (ProductProviderType::Anthropic, Some(env)) => ProviderAuthConfig::Header {
             header: "x-api-key".to_string(),
@@ -174,17 +229,34 @@ fn profile_from_parts(
                 env: validate_env(env)?,
             },
         },
-        (_, None) => existing
-            .map(|profile| profile.auth.clone())
+        (ProductProviderType::Anthropic, None) => existing_secret
+            .map(|secret| ProviderAuthConfig::Header {
+                header: "x-api-key".to_string(),
+                secret,
+            })
+            .unwrap_or(ProviderAuthConfig::None),
+        (_, None) => existing_secret
+            .map(|secret| ProviderAuthConfig::Bearer { secret })
             .unwrap_or(ProviderAuthConfig::None),
     };
+    let mut protocol_options = existing
+        .map(|profile| profile.protocol_options.clone())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let selected = match selected_models {
+        Some(models) => validate_selected_models(models)?,
+        None => existing
+            .map(selected_models_from_profile)
+            .filter(|models| !models.is_empty())
+            .unwrap_or_else(|| vec![model.clone()]),
+    };
+    set_selected_models(&mut protocol_options, &selected)?;
     let profile = ProviderProfileConfig {
         label: Some(label),
         provider_type: provider_type_name(provider_type).to_string(),
         base_url: if provider_type == ProductProviderType::Fake {
             String::new()
         } else {
-            api_base.trim().trim_end_matches('/').to_string()
+            normalize_api_base(provider_type, &api_base)
         },
         model,
         auth,
@@ -192,14 +264,89 @@ fn profile_from_parts(
             .map(|profile| profile.headers.clone())
             .unwrap_or_default(),
         options: existing.map(|profile| profile.options).unwrap_or_default(),
-        protocol_options: existing
-            .map(|profile| profile.protocol_options.clone())
-            .unwrap_or_else(|| serde_json::json!({})),
+        protocol_options,
     };
     profile
         .validate(credential_root, true)
         .map_err(|error| invalid(error.to_string()))?;
     Ok(profile)
+}
+
+fn auth_secret_source(auth: &ProviderAuthConfig) -> Option<&SecretSource> {
+    match auth {
+        ProviderAuthConfig::None => None,
+        ProviderAuthConfig::Bearer { secret } | ProviderAuthConfig::Header { secret, .. } => {
+            Some(secret)
+        }
+    }
+}
+
+/// Anthropic Messages always appends `/v1/messages`; accepting a base that
+/// already ends in `/v1` must not produce `/v1/v1/messages`.
+pub(crate) fn normalize_api_base(provider_type: ProductProviderType, api_base: &str) -> String {
+    let base = api_base.trim().trim_end_matches('/').to_string();
+    if provider_type == ProductProviderType::Anthropic {
+        base.strip_suffix("/v1").map(str::to_string).unwrap_or(base)
+    } else {
+        base
+    }
+}
+
+pub(crate) fn selected_models_from_profile(profile: &ProviderProfileConfig) -> Vec<String> {
+    profile
+        .protocol_options
+        .get(SELECTED_MODELS_OPTION)
+        .and_then(serde_json::Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(|value| value.as_str())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn validate_selected_models(models: Vec<String>) -> Result<Vec<String>, ApiError> {
+    if models.len() > MAX_SELECTED_MODELS {
+        return Err(invalid("too many selected provider models"));
+    }
+    let mut unique = BTreeSet::new();
+    let mut normalized = Vec::new();
+    for model in models {
+        let model = bounded_text("selected model", model)?;
+        if unique.insert(model.clone()) {
+            normalized.push(model);
+        }
+    }
+    let encoded = serde_json::to_vec(&normalized)
+        .map_err(|_| invalid("selected models could not be encoded"))?;
+    if encoded.len() > MAX_SELECTED_MODELS_JSON_BYTES {
+        return Err(invalid("selected model list is too large"));
+    }
+    Ok(normalized)
+}
+
+fn set_selected_models(
+    protocol_options: &mut serde_json::Value,
+    models: &[String],
+) -> Result<(), ApiError> {
+    if !protocol_options.is_object() {
+        *protocol_options = serde_json::json!({});
+    }
+    let object = protocol_options
+        .as_object_mut()
+        .expect("protocol options were normalized to an object");
+    if models.is_empty() {
+        object.remove(SELECTED_MODELS_OPTION);
+    } else {
+        object.insert(
+            SELECTED_MODELS_OPTION.to_string(),
+            serde_json::to_value(models)
+                .map_err(|_| invalid("selected models could not be encoded"))?,
+        );
+    }
+    Ok(())
 }
 
 fn product_profile(
@@ -223,6 +370,7 @@ fn product_profile(
         api_key_env,
         credential_source,
         default_model: Some(profile.model.clone()),
+        selected_models: selected_models_from_profile(profile),
         created_at: modified_at.clone(),
         updated_at: modified_at,
         catalog_revision: catalog.revision().to_string(),
@@ -334,6 +482,28 @@ pub(crate) fn catalog_error(error: ProviderCatalogError) -> ApiError {
 }
 
 #[cfg(test)]
+fn test_profile_from_parts(
+    label: String,
+    provider_type: ProductProviderType,
+    api_base: String,
+    default_model: Option<String>,
+    selected_models: Option<Vec<String>>,
+    existing: Option<&ProviderProfileConfig>,
+    credential_root: &Path,
+) -> Result<ProviderProfileConfig, ApiError> {
+    profile_from_parts(ProfileParts {
+        label,
+        provider_type,
+        api_base,
+        api_key_env: None,
+        default_model,
+        selected_models,
+        existing,
+        credential_root,
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use rove_app_bootstrap::{
@@ -428,6 +598,7 @@ mod tests {
                 api_base: "https://gateway.example.test/v2".to_string(),
                 api_key_env: None,
                 default_model: Some("updated-model".to_string()),
+                selected_models: None,
                 expected_revision: Some(first.revision().to_string()),
             },
         )
@@ -448,6 +619,7 @@ mod tests {
                 api_base: "https://gateway.example.test/v1".to_string(),
                 api_key_env: None,
                 default_model: None,
+                selected_models: None,
                 expected_revision: Some(after_file_update.revision().to_string()),
             },
         )
@@ -480,14 +652,214 @@ mod tests {
         assert!(matches!(
             keyring_preserved.auth,
             ProviderAuthConfig::Header {
-                secret: SecretSource::Keyring { .. },
-                ..
-            }
+                ref header,
+                secret: SecretSource::Keyring { .. }
+            } if header == "x-api-key"
         ));
         assert_eq!(keyring_preserved.options.max_tokens, Some(4_096));
         assert_eq!(
             keyring_preserved.protocol_options["prompt_cache_enabled"],
             true
+        );
+    }
+
+    #[test]
+    fn editing_a_profile_preserves_custom_authentication_headers() {
+        let temp = tempfile::TempDir::new().unwrap();
+        for (provider_type, name) in [
+            (ProductProviderType::Openai, "openai"),
+            (ProductProviderType::Anthropic, "anthropic"),
+        ] {
+            let mut existing = configured_profile(ProviderAuthConfig::Header {
+                header: "x-custom-key".to_string(),
+                secret: SecretSource::Env {
+                    env: "ROVE_TEST_CUSTOM_KEY".to_string(),
+                },
+            });
+            existing.provider_type = name.to_string();
+            let updated = test_profile_from_parts(
+                "Renamed".to_string(),
+                provider_type,
+                existing.base_url.clone(),
+                None,
+                Some(vec![
+                    "original-model".to_string(),
+                    "another-model".to_string(),
+                ]),
+                Some(&existing),
+                temp.path(),
+            )
+            .unwrap();
+            assert_eq!(
+                serde_json::to_value(&updated.auth).unwrap(),
+                serde_json::to_value(&existing.auth).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn switching_auth_family_reuses_secret_with_the_correct_header_style() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = temp.path().join("user");
+        let mut anthropic = configured_profile(ProviderAuthConfig::Header {
+            header: "x-api-key".to_string(),
+            secret: SecretSource::Keyring {
+                keyring: KeyringReference {
+                    service: "rove.test".to_string(),
+                    account: "switch".to_string(),
+                },
+            },
+        });
+        anthropic.provider_type = "anthropic".to_string();
+        let switched = test_profile_from_parts(
+            "Switched".to_string(),
+            ProductProviderType::Openai,
+            "https://gateway.test/v1".to_string(),
+            Some("model-a".to_string()),
+            None,
+            Some(&anthropic),
+            &root,
+        )
+        .unwrap();
+        assert!(matches!(switched.auth, ProviderAuthConfig::Bearer { .. }));
+
+        let switched_back = test_profile_from_parts(
+            "Switched back".to_string(),
+            ProductProviderType::Anthropic,
+            "https://api.anthropic.com".to_string(),
+            Some("model-a".to_string()),
+            None,
+            Some(&switched),
+            &root,
+        )
+        .unwrap();
+        match switched_back.auth {
+            ProviderAuthConfig::Header { header, .. } => assert_eq!(header, "x-api-key"),
+            other => panic!("unexpected auth config: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn saving_projected_model_selection_preserves_custom_env_header_authentication() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let paths = UserConfigPaths::from_root(temp.path().join("user"));
+        let service = ProviderCatalogService::new(paths.clone());
+        let mut document = UserConfigDocument::default();
+        document.provider.profiles.insert(
+            "custom".into(),
+            configured_profile(ProviderAuthConfig::Header {
+                header: "x-custom-key".into(),
+                secret: SecretSource::Env {
+                    env: "ROVE_TEST_CUSTOM_KEY".into(),
+                },
+            }),
+        );
+        UserConfigWriter::new(paths)
+            .update(None, &document)
+            .unwrap();
+        let profile_id = ProductProviderProfileId::from_catalog_id("custom").unwrap();
+        let projected = get(&service.load().unwrap(), &profile_id).unwrap();
+        update(
+            &service,
+            &profile_id,
+            UpdateProductProviderProfileRequest {
+                label: projected.label,
+                provider_type: projected.provider_type,
+                api_base: projected.api_base,
+                api_key_env: projected.api_key_env,
+                default_model: Some("selected-model".into()),
+                selected_models: Some(vec!["selected-model".into()]),
+                expected_revision: Some(projected.catalog_revision),
+            },
+        )
+        .unwrap();
+        let catalog = service.load().unwrap();
+        let saved = catalog
+            .profile_config(&ProviderProfileId::new("custom").unwrap())
+            .unwrap();
+        assert!(matches!(&saved.auth, ProviderAuthConfig::Header {
+            header, secret: SecretSource::Env { env },
+        } if header == "x-custom-key" && env == "ROVE_TEST_CUSTOM_KEY"));
+    }
+
+    #[test]
+    fn selected_models_are_saved_in_catalog_without_replacing_other_options() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = temp.path().join("user");
+        let existing = configured_profile(ProviderAuthConfig::None);
+        let profile = test_profile_from_parts(
+            "Models".to_string(),
+            ProductProviderType::Openai,
+            "https://gateway.test/v1".to_string(),
+            Some("model-a".to_string()),
+            Some(vec![
+                "model-b".to_string(),
+                "model-a".to_string(),
+                "model-b".to_string(),
+            ]),
+            Some(&existing),
+            &root,
+        )
+        .unwrap();
+        assert_eq!(
+            selected_models_from_profile(&profile),
+            vec!["model-b".to_string(), "model-a".to_string()]
+        );
+        assert_eq!(profile.protocol_options["prompt_cache_enabled"], true);
+
+        let preserved = test_profile_from_parts(
+            "Models".to_string(),
+            ProductProviderType::Openai,
+            "https://gateway.test/v1".to_string(),
+            None,
+            None,
+            Some(&profile),
+            &root,
+        )
+        .unwrap();
+        assert_eq!(
+            selected_models_from_profile(&preserved),
+            vec!["model-b", "model-a"]
+        );
+
+        let cleared = test_profile_from_parts(
+            "Models".to_string(),
+            ProductProviderType::Openai,
+            "https://gateway.test/v1".to_string(),
+            None,
+            Some(Vec::new()),
+            Some(&profile),
+            &root,
+        )
+        .unwrap();
+        assert!(selected_models_from_profile(&cleared).is_empty());
+        assert!(
+            cleared
+                .protocol_options
+                .get(SELECTED_MODELS_OPTION)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn anthropic_v1_base_is_normalized_without_double_v1() {
+        assert_eq!(
+            normalize_api_base(
+                ProductProviderType::Anthropic,
+                "https://api.anthropic.com/v1/"
+            ),
+            "https://api.anthropic.com"
+        );
+        assert_eq!(
+            normalize_api_base(
+                ProductProviderType::Anthropic,
+                "https://gateway.test/custom"
+            ),
+            "https://gateway.test/custom"
+        );
+        assert_eq!(
+            normalize_api_base(ProductProviderType::Openai, "https://gateway.test/v1/"),
+            "https://gateway.test/v1"
         );
     }
 }

@@ -8,11 +8,14 @@ import type { ProviderProfileRecord } from "../state/product-types";
 import { SettingsShell, type SettingsShellProps } from "./SettingsShell";
 
 const mocks = vi.hoisted(() => ({
-  onboard: vi.fn(), listSaved: vi.fn(), test: vi.fn(), listDraft: vi.fn(), notify: vi.fn(),
+  onboard: vi.fn(), listSaved: vi.fn(), completion: vi.fn(), test: vi.fn(), listDraft: vi.fn(), notify: vi.fn(),
 }));
 vi.mock("../platform/desktop-commands", () => ({ desktopProviderCredentialPromptAvailable: () => false }));
-vi.mock("../product/product-client", () => ({ createProductApiClient: () => ({ onboardProvider: mocks.onboard, listProviderModels: mocks.listSaved }) }));
-vi.mock("../api/run-controller", () => ({ testProvider: mocks.test, listProviderModels: mocks.listDraft }));
+vi.mock("../product/product-client", () => ({ createProductApiClient: () => ({
+  onboardProvider: mocks.onboard,
+  listProviderModels: mocks.listSaved,
+  testProviderProfile: mocks.completion,
+}) }));
 vi.mock("../shell/toast/ToastProvider", () => ({ useToast: () => ({ notify: mocks.notify }) }));
 vi.mock("../copy/CopyProvider", () => ({ useCopy: () => ({ t: createTranslator("en-US") }) }));
 
@@ -80,13 +83,38 @@ describe("browser provider setup", () => {
     expect(container.textContent).toContain("Profile saved");
   });
 
-  it("tests saved credentials through the catalog without falling back to an environment variable", async () => {
-    mocks.listSaved.mockResolvedValue({ profile_id: profile.id, models: [{ id: "model-a" }] });
-    await click("Edit"); await click("Test connection");
-    expect(mocks.listSaved).toHaveBeenCalledWith(profile.id); expect(mocks.test).not.toHaveBeenCalled();
-    expect(container.querySelector('.testline')?.textContent).toContain("Connected");
-    await fill("profile-default-model", "missing-model"); await click("Test connection");
-    expect(container.querySelector('.testline')?.textContent).toContain("no usable models");
+  it("runs a real completion test for the saved profile and reports model errors separately", async () => {
+    mocks.completion.mockResolvedValue({
+      profile_id: profile.id, model: "model-a", basic_completion: true,
+      terminal_event: true, duration_ms: 12, not_tested: ["tools", "vision"],
+    });
+    await click("Edit"); await click("Test real completion");
+    expect(mocks.completion).toHaveBeenCalledWith(profile.id, { model: "model-a" });
+    expect(mocks.listSaved).not.toHaveBeenCalled();
+    expect(container.querySelector('.testline')?.textContent).toContain("Real completion succeeded");
+
+    mocks.completion.mockRejectedValue({ code: "provider_model_not_found" });
+    await fill("profile-default-model", "missing-model"); await click("Test real completion");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Selected model is unavailable");
+  });
+
+  it("loads the complete inventory into the searchable model picker", async () => {
+    const models = Array.from({ length: 300 }, (_, index) => ({ id: `model-${index}` }));
+    mocks.listSaved.mockResolvedValue({
+      profile_id: profile.id,
+      default_model: "model-0",
+      selected_models: ["model-0", "saved-model-not-listed"],
+      models,
+    });
+    await click("Edit"); await click("Fetch and select models");
+    expect(mocks.listSaved).toHaveBeenCalledWith(profile.id);
+    expect(container.querySelectorAll(".provider-model-row")).toHaveLength(301);
+    expect(container.textContent).toContain("2 selected");
+    expect(container.textContent).toContain("saved-model-not-listed");
+    expect(container.textContent).toContain("Saved quick model; absent from this inventory response");
+    await fill("provider-model-search", "model-299");
+    expect(container.querySelectorAll(".provider-model-row")).toHaveLength(1);
+    expect(container.textContent).toContain("hidden by the filter and still retained");
   });
 
   it("preserves stored credentials across compatible protocol changes", async () => {
@@ -95,25 +123,18 @@ describe("browser provider setup", () => {
     expect(props.onUpdateProfile).toHaveBeenCalledWith(profile.id, expect.objectContaining({ providerType: "openai-responses", apiKeyEnv: undefined }));
   });
 
-  it("requires an explicit credential source when changing authentication style", async () => {
+  it("reuses the stored secret reference when changing authentication style", async () => {
     await click("Edit"); await selectType("anthropic"); await fill("profile-default-model", "model-b");
     await click("Save changes");
-    expect(props.onUpdateProfile).not.toHaveBeenCalled();
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain("different authentication");
-    await fill("profile-key-env", "ANTHROPIC_API_KEY"); await click("Save changes");
-    expect(props.onUpdateProfile).toHaveBeenCalledWith(profile.id, expect.objectContaining({ apiKeyEnv: "ANTHROPIC_API_KEY" }));
-  });
-
-  it("does not report an unavailable env-backed model as connected", async () => {
-    mocks.test.mockResolvedValue({ status: "pass", key_present: true, model_present: false, models_count: 1 });
-    await click("Test connection");
-    expect(container.querySelector('.testline')?.textContent).toContain("no usable models");
-    await fill("profile-default-model", "another-model");
-    expect(container.querySelector('.testline')).toBeNull();
+    expect(props.onUpdateProfile).toHaveBeenCalledWith(profile.id, expect.objectContaining({
+      providerType: "anthropic",
+      apiKeyEnv: undefined,
+    }));
+    expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
   it("does not test a changed endpoint using an old saved identity", async () => {
-    await click("Edit"); await fill("profile-base", "https://other.test/v1"); await click("Test connection");
+    await click("Edit"); await fill("profile-base", "https://other.test/v1"); await click("Test real completion");
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("Save them before testing");
     expect(mocks.listSaved).not.toHaveBeenCalled(); expect(mocks.test).not.toHaveBeenCalled();
   });
@@ -122,7 +143,7 @@ describe("browser provider setup", () => {
     const input = container.querySelector<HTMLInputElement>('#profile-api-key')!;
     expect(input.disabled).toBe(false);
     await fill("profile-api-key", "fixture-credential");
-    expect(button("Test connection").disabled).toBe(true); expect(button("List models").disabled).toBe(true);
+    expect(button("Test real completion").disabled).toBe(true); expect(button("Fetch and select models").disabled).toBe(true);
     mocks.onboard.mockRejectedValue({ code: "provider_authentication", message: "fixture-credential" });
     await click("Verify and save");
     expect(mocks.onboard).toHaveBeenCalledWith(expect.objectContaining({ credential: "fixture-credential" }));

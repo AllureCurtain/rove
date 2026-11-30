@@ -39,7 +39,7 @@ pub(crate) async fn prepare_followup_job_launch(
             return Err(error);
         }
     };
-    prepare_claimed_product_job_launch(
+    let result = prepare_claimed_product_job_launch(
         state,
         &request,
         product_session_id,
@@ -48,7 +48,21 @@ pub(crate) async fn prepare_followup_job_launch(
         approval_policy,
         Some(claim.control.id),
     )
-    .await
+    .await;
+    if result.is_err() {
+        reconcile_collaboration_start(state, product_session_id).await;
+    }
+    result
+}
+
+async fn reconcile_collaboration_start(state: &ApiState, session_id: &ProductSessionId) {
+    if let Some(collaboration) = state.inner.collaboration.as_ref()
+        && let Err(error) = collaboration
+            .reconcile_unstarted_messages(session_id.to_string())
+            .await
+    {
+        tracing::warn!(error = %error, "failed to reconcile unstarted collaboration message");
+    }
 }
 
 /// The exact user message and image blocks one queued follow-up contributes to
@@ -167,6 +181,7 @@ pub(crate) async fn requeue_failed_followup_start(
             );
             return;
         }
+        reconcile_collaboration_start(state, product_session_id).await;
         state.notify_product_events();
         return;
     }

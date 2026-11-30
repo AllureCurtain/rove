@@ -8,6 +8,7 @@ import {
   defaultWorkPanelTabs,
   moveWorkPanelTab,
   openWorkPanelFileTab,
+  openWorkPanelSubtaskTab,
   openWorkPanelTab,
   parseStoredWorkPanelTabs,
   replaceWorkPanelTab,
@@ -62,6 +63,45 @@ describe("openWorkPanelFileTab", () => {
     );
     expect(state.tabs).toHaveLength(2);
     expect(state.activeId).toBe("file:src/a.ts");
+  });
+});
+
+describe("openWorkPanelSubtaskTab", () => {
+  test("uses taskId as the stable identity and reuses the same tab", () => {
+    const once = openWorkPanelSubtaskTab(defaultWorkPanelTabs(), "task-a", "核对员");
+    const twice = openWorkPanelSubtaskTab(once, "task-a", "核对员");
+    expect(once.tabs).toEqual([
+      { id: "changes", kind: "changes" },
+      { id: "subtask:task-a", kind: "subtask", taskId: "task-a", taskLabel: "核对员" },
+    ]);
+    expect(twice).toEqual({ ...once, activeId: "subtask:task-a" });
+    expect(twice.tabs).toHaveLength(2);
+  });
+
+  test("distinguishes same-named tasks by id, including across groups", () => {
+    const state = openWorkPanelSubtaskTab(
+      openWorkPanelSubtaskTab(defaultWorkPanelTabs(), "group-a-task", "Researcher"),
+      "group-b-task",
+    );
+    expect(state.tabs.map((tab) => tab.id)).toEqual([
+      "changes",
+      "subtask:group-a-task",
+      "subtask:group-b-task",
+    ]);
+    expect(state.activeId).toBe("subtask:group-b-task");
+  });
+
+  test("round-trips through persistence and drops malformed subtask tabs", () => {
+    const state = openWorkPanelSubtaskTab(defaultWorkPanelTabs(), "task/with:symbols", "Evidence");
+    expect(parseStoredWorkPanelTabs(serializeWorkPanelTabs(state))).toEqual(state);
+    const malformed = JSON.stringify({
+      tabs: [{ kind: "subtask" }, { kind: "subtask", taskId: "task-a" }],
+      activeId: "subtask:task-a",
+    });
+    expect(parseStoredWorkPanelTabs(malformed)).toEqual({
+      tabs: [{ id: "subtask:task-a", kind: "subtask", taskId: "task-a" }],
+      activeId: "subtask:task-a",
+    });
   });
 });
 

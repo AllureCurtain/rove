@@ -2957,7 +2957,12 @@ allow_external_paths = true
             return;
         }
 
-        let config = AppConfig::load(&workspace, trusted_overrides()).unwrap();
+        let config = AppConfig::load_with_user_config_paths(
+            &workspace,
+            trusted_overrides(),
+            crate::user_config::UserConfigPaths::from_root(tmp.path().join("isolated-user-config")),
+        )
+        .unwrap();
 
         assert!(config.source_summary.project_config_present);
         assert!(!config.source_summary.project_config_loaded);

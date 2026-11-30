@@ -206,6 +206,16 @@ impl ToolRegistry {
         }
     }
 
+    /// Remove tools that do not satisfy a role's capability policy. This is
+    /// used before a run starts; active snapshots keep their frozen catalog.
+    pub fn retain_tools<F>(&self, mut allowed: F)
+    where
+        F: FnMut(&ToolDescriptor) -> bool,
+    {
+        self.write_tools()
+            .retain(|_, tool| allowed(&tool.descriptor));
+    }
+
     pub fn try_register(&mut self, tool: Box<dyn Tool>) -> Result<(), ToolRegistrationError> {
         self.try_register_batch(vec![tool]).map(|_| ())
     }

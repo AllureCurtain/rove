@@ -302,6 +302,9 @@ fn provider_api_key(family: &InventoryFamily, key_env: &str) -> Result<String, A
 pub(super) struct ProviderInventory {
     pub(super) key_present: bool,
     pub(super) models: Vec<String>,
+    /// Raw model objects keyed by id. The inventory endpoint is untrusted
+    /// provider data; product projection extracts only known safe fields.
+    pub(super) model_objects: BTreeMap<String, serde_json::Value>,
 }
 
 pub(super) async fn provider_inventory(
@@ -354,6 +357,7 @@ pub(super) async fn provider_inventory_with_headers(
         InventoryFamily::Fake => Ok(ProviderInventory {
             key_present: false,
             models: vec!["fake".to_string(), "fake-raw".to_string()],
+            model_objects: BTreeMap::new(),
         }),
     }
 }
@@ -383,10 +387,13 @@ async fn anthropic_inventory(
     key_present: bool,
     requested_endpoint: Option<&str>,
 ) -> Result<ProviderInventory, ApiError> {
-    let endpoint = inventory_endpoint(
-        requested_endpoint,
-        &format!("{}/v1/models", profile.api_base.trim_end_matches('/')),
-    )?;
+    let base = profile.api_base.trim_end_matches('/');
+    let suffix = if base.ends_with("/v1") {
+        "/models"
+    } else {
+        "/v1/models"
+    };
+    let endpoint = inventory_endpoint(requested_endpoint, &format!("{base}{suffix}"))?;
     headers
         .entry(reqwest::header::HeaderName::from_static(
             "anthropic-version",
@@ -485,32 +492,29 @@ async fn model_inventory_response(
         let status = response.status();
         let code = match status.as_u16() {
             401 | 403 => "provider_authentication",
+            408 => "provider_timeout",
             429 => "provider_rate_limited",
-            400..=499 => "provider_protocol_mismatch",
-            _ => "provider_transport",
+            400..=499 => "provider_invalid_request",
+            _ => "provider_upstream",
         };
         let message = match code {
             "provider_authentication" => {
-                format!("provider rejected the configured credentials (HTTP {status})")
+                "provider rejected the configured credentials for model inventory".to_string()
             }
             "provider_rate_limited" => {
-                format!("provider rate limited the inventory request (HTTP {status})")
+                "provider rate limited the model inventory request".to_string()
             }
-            "provider_protocol_mismatch" => {
-                format!(
-                    "provider inventory endpoint rejected the expected protocol (HTTP {status})"
-                )
+            "provider_timeout" => "provider timed out during model inventory".to_string(),
+            "provider_invalid_request" => {
+                "provider rejected the model inventory request; check the type and API address"
+                    .to_string()
             }
-            _ => {
-                format!("provider inventory endpoint returned an upstream failure (HTTP {status})")
-            }
+            _ => "provider model inventory service failed".to_string(),
         };
         return Err(match code {
             "provider_rate_limited" => ApiError::too_many_requests_with_code(code, message),
-            "provider_protocol_mismatch" | "provider_authentication" | "provider_transport" => {
-                ApiError::bad_gateway_with_code(code, message)
-            }
-            _ => ApiError::bad_gateway(message),
+            "provider_timeout" => ApiError::gateway_timeout_with_code(code, message),
+            _ => ApiError::bad_gateway_with_code(code, message),
         });
     }
     let body = read_inventory_json(response).await?;
@@ -523,15 +527,19 @@ async fn model_inventory_response(
                 "provider inventory response did not contain the expected model list",
             )
         })?;
-    let models: Vec<String> = values
-        .iter()
-        .filter_map(|item| {
-            item.get(id_field)
-                .and_then(|id| id.as_str())
-                .filter(|id| !id.trim().is_empty())
-                .map(str::to_string)
-        })
-        .collect();
+    let mut models = Vec::new();
+    let mut model_objects = BTreeMap::new();
+    for item in values {
+        let Some(id) = item
+            .get(id_field)
+            .and_then(|id| id.as_str())
+            .filter(|id| !id.trim().is_empty())
+        else {
+            continue;
+        };
+        models.push(id.to_string());
+        model_objects.insert(id.to_string(), item.clone());
+    }
     if models.is_empty() {
         return Err(ApiError::bad_gateway_with_code(
             "provider_no_models",
@@ -541,6 +549,7 @@ async fn model_inventory_response(
     Ok(ProviderInventory {
         key_present,
         models,
+        model_objects,
     })
 }
 

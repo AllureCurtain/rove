@@ -2,6 +2,16 @@
 
 New decisions go on top. Do not delete overturned decisions; mark them "superseded" and note which entry replaced them.
 
+## 2026-11-30 Independent multi-agent tasks reuse Product Sessions and Engine
+
+- Status: implemented and independently reviewed; affected Rust/Web checks and the isolated real-HTTP regression matrix passed. Evidence: `evidence/pilot/2026-11-30-collaboration/VALIDATION.md`.
+- Decision: retain inline `task` for ordinary nested delegation and add a durable collaboration control plane for independent work. Each logical subtask binds to a hidden child Product Session; each initial, append, or retry execution uses the existing product turn and Engine. Roles are snapshotted per task, and the child ToolRegistry is filtered before tools are exposed to its model. Provider model capabilities are tri-state and source-aware rather than inferred as certainty from model names.
+- Why: inline subagents share the parent's run lifecycle and cannot be independently resumed, retried, inspected, or recovered. Reusing Product Sessions preserves the existing turn claim, approvals, trace/report, SSE and usage accounting rather than adding a second agent loop.
+- Safety: writes are serialized per workspace within the process; collaborative overwrites of existing files require an observation/version so stale edits are rejected. Process-local locking does not coordinate external editors or other processes.
+- Recovery: startup marks in-flight attempts interrupted or stopped and does not replay them. Explicit retry creates a new attempt and preserves prior evidence; append requests use idempotency keys.
+- Ownership: collaboration mutations transfer to the API host's tracked start tasks before persistence and delivery. Request or parent-tool cancellation ends the response wait while the accepted mutation completes; a stop remains an explicit operation. This avoids partially persisted launches, while shutdown waits for accepted mutations before joining supervisors.
+- Borrowing: implementation structure was adapted from the `isohyet` candidate submitted for the ROVE collaboration coding task. No PI Desktop or OpenVetta source was copied. Candidate screenshots, caches, and build outputs were excluded; known UI feedback issues were not carried over.
+
 ## 2026-11-24 Plan-gate rejection carries reviewer feedback on the resolved event
 
 - Status: active

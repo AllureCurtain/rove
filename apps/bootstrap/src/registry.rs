@@ -12,6 +12,7 @@ use rove_tools::coding::{
     DeletePathTool, EditFileTool, GlobPathsTool, ListDirectoryTool, MovePathTool,
     WorkspaceCheckpointTool, WorkspaceDiffTool, WorkspaceRewindTool,
 };
+use rove_tools::collaboration::{CreateSubtaskGroupTool, GetSubtaskTool, WaitSubtasksTool};
 use rove_tools::delegate::DelegateTool;
 use rove_tools::fs::{FsReadTool, FsWriteTool};
 use rove_tools::history::ResolveToolArtifactTool;
@@ -65,6 +66,9 @@ pub fn tool_registry_with_shell_policy(
     registry.register(Box::new(UpdateMemoryIndexTool::new()));
     registry.register(Box::new(RequestInputTool));
     registry.register(Box::new(DelegateTool::new()));
+    registry.register(Box::new(CreateSubtaskGroupTool::new()));
+    registry.register(Box::new(WaitSubtasksTool::new()));
+    registry.register(Box::new(GetSubtaskTool::new()));
     registry.register(Box::new(ShellTool::with_policy(
         workspace.root.clone(),
         shell_policy,

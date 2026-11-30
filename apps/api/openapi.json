@@ -69,6 +69,130 @@
         ],
         "type": "object"
       },
+      "AgentRole": {
+        "properties": {
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "instructions": {
+            "type": "string"
+          },
+          "max_steps": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "instructions",
+          "capabilities",
+          "max_steps",
+          "revision",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "AgentRoleInput": {
+        "properties": {
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "instructions": {
+            "type": "string"
+          },
+          "max_steps": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "AgentRolesResponse": {
+        "properties": {
+          "roles": {
+            "items": {
+              "$ref": "#/components/schemas/AgentRole"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "roles"
+        ],
+        "type": "object"
+      },
       "AgentSelector": {
         "description": "A fully qualified `<source>:<agent-id>` reference.",
         "properties": {
@@ -107,6 +231,25 @@
         "required": [
           "code",
           "error"
+        ],
+        "type": "object"
+      },
+      "AppendSubtaskRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "description": "Required client key, 1..=114 bytes. The retry path reserves the shared message-key prefix.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "content"
         ],
         "type": "object"
       },
@@ -430,6 +573,43 @@
           "mutating"
         ],
         "type": "string"
+      },
+      "CollaborationUsage": {
+        "properties": {
+          "completion_tokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "prompt_tokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tool_calls": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tool_failures": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_tokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "prompt_tokens",
+          "completion_tokens",
+          "total_tokens",
+          "tool_calls",
+          "tool_failures"
+        ],
+        "type": "object"
       },
       "ContentBlock": {
         "description": "Provider-neutral content in an assistant or tool result.\n\nRich content is deliberately a bounded reference.  The model layer does\nnot fetch a URI or persist a remote payload as part of request projection.",
@@ -933,6 +1113,15 @@
           },
           "provider_type": {
             "$ref": "#/components/schemas/ProductProviderType"
+          },
+          "selected_models": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -4989,6 +5178,38 @@
         "format": "ulid",
         "type": "string"
       },
+      "ProductModelCapability": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/ProductModelCapabilitySource"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ProductModelCapabilityState"
+          }
+        },
+        "required": [
+          "state",
+          "source"
+        ],
+        "type": "object"
+      },
+      "ProductModelCapabilitySource": {
+        "enum": [
+          "provider",
+          "bundled",
+          "inferred",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "ProductModelCapabilityState": {
+        "enum": [
+          "supported",
+          "unsupported",
+          "unknown"
+        ],
+        "type": "string"
+      },
       "ProductModelDescriptor": {
         "properties": {
           "context_window": {
@@ -4999,8 +5220,14 @@
               "null"
             ]
           },
+          "context_window_source": {
+            "$ref": "#/components/schemas/ProductModelCapabilitySource"
+          },
           "id": {
             "type": "string"
+          },
+          "reasoning": {
+            "$ref": "#/components/schemas/ProductModelCapability"
           },
           "reasoning_unavailable_reason": {
             "type": [
@@ -5015,7 +5242,14 @@
             "type": "array"
           },
           "supports_reasoning": {
+            "description": "Compatibility projection of `reasoning.state == supported`. New clients\nshould use `reasoning`, which also distinguishes unknown from unsupported.",
             "type": "boolean"
+          },
+          "tool_calls": {
+            "$ref": "#/components/schemas/ProductModelCapability"
+          },
+          "vision": {
+            "$ref": "#/components/schemas/ProductModelCapability"
           }
         },
         "required": [
@@ -5304,6 +5538,13 @@
           },
           "profile_id": {
             "$ref": "#/components/schemas/ProductProviderProfileId"
+          },
+          "selected_models": {
+            "description": "Models explicitly saved for quick selection. This is independent of\nthe live inventory and remains available when a refresh fails.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -5415,6 +5656,13 @@
           "provider_type": {
             "$ref": "#/components/schemas/ProductProviderType"
           },
+          "selected_models": {
+            "description": "Quick-pick model ids persisted in the existing provider catalog.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "updated_at": {
             "type": "string"
           }
@@ -5434,6 +5682,43 @@
       "ProductProviderProfileId": {
         "description": "Stable user-catalog Provider profile identity. Historical ProductStore ULIDs\nremain valid because they are a subset of this bounded identifier syntax.",
         "type": "string"
+      },
+      "ProductProviderProfileTestResponse": {
+        "properties": {
+          "basic_completion": {
+            "description": "A minimal chat completion reached the provider and produced a terminal\nstream event. This does not establish tools, vision, or reasoning support.",
+            "type": "boolean"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "model": {
+            "type": "string"
+          },
+          "not_tested": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "profile_id": {
+            "$ref": "#/components/schemas/ProductProviderProfileId"
+          },
+          "terminal_event": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "profile_id",
+          "model",
+          "basic_completion",
+          "terminal_event",
+          "duration_ms",
+          "not_tested"
+        ],
+        "type": "object"
       },
       "ProductProviderProfilesResponse": {
         "properties": {
@@ -7922,6 +8207,26 @@
         ],
         "type": "object"
       },
+      "RetrySubtaskRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "idempotency_key": {
+            "description": "Required client key, 1..=114 bytes including only the client-supplied portion.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "instructions": {
+            "description": "At most 24000 UTF-8 bytes; prior task/result excerpts reserve the remaining message budget.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "ReviewConclusion": {
         "enum": [
           "pass",
@@ -10181,6 +10486,356 @@
         ],
         "type": "object"
       },
+      "Subtask": {
+        "properties": {
+          "child_session_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "current_attempt_no": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "desired_stop": {
+            "type": "boolean"
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "group_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "result_text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/AgentRole",
+            "description": "Immutable role settings captured when this task was created."
+          },
+          "role_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role_name": {
+            "type": "string"
+          },
+          "role_version": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SubtaskStatus"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/CollaborationUsage"
+          }
+        },
+        "required": [
+          "id",
+          "group_id",
+          "child_session_id",
+          "role_name",
+          "role_version",
+          "role",
+          "title",
+          "prompt",
+          "status",
+          "desired_stop",
+          "current_attempt_no",
+          "files",
+          "usage",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "SubtaskAttempt": {
+        "properties": {
+          "attempt_no": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "child_session_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "job_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "initial / append / retry / continuation.",
+            "type": "string"
+          },
+          "result_text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/SubtaskStatus"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/CollaborationUsage"
+          }
+        },
+        "required": [
+          "id",
+          "task_id",
+          "attempt_no",
+          "kind",
+          "child_session_id",
+          "status",
+          "usage",
+          "files",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "SubtaskDetail": {
+        "properties": {
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/SubtaskAttempt"
+            },
+            "type": "array"
+          },
+          "group_id": {
+            "type": "string"
+          },
+          "parent_session_id": {
+            "type": "string"
+          },
+          "task": {
+            "$ref": "#/components/schemas/Subtask"
+          }
+        },
+        "required": [
+          "task",
+          "group_id",
+          "parent_session_id",
+          "attempts"
+        ],
+        "type": "object"
+      },
+      "SubtaskMutationResponse": {
+        "properties": {
+          "attempt": {
+            "$ref": "#/components/schemas/SubtaskAttempt"
+          },
+          "detail": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SubtaskDetail"
+              }
+            ]
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "task": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Subtask"
+              }
+            ]
+          }
+        },
+        "required": [
+          "replayed",
+          "attempt"
+        ],
+        "type": "object"
+      },
+      "SubtaskStatus": {
+        "enum": [
+          "queued",
+          "running",
+          "waiting_approval",
+          "completed",
+          "failed",
+          "stopping",
+          "stopped",
+          "interrupted",
+          "needs_attention"
+        ],
+        "type": "string"
+      },
+      "TaskGroup": {
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "parent_call_id": {
+            "type": "string"
+          },
+          "parent_job_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent_run_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent_session_id": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "description": "queued / running / waiting_approval / completed / partial / failed /\nstopped / interrupted.",
+            "type": "string"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/Subtask"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/CollaborationUsage"
+          }
+        },
+        "required": [
+          "id",
+          "parent_session_id",
+          "parent_call_id",
+          "title",
+          "status",
+          "revision",
+          "tasks",
+          "usage",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "TaskGroupsResponse": {
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/TaskGroup"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "groups"
+        ],
+        "type": "object"
+      },
       "TaskPlan": {
         "properties": {
           "current_step": {
@@ -10215,6 +10870,25 @@
           "cancelled"
         ],
         "type": "string"
+      },
+      "TestProductProviderProfileRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "idempotency_key": {
+            "description": "Accepted for client retry identity. The probe is read-only and has no\npersisted side effect, so the key does not suppress a later explicit test.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
       },
       "ToolArtifactKind": {
         "description": "What an artifact holds, as classified locally after validation.",
@@ -11307,6 +11981,16 @@
           },
           "provider_type": {
             "$ref": "#/components/schemas/ProductProviderType"
+          },
+          "selected_models": {
+            "description": "Omission preserves the current selection; an empty list clears it.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -12400,6 +13084,109 @@
         ],
         "tags": [
           "Jobs"
+        ]
+      }
+    },
+    "/product/agent-roles": {
+      "get": {
+        "operationId": "list_agent_roles",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRolesResponse"
+                }
+              }
+            },
+            "description": "Reusable agent roles"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      },
+      "post": {
+        "operationId": "create_agent_role",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentRoleInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRole"
+                }
+              }
+            },
+            "description": "Created role"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/agent-roles/{role_id}": {
+      "put": {
+        "operationId": "update_agent_role",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "role_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentRoleInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRole"
+                }
+              }
+            },
+            "description": "Updated role; new tasks use the new revision"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
         ]
       }
     },
@@ -14240,6 +15027,102 @@
               }
             },
             "description": "Provider model inventory timed out"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/provider-profiles/{profile_id}/test": {
+      "post": {
+        "operationId": "test_saved_provider_profile",
+        "parameters": [
+          {
+            "description": "Provider profile id",
+            "in": "path",
+            "name": "profile_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductProviderProfileId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestProductProviderProfileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductProviderProfileTestResponse"
+                }
+              }
+            },
+            "description": "Minimal completion reached a terminal event; capabilities were not otherwise tested"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid model, idempotency key, or provider request configuration"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Provider profile not found"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Provider rate limited the completion"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Authentication, model availability, upstream, transport, or protocol failure"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Completion test timed out"
           }
         },
         "security": [
@@ -18499,6 +19382,41 @@
         ]
       }
     },
+    "/product/sessions/{session_id}/task-groups": {
+      "get": {
+        "operationId": "list_session_task_groups",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskGroupsResponse"
+                }
+              }
+            },
+            "description": "Collaboration groups owned by a session"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
     "/product/sessions/{session_id}/transcript": {
       "get": {
         "operationId": "get_product_session_transcript",
@@ -18668,6 +19586,256 @@
         ],
         "tags": [
           "Product"
+        ]
+      }
+    },
+    "/product/subtasks/{task_id}": {
+      "get": {
+        "operationId": "get_subtask",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubtaskDetail"
+                }
+              }
+            },
+            "description": "Subtask, immutable role snapshot and all attempts"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/subtasks/{task_id}/messages": {
+      "post": {
+        "operationId": "append_subtask_message",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppendSubtaskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubtaskMutationResponse"
+                }
+              }
+            },
+            "description": "Idempotent replay"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubtaskMutationResponse"
+                }
+              }
+            },
+            "description": "Message durably accepted for the selected subtask"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/subtasks/{task_id}/retry": {
+      "post": {
+        "operationId": "retry_subtask",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetrySubtaskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubtaskMutationResponse"
+                }
+              }
+            },
+            "description": "Idempotent replay"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubtaskMutationResponse"
+                }
+              }
+            },
+            "description": "A new conservative attempt was created; old attempts remain"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/subtasks/{task_id}/stop": {
+      "post": {
+        "operationId": "stop_subtask",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Subtask"
+                }
+              }
+            },
+            "description": "Stop requested; repeated calls are idempotent"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/task-groups/{group_id}": {
+      "get": {
+        "operationId": "get_task_group",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskGroup"
+                }
+              }
+            },
+            "description": "Task group with live statuses"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/task-groups/{group_id}/stop": {
+      "post": {
+        "operationId": "stop_task_group",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskGroup"
+                }
+              }
+            },
+            "description": "Stop requested for every active subtask"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
         ]
       }
     },

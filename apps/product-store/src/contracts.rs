@@ -1376,6 +1376,9 @@ pub struct ProductProviderProfile {
     pub credential_source: ProductProviderCredentialSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
+    /// Quick-pick model ids persisted in the existing provider catalog.
+    #[serde(default)]
+    pub selected_models: Vec<String>,
     pub created_at: String,
     pub updated_at: String,
     pub catalog_revision: String,
@@ -1417,11 +1420,72 @@ pub struct UpdateProductSessionModelConfigRequest {
     pub expected_revision: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProductModelCapabilityState {
+    Supported,
+    Unsupported,
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProductModelCapabilitySource {
+    /// The provider's model inventory explicitly reported this capability.
+    Provider,
+    /// A versioned local model catalog supplied the value.
+    Bundled,
+    /// A protocol/provider heuristic suggests the value; it is not model-specific proof.
+    Inferred,
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq, Default)]
+pub struct ProductModelCapability {
+    pub state: ProductModelCapabilityState,
+    pub source: ProductModelCapabilitySource,
+}
+
+impl ProductModelCapability {
+    pub const fn unknown() -> Self {
+        Self {
+            state: ProductModelCapabilityState::Unknown,
+            source: ProductModelCapabilitySource::Unknown,
+        }
+    }
+
+    pub const fn inferred_supported() -> Self {
+        Self {
+            state: ProductModelCapabilityState::Supported,
+            source: ProductModelCapabilitySource::Inferred,
+        }
+    }
+
+    pub const fn bundled_supported() -> Self {
+        Self {
+            state: ProductModelCapabilityState::Supported,
+            source: ProductModelCapabilitySource::Bundled,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ProductModelDescriptor {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u32>,
+    #[serde(default)]
+    pub context_window_source: ProductModelCapabilitySource,
+    #[serde(default)]
+    pub reasoning: ProductModelCapability,
+    #[serde(default)]
+    pub tool_calls: ProductModelCapability,
+    #[serde(default)]
+    pub vision: ProductModelCapability,
+    /// Compatibility projection of `reasoning.state == supported`. New clients
+    /// should use `reasoning`, which also distinguishes unknown from unsupported.
     #[serde(default)]
     pub supports_reasoning: bool,
     #[serde(default)]
@@ -1435,7 +1499,34 @@ pub struct ProductProviderModelsResponse {
     pub profile_id: ProductProviderProfileId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
+    /// Models explicitly saved for quick selection. This is independent of
+    /// the live inventory and remains available when a refresh fails.
+    #[serde(default)]
+    pub selected_models: Vec<String>,
     pub models: Vec<ProductModelDescriptor>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestProductProviderProfileRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Accepted for client retry identity. The probe is read-only and has no
+    /// persisted side effect, so the key does not suppress a later explicit test.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProductProviderProfileTestResponse {
+    pub profile_id: ProductProviderProfileId,
+    pub model: String,
+    /// A minimal chat completion reached the provider and produced a terminal
+    /// stream event. This does not establish tools, vision, or reasoning support.
+    pub basic_completion: bool,
+    pub terminal_event: bool,
+    pub duration_ms: u64,
+    pub not_tested: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1835,6 +1926,8 @@ pub struct CreateProductProviderProfileRequest {
     #[serde(default)]
     pub default_model: Option<String>,
     #[serde(default)]
+    pub selected_models: Option<Vec<String>>,
+    #[serde(default)]
     pub expected_revision: Option<String>,
 }
 
@@ -1848,6 +1941,9 @@ pub struct UpdateProductProviderProfileRequest {
     pub api_key_env: Option<String>,
     #[serde(default)]
     pub default_model: Option<String>,
+    /// Omission preserves the current selection; an empty list clears it.
+    #[serde(default)]
+    pub selected_models: Option<Vec<String>>,
     #[serde(default)]
     pub expected_revision: Option<String>,
 }
@@ -3535,6 +3631,12 @@ pub trait ProductStore: Send + Sync {
         request: UpdateProductProviderProfileRequest,
     ) -> Result<ProductProviderProfile, ProductStoreError>;
     async fn delete_provider_profile(
+        &self,
+        profile_id: &ProductProviderProfileId,
+    ) -> Result<(), ProductStoreError>;
+    /// Clear current preference/session references after a catalog profile is
+    /// removed. Historical run-model rows and their snapshots are left intact.
+    async fn unbind_provider_profile_references(
         &self,
         profile_id: &ProductProviderProfileId,
     ) -> Result<(), ProductStoreError>;

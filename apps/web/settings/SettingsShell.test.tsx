@@ -65,12 +65,27 @@ describe.each(["zh-CN", "en-US"] as const)("Desktop provider copy (%s)", (locale
   it("renders connection capabilities in human terms, not profile IDs or raw flags", () => {
     state.values = ["Example", "openai", profile.apiBase, "example-model", null, null, null,
       { profileId: profile.id, probe: { inventoryCount: 3, streamingSupported: true, nativeToolCallsSupported: false, usageSupported: true } },
-      { profileId: profile.id, models: ["example-model"] }, null, null];
+      {
+        profileId: profile.id,
+        response: {
+          profile_id: profile.id,
+          default_model: "example-model",
+          selected_models: ["example-model"],
+          models: [{
+            id: "example-model",
+            reasoning: { state: "unknown", source: "unknown" },
+            tool_calls: { state: "unknown", source: "unknown" },
+            vision: { state: "unknown", source: "unknown" },
+          }],
+        },
+      },
+      ["example-model"], null, null, null];
     const html = renderToStaticMarkup(<SettingsShell {...props} />);
     expect(html).toContain(locale === "zh-CN" ? "连接测试：3 个模型可用" : "Connection test: 3 models available");
     expect(html).toContain(locale === "zh-CN" ? "使用工具：不支持" : "Tool use: Not supported");
     expect(html).toContain(locale === "zh-CN" ? "用量统计：支持" : "Usage tracking: Supported");
-    expect(html).toContain(locale === "zh-CN" ? "可用模型：example-model" : "Available models: example-model");
+    expect(html).toContain("example-model");
+    expect(html).toContain(locale === "zh-CN" ? "工具调用: 未知" : "Tool calls: Unknown");
     const text = html.replace(/<[^>]+>/g, "");
     expect(text).not.toMatch(/internal-profile-id|Probe for|native tools|streaming yes|true|false/);
   });

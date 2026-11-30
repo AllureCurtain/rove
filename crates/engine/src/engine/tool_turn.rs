@@ -327,6 +327,32 @@ impl<'a> ToolTurnContext<'a> {
             let spawner: Arc<dyn SubRunSpawn> = Arc::new(spawner);
             tool_context = tool_context.with_extension(Arc::new(spawner));
         }
+        let write_lock = rove_tools::collaboration::workspace_write_lock(&self.workspace.root);
+        tool_context = tool_context.with_extension(Arc::new(
+            rove_tools::collaboration::WorkspaceWriteLock(write_lock),
+        ));
+        if self.subagent_depth == 0
+            && let Some(invocation) =
+                self.registry
+                    .extension::<rove_tools::collaboration::CollaborationInvocation>()
+        {
+            tool_context = tool_context.with_extension(Arc::new(
+                rove_tools::collaboration::CollaborationInvocation {
+                    host: invocation.host.clone(),
+                    parent: invocation.parent.clone(),
+                },
+            ));
+        }
+        if let Some(task) = self
+            .registry
+            .extension::<rove_tools::collaboration::CollaborationTaskContext>()
+        {
+            tool_context = tool_context.with_extension(Arc::new(
+                rove_tools::collaboration::CollaborationTaskContext {
+                    task_id: task.task_id.clone(),
+                },
+            ));
+        }
         let result = executor
             .run_with_input_events(
                 &tool_context,
@@ -354,6 +380,12 @@ impl<'a> ToolTurnContext<'a> {
         // context is built without a model or side-channel, so a dispatched
         // `task` there degrades through `DelegateTool`'s absent-spawner error.
         let registry = self.registry.snapshot();
+        registry.retain_tools(|descriptor| {
+            !matches!(
+                descriptor.name.as_str(),
+                "create_subtask_group" | "wait_subtasks" | "get_subtask"
+            )
+        });
         Some(SubRunSpawner::new(
             Arc::clone(model),
             registry,
@@ -956,6 +988,57 @@ mod tests {
                 ..base
             }
             .can_run_parallel_batch(&calls)
+        );
+    }
+
+    #[tokio::test]
+    async fn nested_delegation_keeps_collaborative_overwrite_preconditions() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let workspace = Workspace::detect(tmp.path()).unwrap();
+        std::fs::write(workspace.root.join("shared.md"), "original").unwrap();
+        let memory_paths = MemoryPaths::from_workspace(&workspace, 8);
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(rove_tools::fs::FsWriteTool::new(
+            workspace.root.clone(),
+        )));
+        registry.attach_extension(Arc::new(
+            rove_tools::collaboration::CollaborationTaskContext {
+                task_id: "child-task".to_string(),
+            },
+        ));
+        let ctx = ToolTurnContext {
+            registry: &registry,
+            workspace: &workspace,
+            environment: local_environment(&workspace),
+            memory_paths: &memory_paths,
+            approval_policy: ApprovalPolicy::Auto,
+            approval_decision: ApprovalDecision::Approve,
+            approval_provider: None,
+            input_provider: None,
+            hooks: HookRegistry::default(),
+            cancel_token: CancellationToken::new(),
+            tool_artifacts: None,
+            agent_profile: None,
+            run_mode: rove_foundation::types::RunMode::Normal,
+            model: None,
+            subagent_depth: 1,
+            subagent_usage_ledger: Arc::new(std::sync::Mutex::new(SubUsageLedger::default())),
+            subagents: SubagentRegistry::default(),
+        };
+        let events = run_tool_turn(ctx, ToolAction::Call(ToolCallAction {
+            call_id: CallId::new(), tool_use_id: None, name: "write_file".to_string(),
+            args: serde_json::json!({"path": "shared.md", "content": "overwrite", "mode": "overwrite"}),
+        })).collect::<Vec<_>>().await;
+        assert!(events.iter().any(|item| matches!(
+            item,
+            ToolTurnItem::Event(StreamEvent::ToolCallFailed {
+                error: ToolError::PreconditionRequired { .. },
+                ..
+            })
+        )));
+        assert_eq!(
+            std::fs::read_to_string(workspace.root.join("shared.md")).unwrap(),
+            "original"
         );
     }
 

@@ -428,13 +428,20 @@ impl ProviderOnboardingService {
         let (secret_source, probe_secret_source, staged_keyring) = self
             .stage_credential(&request.profile_id, &request.credential)
             .await?;
-        let profile = match build_onboarding_profile(&request, secret_source) {
+        let mut profile = match build_onboarding_profile(&request, secret_source) {
             Ok(profile) => profile,
             Err(error) => {
                 self.compensate(staged_keyring.as_ref()).await;
                 return Err(error);
             }
         };
+        if let Some(existing) = initial.document().profile(&request.profile_id.0) {
+            // Rotating a credential must not discard custom headers, wire
+            // options, or the separately saved quick-model selection.
+            profile.headers = existing.headers.clone();
+            profile.options = existing.options;
+            profile.protocol_options = existing.protocol_options.clone();
+        }
         let mut probe_profile = profile.clone();
         replace_profile_auth_secret(&mut probe_profile, probe_secret_source);
         let probe = match self.probe_config(&request.profile_id, &probe_profile).await {
@@ -716,10 +723,19 @@ fn build_onboarding_profile(
             ));
         }
     };
+    let base_url = request.base_url.trim().trim_end_matches('/').to_string();
+    let base_url = if provider_type == "anthropic" {
+        base_url
+            .strip_suffix("/v1")
+            .map(str::to_string)
+            .unwrap_or(base_url)
+    } else {
+        base_url
+    };
     let profile = ProviderProfileConfig {
         label: Some(request.label.trim().to_string()),
         provider_type,
-        base_url: request.base_url.trim().trim_end_matches('/').to_string(),
+        base_url,
         model: request.model.trim().to_string(),
         auth,
         headers: BTreeMap::new(),
@@ -967,7 +983,20 @@ impl ProviderCatalog {
         let wire_protocol =
             crate::provider::wire_protocol_for_provider_type(&profile.provider_type)
                 .map_err(|error| ProviderCatalogError::Invalid(error.to_string()))?;
-        let safe = serde_json::json!({"profile_id": selection.profile_id, "provider_type": profile.provider_type, "base_url": profile.base_url.trim().trim_end_matches('/'), "wire_protocol": wire_protocol.as_str(), "model": selection.model, "reasoning": selection.reasoning, "options": profile.options, "protocol_options": profile.protocol_options, "auth": credential_reference(&profile.auth)});
+        let base_url = profile.base_url.trim().trim_end_matches('/').to_string();
+        let base_url = if wire_protocol.as_str() == "anthropic-messages" {
+            base_url
+                .strip_suffix("/v1")
+                .map(str::to_string)
+                .unwrap_or(base_url)
+        } else {
+            base_url
+        };
+        let mut protocol_options = profile.protocol_options.clone();
+        if let Some(options) = protocol_options.as_object_mut() {
+            options.remove("rove_selected_models");
+        }
+        let safe = serde_json::json!({"profile_id": selection.profile_id, "provider_type": profile.provider_type, "base_url": base_url, "wire_protocol": wire_protocol.as_str(), "model": selection.model, "reasoning": selection.reasoning, "options": profile.options, "protocol_options": protocol_options, "auth": credential_reference(&profile.auth)});
         let mut digest = Sha256::new();
         digest.update(
             serde_json::to_vec(&safe)
@@ -977,7 +1006,7 @@ impl ProviderCatalog {
             profile_id: selection.profile_id.clone(),
             provider_type: profile.provider_type.clone(),
             wire_protocol: wire_protocol.to_string(),
-            base_url: profile.base_url.trim().trim_end_matches('/').to_string(),
+            base_url,
             model: selection.model.clone(),
             reasoning: selection.reasoning.clone(),
             catalog_revision: self.revision.clone(),
@@ -1074,6 +1103,50 @@ mod tests {
             stream.flush().unwrap();
         });
         (format!("http://{address}/v1"), thread)
+    }
+
+    #[test]
+    fn quick_model_choices_do_not_change_execution_identity() {
+        let mut document = UserConfigDocument::from_toml(
+            "schema_version = 1\n[model]\ndefault_profile = 'local'\n[provider.profiles.local]\nprovider_type = 'ollama'\nbase_url = 'http://localhost:11434'\nmodel = 'llama3'",
+        ).unwrap();
+        let original = ProviderCatalog::from_document(document.clone()).unwrap();
+        let selection = original.default_selection().unwrap();
+        let digest = original
+            .resolve(&selection, Path::new("."))
+            .unwrap()
+            .safe_config_digest;
+        document
+            .provider
+            .profiles
+            .get_mut("local")
+            .unwrap()
+            .protocol_options =
+            serde_json::json!({"rove_selected_models": ["llama3", "another-model"]});
+        let updated = ProviderCatalog::from_document(document.clone()).unwrap();
+        let selection = updated.default_selection().unwrap();
+        assert_eq!(
+            updated
+                .resolve(&selection, Path::new("."))
+                .unwrap()
+                .safe_config_digest,
+            digest
+        );
+        document
+            .provider
+            .profiles
+            .get_mut("local")
+            .unwrap()
+            .protocol_options["prompt_cache_enabled"] = serde_json::json!(true);
+        let changed_execution = ProviderCatalog::from_document(document).unwrap();
+        let selection = changed_execution.default_selection().unwrap();
+        assert_ne!(
+            changed_execution
+                .resolve(&selection, Path::new("."))
+                .unwrap()
+                .safe_config_digest,
+            digest
+        );
     }
 
     #[test]

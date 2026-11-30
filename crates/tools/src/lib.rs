@@ -3,6 +3,7 @@
 //! Extracted from the runtime crate (the historic `runtime/src/tools/` tree).
 
 pub mod coding;
+pub mod collaboration;
 pub mod delegate;
 pub mod echo;
 pub mod executor;

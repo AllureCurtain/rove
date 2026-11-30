@@ -77,6 +77,7 @@ export interface ProviderProfileRecord {
   apiKeyEnv?: string;
   credentialSource?: ProductProviderCredentialSource;
   defaultModel?: string;
+  selectedModels?: string[];
   updatedAt: string;
   catalogRevision: string;
 }
@@ -173,6 +174,7 @@ export function fromProductProviderProfile(
     apiKeyEnv: profile.api_key_env ?? undefined,
     credentialSource: profile.credential_source ?? undefined,
     defaultModel: profile.default_model ?? undefined,
+    selectedModels: profile.selected_models ?? [],
     updatedAt: profile.updated_at ?? undefined,
     catalogRevision: profile.catalog_revision,
   };

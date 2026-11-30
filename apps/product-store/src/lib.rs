@@ -7,6 +7,7 @@
 //! `rove-api` re-exports everything here under `rove_api::product`.
 
 pub mod attachment_paths;
+mod collaboration;
 mod contracts;
 pub mod cursor;
 pub mod ownership;
@@ -15,6 +16,7 @@ pub mod secret_patterns;
 pub mod store;
 pub mod text;
 
+pub use collaboration::*;
 pub use contracts::*;
 pub use cursor::{
     ProductCursorError, ProductMessageSearchCursor, ProductSearchCursor, ProductSessionCursor,

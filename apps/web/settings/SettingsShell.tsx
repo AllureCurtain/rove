@@ -3,19 +3,14 @@
 import { CheckIcon, Cross2Icon, Pencil2Icon, TrashIcon } from "@radix-ui/react-icons";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 
-import { listProviderModels, testProvider } from "../api/run-controller";
 import { useCopy } from "../copy/CopyProvider";
 import { LatestWinsGate } from "../lib/latest-wins";
 import { useUiSkin } from "../shell/ui-skin";
-import type {
-  ProviderTestResponse,
-  ProviderType,
-} from "../lib/rove-types";
+import type { ProviderType } from "../lib/rove-types";
 import {
   desktopCloseActionAvailable,
   desktopProviderCredentialPromptAvailable,
   getDesktopCloseAction,
-  probeDesktopProvider,
   promptDesktopProviderCredential,
   setDesktopCloseAction,
   useDesktopProvider,
@@ -24,8 +19,12 @@ import {
 } from "../platform/desktop-commands";
 import { providerCredentialEntryAvailable } from "../platform/desktop-transport";
 import { createProductApiClient } from "../product/product-client";
-import type { ProductApprovalPreference } from "../product/product-api-types";
+import type {
+  ProductApprovalPreference,
+  ProductProviderModelsResponse,
+} from "../product/product-api-types";
 import {
+  PROVIDER_SERVICE_PRESETS,
   providerDefaultApiBase,
   providerDefaultKeyEnv,
   providerDisplayName,
@@ -38,7 +37,6 @@ import type {
   SessionRecord,
   WorkspaceRecord,
 } from "../state/product-types";
-import { toApiProviderProfile } from "../state/product-types";
 import { SessionsSettings, WorkspaceSettings } from "./CatalogSettings";
 import { KeyboardSettings } from "./KeyboardSettings";
 import { MemorySettings } from "./MemorySettings";
@@ -47,6 +45,10 @@ import { UsageSettings } from "./UsageSettings";
 import { MCPSettings } from "./MCPSettings";
 import { ProjectTrustSettings } from "./ProjectTrustSettings";
 import { ProviderTrustPrompt } from "./ProviderTrustPrompt";
+import {
+  ProviderModelPicker,
+  type ProviderModelInventoryState,
+} from "./ProviderModelPicker";
 import { RuntimeSettings } from "./RuntimeSettings";
 import { useToast } from "../shell/toast/ToastProvider";
 import {
@@ -729,14 +731,16 @@ function BrowserProvidersSettings({
   const [apiBase, setApiBase] = useState(providerDefaultApiBase("openai"));
   const [apiKeyEnv, setApiKeyEnv] = useState(providerDefaultKeyEnv("openai"));
   const [defaultModel, setDefaultModel] = useState("gpt-4.1-mini");
+  const [selectedModels, setSelectedModels] = useState<string[]>(["gpt-4.1-mini"]);
   const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
   const [testBusy, setTestBusy] = useState(false);
   const [modelsBusy, setModelsBusy] = useState(false);
   const [saveBusy, setSaveBusy] = useState(false);
+  const [savingSelection, setSavingSelection] = useState(false);
   const [deletingProfileId, setDeletingProfileId] = useState<string | null>(null);
-  const [testResult, setTestResult] = useState<Pick<ProviderTestResponse, "status" | "key_present" | "model_present" | "models_count"> | null>(null);
-  const [modelsResult, setModelsResult] = useState<string[] | null>(null);
+  const [testResult, setTestResult] = useState<{ model: string; durationMs: number } | null>(null);
+  const [inventory, setInventory] = useState<ProviderModelInventoryState>({ status: "idle" });
   const [error, setError] = useState<string | null>(null);
   const [hasDraftKey, setHasDraftKey] = useState(false);
   const [invalidField, setInvalidField] = useState<string | null>(null);
@@ -749,7 +753,7 @@ function BrowserProvidersSettings({
   // field is unavailable; mount checks the origin or injected host capability.
   const [credentialEntry, setCredentialEntry] = useState(false);
   const profileDeleteBusy = deletingProfileId !== null;
-  const formBusy = saveBusy || testBusy || modelsBusy || profileDeleteBusy;
+  const formBusy = saveBusy || testBusy || modelsBusy || savingSelection || profileDeleteBusy;
   const editingProfile = profiles.find((profile) => profile.id === editingProfileId);
   const usesStoredCredential = editingProfile?.credentialSource?.source === "keyring"
     || editingProfile?.credentialSource?.source === "file";
@@ -781,15 +785,7 @@ function BrowserProvidersSettings({
         ? apiKeyEnv.trim() || (usesStoredCredential ? undefined : providerDefaultKeyEnv(providerType))
         : undefined,
       defaultModel: defaultModel.trim() || undefined,
-    };
-  }
-
-  function draftProfile(): ProviderProfileRecord {
-    return {
-      id: editingProfileId ?? "draft",
-      ...profileInput(),
-      updatedAt: new Date().toISOString(),
-      catalogRevision: "draft",
+      selectedModels,
     };
   }
 
@@ -801,8 +797,9 @@ function BrowserProvidersSettings({
     setApiBase(providerDefaultApiBase("openai"));
     setApiKeyEnv(providerDefaultKeyEnv("openai"));
     setDefaultModel("gpt-4.1-mini");
+    setSelectedModels(["gpt-4.1-mini"]);
     setTestResult(null);
-    setModelsResult(null);
+    setInventory({ status: "idle" });
     setError(null);
     setInvalidField(null);
     setHasDraftKey(false);
@@ -823,14 +820,16 @@ function BrowserProvidersSettings({
     setStatus(null);
     if (apiKeyInputRef.current) apiKeyInputRef.current.value = "";
     setDefaultModel(profile.defaultModel ?? "");
+    setSelectedModels(profile.selectedModels?.length
+      ? profile.selectedModels
+      : (profile.defaultModel ? [profile.defaultModel] : []));
     setTestResult(null);
-    setModelsResult(null);
+    setInventory({ status: "idle" });
     setError(null);
   }
 
   function clearDraftFeedback() {
     setTestResult(null);
-    setModelsResult(null);
     setError(null);
     setInvalidField(null);
     setStatus(null);
@@ -842,27 +841,42 @@ function BrowserProvidersSettings({
     setApiBase(providerDefaultApiBase(next));
     setApiKeyEnv(usesStoredCredential && providerRequiresKey(next) ? "" : providerDefaultKeyEnv(next));
     setDefaultModel(next === "fake" ? "fake" : "");
+    setSelectedModels(next === "fake" ? ["fake"] : []);
     setTestResult(null);
-    setModelsResult(null);
+    setInventory({ status: "idle" });
     setError(null);
     setInvalidField(null);
     setHasDraftKey(false);
     if (apiKeyInputRef.current) apiKeyInputRef.current.value = "";
   }
 
+  function applyPreset(presetId: string): void {
+    const preset = PROVIDER_SERVICE_PRESETS.find((item) => item.id === presetId);
+    if (!preset) {
+      return;
+    }
+    setEditingProfileId(null);
+    setLabel(preset.label);
+    setProviderType(preset.providerType);
+    setApiBase(preset.apiBase);
+    setApiKeyEnv(preset.apiKeyEnv);
+    setDefaultModel(preset.defaultModel);
+    setSelectedModels(preset.defaultModel ? [preset.defaultModel] : []);
+    setTestResult(null);
+    setInventory({ status: "idle" });
+    setError(null);
+    setStatus(null);
+    setInvalidField(null);
+    setHasDraftKey(false);
+    if (apiKeyInputRef.current) {
+      apiKeyInputRef.current.value = "";
+    }
+  }
+
   function validateDraft(requireModel = true): boolean {
     const issue = providerDraftIssue(profileInput(), requireModel);
     setInvalidField(issue?.field ?? null);
     if (!issue) {
-      const authStyleChanged = editingProfile
-        && (editingProfile.providerType === "anthropic") !== (providerType === "anthropic");
-      if (usesStoredCredential && providerRequiresKey(providerType) && authStyleChanged
-        && !hasDraftKey && !apiKeyEnv.trim()) {
-        setError(t("settings.providers.errors.credentialType"));
-        setInvalidField(credentialCapable ? "api-key" : "key-env");
-        document.getElementById(credentialCapable ? "profile-api-key" : "profile-key-env")?.focus();
-        return false;
-      }
       return true;
     }
     setError(t(issue.copyKey));
@@ -873,21 +887,24 @@ function BrowserProvidersSettings({
     return false;
   }
 
-  function canProbeDraft(requireModel = true): boolean {
-    if (!validateDraft(requireModel)) return false;
+  function savedProfileForModelAction(): ProviderProfileRecord | null {
+    if (!editingProfile) {
+      setError(t("settings.providers.saveBeforeProbe"));
+      return null;
+    }
     if (hasDraftKey) {
       setError(t("settings.providers.draftKeyHint"));
-      return false;
+      return null;
     }
-    if (usesStoredCredential && editingProfile && (
-      providerType !== editingProfile.providerType
+    const savedEnv = editingProfile.apiKeyEnv ?? "";
+    const dirtyConnection = providerType !== editingProfile.providerType
       || apiBase.trim().replace(/\/+$/u, "") !== editingProfile.apiBase.replace(/\/+$/u, "")
-      || apiKeyEnv.trim()
-    )) {
+      || apiKeyEnv.trim() !== savedEnv;
+    if (dirtyConnection) {
       setError(t("settings.providers.saveBeforeProbe"));
-      return false;
+      return null;
     }
-    return true;
+    return editingProfile;
   }
 
   async function selectSavedProfile(profileId: string, model: string): Promise<boolean> {
@@ -981,61 +998,35 @@ function BrowserProvidersSettings({
   }
 
   async function handleTest() {
-    if (actionBusyRef.current || !canProbeDraft()) return;
+    if (actionBusyRef.current) return;
+    const profile = savedProfileForModelAction();
+    if (!profile) return;
     actionBusyRef.current = true;
     setTestBusy(true);
     setError(null);
     setTestResult(null);
-    const profileLabel = label.trim() || providerDisplayName(providerType);
+    const profileLabel = profile.label;
     let outcome: ProviderTestOutcome = "fail";
     let detail = "";
     try {
-      const inventory = usesStoredCredential && editingProfile
-        ? await client.listProviderModels(editingProfile.id)
-        : null;
-      const response = inventory ? {
-        status: inventory.models.some((model) => model.id === defaultModel.trim()) ? "pass" : "fail",
-        key_present: true,
-        model_present: inventory.models.some((model) => model.id === defaultModel.trim()),
-        models_count: inventory.models.length,
-      } : await testProvider({
-        provider: toApiProviderProfile(draftProfile()),
+      const response = await client.testProviderProfile(profile.id, {
         model: defaultModel.trim() || undefined,
       });
-      const modelAvailable = response.model_present !== false;
-      setTestResult({ ...response, status: modelAvailable ? response.status : "fail" });
-      if (response.status === "pass" && modelAvailable && (response.key_present || !providerRequiresKey(providerType))) {
-        outcome = "pass";
-      } else if (response.status === "pass" && modelAvailable) {
-        outcome = "incomplete";
-      } else {
-        detail = t(response.model_present === false
-          ? "settings.providers.errors.model" : "settings.providers.unreachable");
-      }
+      setTestResult({ model: response.model, durationMs: response.duration_ms });
+      outcome = "pass";
     } catch (testError) {
       detail = describeProviderProbeFailure(testError, t);
       setError(detail);
     } finally {
       actionBusyRef.current = false;
       setTestBusy(false);
-      // A test can outlive this panel: the reader may switch sections or leave
-      // settings while it runs, and the inline result would never be shown.
       const kind = providerTestToastKind(mountedRef.current, outcome);
       if (kind !== null) {
         toast.notify({
           kind,
-          message:
-            kind === "success"
-              ? t("toast.providerTestPassed", { profile: profileLabel })
-              : kind === "info"
-                ? t("toast.providerTestIncomplete", { profile: profileLabel })
-                : t("toast.providerTestFailed", {
-                    profile: profileLabel,
-                    error: detail,
-                  }),
-          // A failed probe lands in the inbox, whose only useful action is
-          // getting back to the panel that can fix it. A probe that connected
-          // has nothing to fix, so it carries no destination.
+          message: kind === "success"
+            ? t("toast.providerTestPassed", { profile: profileLabel })
+            : t("toast.providerTestFailed", { profile: profileLabel, error: detail }),
           ...(kind === "error"
             ? { target: { kind: "settings" as const, section: "providers" as const } }
             : {}),
@@ -1045,27 +1036,68 @@ function BrowserProvidersSettings({
   }
 
   async function handleListModels() {
-    if (actionBusyRef.current || !canProbeDraft(false)) return;
+    if (actionBusyRef.current) return;
+    const profile = savedProfileForModelAction();
+    if (!profile) return;
     actionBusyRef.current = true;
     setModelsBusy(true);
     setError(null);
-    setModelsResult(null);
+    setInventory({ status: "loading" });
     try {
-      const inventory = usesStoredCredential && editingProfile
-        ? await client.listProviderModels(editingProfile.id)
-        : null;
-      const models = inventory
-        ? inventory.models.map((model) => model.id)
-        : (await listProviderModels({ provider: toApiProviderProfile(draftProfile()) })).models;
-      setModelsResult(models);
-      if (models[0] && !defaultModel.trim()) {
-        setDefaultModel(models[0]);
+      const response = await client.listProviderModels(profile.id);
+      setInventory({ status: "ready", models: response.models });
+      if (!defaultModel.trim() && response.models[0]) {
+        setDefaultModel(response.models[0].id);
       }
+      setSelectedModels((current) => {
+        if (response.selected_models?.length) return response.selected_models;
+        if (current.length > 0) return current;
+        const initial = defaultModel.trim() || response.default_model || response.models[0]?.id;
+        return initial ? [initial] : [];
+      });
     } catch (modelsError) {
-      setError(describeProviderProbeFailure(modelsError, t));
+      setInventory({
+        status: "error",
+        message: describeProviderProbeFailure(modelsError, t),
+      });
     } finally {
       actionBusyRef.current = false;
       setModelsBusy(false);
+    }
+  }
+
+  async function handleSaveModelSelection() {
+    if (actionBusyRef.current || !editingProfile) {
+      if (!editingProfile) setError(t("settings.providers.saveBeforeProbe"));
+      return;
+    }
+    const defaultModelId = defaultModel.trim();
+    if (!defaultModelId) {
+      setError(t("settings.providers.errors.modelRequired"));
+      return;
+    }
+    actionBusyRef.current = true;
+    setSavingSelection(true);
+    setError(null);
+    try {
+      // Use the persisted connection fields, not unrelated unsaved draft edits.
+      const saved = await onUpdateProfile(editingProfile.id, {
+        label: editingProfile.label,
+        providerType: editingProfile.providerType,
+        apiBase: editingProfile.apiBase,
+        apiKeyEnv: editingProfile.apiKeyEnv,
+        defaultModel: defaultModelId,
+        selectedModels,
+      });
+      const selected = await selectSavedProfile(saved.id, defaultModelId);
+      setStatus(t(selected
+        ? "settings.providers.modelSelectionSaved"
+        : "settings.providers.selectionFailed"));
+    } catch (saveError) {
+      setError(describeProviderProbeFailure(saveError, t));
+    } finally {
+      actionBusyRef.current = false;
+      setSavingSelection(false);
     }
   }
 
@@ -1167,6 +1199,24 @@ function BrowserProvidersSettings({
           </div>
           <div className="field-grid">
             <div className="field">
+              <label htmlFor="provider-preset">{t("settings.providers.preset")}</label>
+              <select
+                id="provider-preset"
+                defaultValue=""
+                disabled={formBusy}
+                onChange={(event) => applyPreset(event.target.value)}
+              >
+                <option value="" disabled>{t("settings.providers.presetPlaceholder")}</option>
+                {PROVIDER_SERVICE_PRESETS.map((preset) => (
+                  <option value={preset.id} key={preset.id}>
+                    {preset.id === "custom-openai"
+                      ? t("settings.providers.customOpenAi")
+                      : preset.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
               <label htmlFor="profile-label">{t("settings.providers.labelField")}</label>
               <input id="profile-label" value={label} onChange={(event) => { setLabel(event.target.value); clearDraftFeedback(); }} />
             </div>
@@ -1246,10 +1296,22 @@ function BrowserProvidersSettings({
             <button type="submit" disabled={formBusy}>
               <CheckIcon /> {saveBusy ? t("common.saving") : t(hasDraftKey ? "settings.providers.verifySave" : "settings.providers.save")}
             </button>
-            <button type="button" className="secondary" disabled={formBusy || hasDraftKey} onClick={() => void handleTest()}>
-              {testBusy ? t("common.loading") : t("settings.providers.test")}
+            <button
+              type="button"
+              className="secondary"
+              disabled={formBusy || hasDraftKey || !editingProfileId}
+              title={!editingProfileId ? t("settings.providers.saveBeforeProbe") : undefined}
+              onClick={() => void handleTest()}
+            >
+              {testBusy ? t("common.loading") : t("settings.providers.testCompletion")}
             </button>
-            <button type="button" className="secondary" disabled={formBusy || hasDraftKey} onClick={() => void handleListModels()}>
+            <button
+              type="button"
+              className="secondary"
+              disabled={formBusy || hasDraftKey || !editingProfileId}
+              title={!editingProfileId ? t("settings.providers.saveBeforeProbe") : undefined}
+              onClick={() => void handleListModels()}
+            >
               {modelsBusy ? t("common.loading") : t("settings.providers.listModels")}
             </button>
           </div>
@@ -1257,20 +1319,31 @@ function BrowserProvidersSettings({
         {error ? <div id="provider-draft-error" className="chat-error" role="alert">{error}</div> : null}
         {status ? <div className="placeholder-note" role="status">{status}</div> : null}
         {testResult ? (
-          <div className="placeholder-note testline" data-status={testResult.status}>
-            {testResult.status === "pass" && (testResult.key_present || !providerRequiresKey(providerType))
-              ? t("settings.providers.connected", { count: testResult.models_count })
-              : testResult.status === "pass" && !testResult.key_present
-                ? t("settings.providers.keyMissing")
-                : t(testResult.model_present === false ? "settings.providers.errors.model" : "settings.providers.unreachable")}
+          <div className="placeholder-note testline" data-status="pass" role="status">
+            {t("settings.providers.completionPassed", {
+              model: testResult.model,
+              milliseconds: testResult.durationMs,
+            })}
           </div>
         ) : null}
-        {modelsResult ? (
-          <div className="placeholder-note">
-            {t("chrome.models", { count: modelsResult.length })}: {modelsResult.slice(0, 12).join(", ") || t("common.none")}
-            {modelsResult.length > 12 ? "…" : ""}
-          </div>
-        ) : null}
+        {editingProfile ? (
+          <ProviderModelPicker
+            inventory={inventory}
+            selectedModels={selectedModels}
+            defaultModel={defaultModel}
+            savingSelection={savingSelection}
+            onSelectedModelsChange={setSelectedModels}
+            onDefaultModelChange={(model) => {
+              setDefaultModel(model);
+              setSelectedModels((current) => current.includes(model) ? current : [...current, model]);
+              setTestResult(null);
+            }}
+            onRetry={() => void handleListModels()}
+            onSaveSelection={() => void handleSaveModelSelection()}
+          />
+        ) : (
+          <p className="settings-inline-note">{t("settings.providers.saveBeforeModelPicker")}</p>
+        )}
       </form>
 
       <div className="settings-card">
@@ -1344,6 +1417,7 @@ function providerCredentialLabel(profile: ProviderProfileRecord, t: ReturnType<t
 function DesktopProvidersSettings({
   profiles,
   selection,
+  onUpdateProfile,
   onDeleteProfile,
   onRefreshProviderProfiles,
   onSelectionChange,
@@ -1367,7 +1441,13 @@ function DesktopProvidersSettings({
   } | null>(null);
   const [modelResult, setModelResult] = useState<{
     profileId: string;
-    models: string[];
+    response: ProductProviderModelsResponse;
+  } | null>(null);
+  const [selectedModels, setSelectedModels] = useState<string[]>([]);
+  const [completionResult, setCompletionResult] = useState<{
+    profileId: string;
+    model: string;
+    durationMs: number;
   } | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1385,10 +1465,14 @@ function DesktopProvidersSettings({
     () => profiles.find((profile) => profile.id === selection.profileId) ?? null,
     [profiles, selection.profileId],
   );
+  const modelResultProfile = modelResult
+    ? profiles.find((profile) => profile.id === modelResult.profileId) ?? null
+    : null;
 
   function clearFeedback(): void {
     setProbeResult(null);
     setModelResult(null);
+    setCompletionResult(null);
     setStatus(null);
     setError(null);
   }
@@ -1399,6 +1483,20 @@ function DesktopProvidersSettings({
     setProviderType("openai");
     setApiBase(SILICONFLOW_API_BASE);
     setDefaultModel(SILICONFLOW_MODEL);
+    clearFeedback();
+  }
+
+  function applyServicePreset(presetId: string): void {
+    const preset = PROVIDER_SERVICE_PRESETS.find((item) => item.id === presetId);
+    if (!preset || !isNativeCredentialProvider(preset.providerType)) {
+      return;
+    }
+    setEditingProfileId(null);
+    setLabel(preset.label);
+    setProviderType(preset.providerType);
+    setApiBase(preset.apiBase);
+    setDefaultModel(preset.defaultModel);
+    setSelectedModels(preset.defaultModel ? [preset.defaultModel] : []);
     clearFeedback();
   }
 
@@ -1473,15 +1571,21 @@ function DesktopProvidersSettings({
     setBusyAction(`probe:${profile.id}`);
     clearFeedback();
     try {
-      const probe = await probeDesktopProvider({
-        profileId: profile.id,
-        model: profile.defaultModel,
+      const response = await client.testProviderProfile(profile.id, {
+        model: profile.defaultModel ?? undefined,
       });
       if (!probeGate.isCurrent(token)) {
         return;
       }
-      setProbeResult({ profileId: profile.id, probe });
-      setStatus(t("desktopProviders.connected", { label: profile.label }));
+      setCompletionResult({
+        profileId: profile.id,
+        model: response.model,
+        durationMs: response.duration_ms,
+      });
+      setStatus(t("settings.providers.completionPassed", {
+        model: response.model,
+        milliseconds: response.duration_ms,
+      }));
     } catch (probeError) {
       if (!probeGate.isCurrent(token)) {
         return;
@@ -1504,10 +1608,13 @@ function DesktopProvidersSettings({
       if (!modelsGate.isCurrent(token)) {
         return;
       }
-      setModelResult({
-        profileId: profile.id,
-        models: response.models.map((model) => model.id),
-      });
+      setModelResult({ profileId: profile.id, response });
+      const initialSelected = profile.selectedModels?.length
+        ? profile.selectedModels
+        : [profile.defaultModel ?? response.default_model ?? response.models[0]?.id]
+          .filter((id): id is string => Boolean(id));
+      setSelectedModels(initialSelected);
+      setDefaultModel(profile.defaultModel ?? response.default_model ?? response.models[0]?.id ?? "");
       setStatus(t("desktopProviders.modelsLoaded", { count: response.models.length, label: profile.label }));
     } catch (modelsError) {
       if (!modelsGate.isCurrent(token)) {
@@ -1518,6 +1625,32 @@ function DesktopProvidersSettings({
       if (modelsGate.isCurrent(token)) {
         setBusyAction(null);
       }
+    }
+  }
+
+  async function handleSaveModelSelection(profile: ProviderProfileRecord): Promise<void> {
+    const model = defaultModel.trim();
+    if (!model) {
+      setError(t("settings.providers.errors.modelRequired"));
+      return;
+    }
+    setBusyAction(`selection:${profile.id}`);
+    clearFeedback();
+    try {
+      const saved = await onUpdateProfile(profile.id, {
+        label: profile.label,
+        providerType: profile.providerType,
+        apiBase: profile.apiBase,
+        apiKeyEnv: profile.apiKeyEnv,
+        defaultModel: model,
+        selectedModels,
+      });
+      await persistProductSelection(saved.id, model);
+      setStatus(t("settings.providers.modelSelectionSaved"));
+    } catch (saveError) {
+      setError(describeProviderProbeFailure(saveError, t));
+    } finally {
+      setBusyAction(null);
     }
   }
 
@@ -1658,6 +1791,21 @@ function DesktopProvidersSettings({
         </div>
         <div className="field-grid">
           <div className="field">
+            <label htmlFor="desktop-provider-preset">{t("settings.providers.preset")}</label>
+            <select
+              id="desktop-provider-preset"
+              defaultValue=""
+              disabled={busy}
+              onChange={(event) => applyServicePreset(event.target.value)}
+            >
+              <option value="" disabled>{t("settings.providers.presetPlaceholder")}</option>
+              {PROVIDER_SERVICE_PRESETS.filter((preset) => isNativeCredentialProvider(preset.providerType))
+                .map((preset) => (
+                  <option value={preset.id} key={preset.id}>{preset.label}</option>
+                ))}
+            </select>
+          </div>
+          <div className="field">
             <label htmlFor="profile-label">{t("settings.providers.labelField")}</label>
             <input
               id="profile-label"
@@ -1735,11 +1883,28 @@ function DesktopProvidersSettings({
           })}
         </div>
       ) : null}
-      {modelResult ? (
-        <div className="placeholder-note">
-          {t("desktopProviders.models", { models: modelResult.models.slice(0, 12).join(", ") || t("common.none") })}
-          {modelResult.models.length > 12 ? "…" : ""}
+      {completionResult ? (
+        <div className="placeholder-note" role="status">
+          {t("settings.providers.completionPassed", {
+            model: completionResult.model,
+            milliseconds: completionResult.durationMs,
+          })}
         </div>
+      ) : null}
+      {modelResult && modelResultProfile ? (
+        <ProviderModelPicker
+          inventory={{ status: "ready", models: modelResult.response.models }}
+          selectedModels={selectedModels}
+          defaultModel={defaultModel}
+          savingSelection={busyAction === `selection:${modelResultProfile.id}`}
+          onSelectedModelsChange={setSelectedModels}
+          onDefaultModelChange={(model) => {
+            setDefaultModel(model);
+            setSelectedModels((current) => current.includes(model) ? current : [...current, model]);
+          }}
+          onRetry={() => void handleListModels(modelResultProfile)}
+          onSaveSelection={() => void handleSaveModelSelection(modelResultProfile)}
+        />
       ) : null}
 
       <div className="settings-card">
