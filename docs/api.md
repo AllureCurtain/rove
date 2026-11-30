@@ -24,6 +24,8 @@ Per-endpoint fields are authoritative in the runtime-generated OpenAPI: `GET /ap
 
 ## Response format
 
+Experimental memory responses add `status`, `source_kind`, and optional `source_ref` metadata. The existing memory PUT explicitly confirms displayed content using `expected_updated_at`; candidates require a matching revision even when the body is unchanged. Source references preserve only validated `tool_call:<ULID>` identities. DELETE clears the topic into a tombstone; subsequent reads return not-found and catalogs omit it. Recreating its slug conflicts. These semantics affect new memory reads, not previously loaded run context. See `docs/memory-subsystem.md` for limits and remaining work.
+
 Success returns the resource JSON directly, with no envelope.
 
 Failure (`ApiErrorResponse`, `apps/api/src/types.rs`):

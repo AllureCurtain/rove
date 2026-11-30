@@ -2398,6 +2398,18 @@
           "source": {
             "type": "string"
           },
+          "source_kind": {
+            "type": "string"
+          },
+          "source_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
           "title": {
             "type": "string"
           },
@@ -2414,6 +2426,8 @@
           "memory_type",
           "scope",
           "source",
+          "status",
+          "source_kind",
           "confidence",
           "description"
         ],
@@ -4764,6 +4778,24 @@
         ],
         "type": "string"
       },
+      "ProductMemorySourceKind": {
+        "enum": [
+          "user_explicit",
+          "agent_observation",
+          "model_inference",
+          "external",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "ProductMemoryStatus": {
+        "enum": [
+          "candidate",
+          "confirmed",
+          "disputed"
+        ],
+        "type": "string"
+      },
       "ProductMemoryTopic": {
         "properties": {
           "confidence": {
@@ -4796,6 +4828,18 @@
           },
           "source": {
             "$ref": "#/components/schemas/ProductMemorySource"
+          },
+          "source_kind": {
+            "$ref": "#/components/schemas/ProductMemorySourceKind"
+          },
+          "source_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProductMemoryStatus"
           },
           "title": {
             "type": "string"
@@ -8133,6 +8177,12 @@
               "null"
             ]
           },
+          "source_kind": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
           "title": {
             "type": "string"
           }
@@ -8143,6 +8193,8 @@
           "memory_type",
           "scope",
           "confidence",
+          "status",
+          "source_kind",
           "score"
         ],
         "type": "object"

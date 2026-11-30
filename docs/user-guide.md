@@ -118,6 +118,10 @@ At fire time the task's prompt lands in the session exactly like a queued follow
 ## Where data lives
 
 - Run records, memory, and session data live in the user data directory: `%LOCALAPPDATA%\rove` on Windows; `rove state paths` shows the resolved locations.
+
+In the experimental memory branch, assistant `save_memory` proposals appear as **待确认 / Candidate** in **Settings → Memory** for the selected workspace. Open and inspect the content, then choose **确认这条记忆 / Confirm this memory** to include it in automatic recall. Saving an edit or creating a topic in Settings also records user confirmation. Failed confirmation leaves the proposal pending; refresh before retrying a stale revision. Candidate/disputed entries remain available to explicit `memory_search` and `read_memory` inspection with state metadata. Legacy topics keep their previous behavior.
+
+Deleting clears the topic body and leaves a tombstone, so new reads/searches and rebuilds exclude it. Its slug cannot be silently recreated. Deletion does not currently remove content already present in conversations, summaries, traces or provider context. Scope labels describe applicability within a workspace; global sharing and session isolation remain future work. See `docs/memory-subsystem.md` for the complete boundary.
 - Data from older versions that sat in the project's `.rove/` can be preview-migrated with `rove state migrate`, then applied with `--apply`.
 
 ## Current limitations

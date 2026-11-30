@@ -2455,6 +2455,9 @@ export interface components {
             scope: string;
             slug: string;
             source: string;
+            source_kind: string;
+            source_ref?: string | null;
+            status: string;
             title: string;
             updated_at?: string | null;
         };
@@ -3186,6 +3189,10 @@ export interface components {
         ProductMemoryScope: "global" | "project" | "session";
         /** @enum {string} */
         ProductMemorySource: "product_settings" | "llm_tool" | "other" | "unknown";
+        /** @enum {string} */
+        ProductMemorySourceKind: "user_explicit" | "agent_observation" | "model_inference" | "external" | "unknown";
+        /** @enum {string} */
+        ProductMemoryStatus: "candidate" | "confirmed" | "disputed";
         ProductMemoryTopic: {
             /** Format: float */
             confidence: number;
@@ -3197,6 +3204,9 @@ export interface components {
             scope: components["schemas"]["ProductMemoryScope"];
             slug: string;
             source: components["schemas"]["ProductMemorySource"];
+            source_kind?: components["schemas"]["ProductMemorySourceKind"];
+            source_ref?: string | null;
+            status?: components["schemas"]["ProductMemoryStatus"];
             title: string;
             updated_at?: string | null;
         };
@@ -4405,6 +4415,8 @@ export interface components {
             score: number;
             slug: string;
             snippet?: string | null;
+            source_kind: string;
+            status: string;
             title: string;
         };
         RecallTestRequest: {

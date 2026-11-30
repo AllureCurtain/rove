@@ -91,6 +91,8 @@ pub const DEBUG_TAG: &str = "Debug";
             super::ProductMemoryScope,
             super::ProductMemoryLayer,
             super::ProductMemorySource,
+            super::ProductMemorySourceKind,
+            super::ProductMemoryStatus,
             super::ProductMemoryTopic,
             super::ProductMemoryTopicContentResponse,
             super::ProductMemoryTopicsResponse,

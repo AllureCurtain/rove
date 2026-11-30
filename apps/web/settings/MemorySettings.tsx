@@ -471,6 +471,67 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
     }
   }
 
+  async function confirmTopic(): Promise<void> {
+    const detail = state.detail;
+    if (
+      detail === null ||
+      detail.topic.status !== "candidate" ||
+      detail.truncated ||
+      saving ||
+      deleteBusy ||
+      saveAbortRef.current !== null
+    ) {
+      return;
+    }
+    listGenerationRef.current += 1;
+    listAbortRef.current?.abort();
+    listAbortRef.current = null;
+    detailGenerationRef.current += 1;
+    detailAbortRef.current?.abort();
+    detailAbortRef.current = null;
+
+    const generation = saveGenerationRef.current + 1;
+    saveGenerationRef.current = generation;
+    const controller = new AbortController();
+    saveAbortRef.current = controller;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const draft = memoryTopicDraftFromDetail(detail);
+      const response = await client.updateMemoryTopic(
+        workspaceId,
+        draft.slug,
+        updateRequestFromDraft(draft),
+        { signal: controller.signal },
+      );
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        generation !== saveGenerationRef.current
+      ) {
+        return;
+      }
+      dispatch({ type: "topic_saved", detail: response });
+      await refreshTopics();
+    } catch {
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        generation !== saveGenerationRef.current
+      ) {
+        return;
+      }
+      setSaveError("memory.confirmFailed");
+    } finally {
+      if (saveAbortRef.current === controller) {
+        saveAbortRef.current = null;
+      }
+      if (mountedRef.current && generation === saveGenerationRef.current) {
+        setSaving(false);
+      }
+    }
+  }
+
   const selectedSummary =
     state.selectedSlug === null
       ? null
@@ -823,6 +884,7 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
                     <span className="profile-row__meta">
                       {t("memory.summary", { type: t(`memory.type_${topic.memory_type}`), scope: t(`memory.scope_${topic.scope}`), confidence: Math.round(topic.confidence * 100) })}
                       {` · ${t(`memory.source_${topic.source}`)}`}
+                      {` · ${t(`memory.status_${topic.status}`)}`}
                       {topic.metadata_truncated ? ` · ${t("memory.metadataTruncated")}` : ""}
                     </span>
                   </div>
@@ -858,6 +920,22 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
               </p>
             </div>
             <div className="field-actions">
+              {selectedTopic.status === "candidate" ? (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={
+                    detailBusy ||
+                    mutationBusy ||
+                    state.detailStatus !== "ready" ||
+                    state.detail === null ||
+                    state.detail.truncated
+                  }
+                  onClick={() => void confirmTopic()}
+                >
+                  {t("memory.confirmCandidate")}
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="secondary"
@@ -913,6 +991,12 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
             </div>
           ) : null}
 
+          {saveError ? (
+            <div className="chat-error" role="alert">
+              {t(saveError)}
+            </div>
+          ) : null}
+
           {state.detailStatus === "ready" && state.detail ? (
             <>
               <div className="inspector-kv" aria-label={t("memory.metadata")}>
@@ -931,6 +1015,10 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
                 <div>
                   <span>{t("memory.source")}</span>
                   <strong>{t(`memory.source_${state.detail.topic.source}`)}</strong>
+                </div>
+                <div>
+                  <span>{t("memory.status")}</span>
+                  <strong>{t(`memory.status_${state.detail.topic.status}`)}</strong>
                 </div>
                 <div>
                   <span>{t("memory.confidence")}</span>

@@ -4,6 +4,7 @@ use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use rove_state::memory::admission::{MemorySourceKind, MemoryStatus};
 use rove_state::memory::durable::{MemoryScope, MemoryType};
 use rove_state::memory::management::{
     ManagedMemorySource, ManagedMemoryTopicInfo, ManagedMemoryTopicWrite, MemoryTopicDeleteOutcome,
@@ -468,6 +469,20 @@ fn product_memory_topic(topic: ManagedMemoryTopicInfo) -> ProductMemoryTopic {
             ManagedMemorySource::LlmTool => ProductMemorySource::LlmTool,
             ManagedMemorySource::Other => ProductMemorySource::Other,
             ManagedMemorySource::Unknown => ProductMemorySource::Unknown,
+        },
+        source_kind: match topic.source_kind {
+            MemorySourceKind::UserExplicit => ProductMemorySourceKind::UserExplicit,
+            MemorySourceKind::AgentObservation => ProductMemorySourceKind::AgentObservation,
+            MemorySourceKind::ModelInference => ProductMemorySourceKind::ModelInference,
+            MemorySourceKind::External => ProductMemorySourceKind::External,
+            MemorySourceKind::Unknown => ProductMemorySourceKind::Unknown,
+        },
+        source_ref: topic.source_ref,
+        status: match topic.status {
+            MemoryStatus::Candidate => ProductMemoryStatus::Candidate,
+            MemoryStatus::Confirmed => ProductMemoryStatus::Confirmed,
+            MemoryStatus::Disputed => ProductMemoryStatus::Disputed,
+            MemoryStatus::Tombstone => ProductMemoryStatus::Disputed,
         },
         confidence: topic.confidence.clamp(0.0, 1.0),
         created_at,

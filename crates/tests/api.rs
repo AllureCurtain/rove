@@ -2445,7 +2445,10 @@ async fn product_memory_routes_are_workspace_scoped_bounded_and_redacted() {
         .await
         .unwrap();
     assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
-    assert!(!memory_dir.join("topics/private-source.md").exists());
+    let tombstone = std::fs::read_to_string(memory_dir.join("topics/private-source.md")).unwrap();
+    assert!(tombstone.contains("status: tombstone"));
+    assert!(!tombstone.contains("Visible body"));
+    assert!(!tombstone.contains("Private Source"));
 
     std::fs::write(
         memory_dir.join("MEMORY.md"),
@@ -2742,6 +2745,62 @@ async fn product_memory_crud_search_filters_and_cas_use_the_real_workspace() {
 }
 
 #[tokio::test]
+async fn product_memory_candidate_confirmation_preserves_evidence_and_checks_revision() {
+    let server = tempfile::TempDir::new().unwrap();
+    let mut config = test_config();
+    config.memory.durable_dir = "platform-memory".into();
+    let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
+    let workspace = create_product_workspace(&app, server.path()).await;
+    let workspace_id = workspace["id"].as_str().unwrap();
+    let memory_dir = server.path().join("platform-memory");
+    let call_id = rove_foundation::types::CallId::new();
+    write_product_memory_topic(
+        &memory_dir,
+        "candidate",
+        "Candidate",
+        "Run focused tests first.",
+    );
+    let topic_path = memory_dir.join("topics/candidate.md");
+    std::fs::write(&topic_path, format!(
+        "---\ntitle: Candidate\ntype: project\nscope: project\nsource: llm_tool\nsource_kind: model_inference\nsource_ref: tool_call:{call_id}\nstatus: candidate\nconfidence: 0.8\nupdated_at: 2026-11-30T00:00:00Z\n---\nRun focused tests first."
+    )).unwrap();
+    let url = format!("/product/memory/topics/candidate?workspace_id={workspace_id}");
+    let detail = get_response(&app, &url).await;
+    assert_eq!(detail.status(), StatusCode::OK);
+    let detail: serde_json::Value = decode_json(detail).await;
+    assert_eq!(detail["topic"]["status"], "candidate");
+    assert_eq!(
+        detail["topic"]["source_ref"],
+        format!("tool_call:{call_id}")
+    );
+    let mut body = serde_json::json!({
+        "title": "Candidate", "memory_type": "project", "scope": "project",
+        "confidence": 0.8, "description": "", "content": "Run focused tests first.",
+        "expected_updated_at": "stale"
+    });
+    let rejected = request_json(&app, "PUT", &url, body.clone()).await;
+    assert_eq!(rejected.status(), StatusCode::CONFLICT);
+    body["expected_updated_at"] = detail["topic"]["updated_at"].clone();
+    let confirmed = request_json(&app, "PUT", &url, body).await;
+    assert_eq!(confirmed.status(), StatusCode::OK);
+    let confirmed: serde_json::Value = decode_json(confirmed).await;
+    assert_eq!(confirmed["topic"]["status"], "confirmed");
+    assert_eq!(confirmed["topic"]["source_kind"], "user_explicit");
+    assert_eq!(
+        confirmed["topic"]["source_ref"],
+        format!("tool_call:{call_id}")
+    );
+    let document = std::fs::read_to_string(&topic_path).unwrap().replace(
+        &format!("source_ref: tool_call:{call_id}"),
+        "source_ref: /private/user/evidence.md",
+    );
+    std::fs::write(topic_path, document).unwrap();
+    let sanitized: serde_json::Value = decode_json(get_response(&app, &url).await).await;
+    assert!(sanitized["topic"]["source_ref"].is_null());
+    assert!(!sanitized.to_string().contains("/private/user/evidence.md"));
+}
+
+#[tokio::test]
 async fn product_memory_delete_succeeds_for_an_unindexed_topic_file() {
     let server = tempfile::TempDir::new().unwrap();
     let mut config = test_config();
@@ -2784,7 +2843,9 @@ async fn product_memory_delete_succeeds_for_an_unindexed_topic_file() {
         .await
         .unwrap();
     assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
-    assert!(!topic_path.exists());
+    let tombstone = std::fs::read_to_string(topic_path).unwrap();
+    assert!(tombstone.contains("status: tombstone"));
+    assert!(!tombstone.contains("Unindexed selected-workspace topic"));
 }
 
 #[tokio::test]

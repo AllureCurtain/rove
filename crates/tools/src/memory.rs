@@ -1,5 +1,5 @@
-use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
@@ -9,10 +9,15 @@ use serde_json::Value;
 use crate::runtime_context::runtime_tool_services;
 use rove_core::ToolDescriptor;
 use rove_core::{Tool, ToolContext, ToolError, ToolOutput};
-use rove_state::memory::durable::{MemoryScope, MemoryType, parse_frontmatter};
+use rove_state::memory::admission::{MemorySourceKind, MemoryStatus};
+use rove_state::memory::durable::{
+    MemoryScope, MemoryType, RecallOptions, parse_frontmatter, read_topic_file_sync,
+    recall_with_candidates_from_dir_sync,
+};
 use rove_state::memory::management::{
-    checked_topic_file, is_valid_memory_topic_slug, management_guard,
-    recover_interrupted_index_replacement, write_memory_index_unlocked,
+    PRODUCT_MEMORY_CONTENT_LIMIT_BYTES, checked_topic_file, is_valid_memory_topic_slug,
+    management_guard, persist_topic_document, recover_interrupted_index_replacement,
+    recover_interrupted_topic_replacements, write_memory_index_unlocked,
 };
 
 const MAX_MEMORY_INDEX_LINES: usize = 200;
@@ -42,7 +47,7 @@ impl Tool for SaveMemoryTool {
     fn schema(&self) -> ToolDescriptor {
         ToolDescriptor {
             name: "save_memory".to_string(),
-            description: "Save a durable memory entry that should persist across sessions."
+            description: "Propose a durable memory entry for user confirmation in Settings > Memory. Proposals are candidates and do not enter automatic prompt recall. Existing confirmed, disputed, or deleted topics cannot be overwritten."
                 .to_string(),
             parameters: serde_json::json!({
                 "type": "object",
@@ -108,6 +113,7 @@ impl Tool for SaveMemoryTool {
         let memory_dir = memory_dir(ctx)?;
         let now = Utc::now().to_rfc3339();
         let saved_slug = slug.clone();
+        let source_ref = format!("tool_call:{}", ctx.call_id);
         tokio::task::spawn_blocking(move || {
             save_memory_topic_sync(
                 &memory_dir,
@@ -118,6 +124,7 @@ impl Tool for SaveMemoryTool {
                     scope,
                     confidence,
                     now: &now,
+                    source_ref: &source_ref,
                     content: &content,
                 },
             )
@@ -215,19 +222,120 @@ impl Tool for ReadMemoryTopicTool {
     async fn execute(&self, args: Value, ctx: &ToolContext<'_>) -> Result<ToolOutput, ToolError> {
         let raw_name = required_string(&args, "name")?;
         let slug = normalize_topic(raw_name)?;
-        let topic_path = memory_dir(ctx)?.join("topics").join(format!("{slug}.md"));
-
-        let content = tokio::fs::read_to_string(topic_path).await.map_err(|err| {
-            if err.kind() == ErrorKind::NotFound {
-                ToolError::InvalidInput {
+        let memory_dir = memory_dir(ctx)?;
+        let requested_slug = slug.clone();
+        let content =
+            tokio::task::spawn_blocking(move || read_topic_file_sync(&memory_dir, &requested_slug))
+                .await
+                .map_err(memory_task_failed)?
+                .map_err(execution_failed)?
+                .ok_or_else(|| ToolError::InvalidInput {
                     reason: format!("memory topic not found: {slug}"),
-                }
-            } else {
-                execution_failed(err)
-            }
-        })?;
+                })?;
 
         Ok(ToolOutput::text(content))
+    }
+}
+
+/// Search memory topics while preserving their admission state in the result.
+pub struct SearchMemoryTool;
+
+impl SearchMemoryTool {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Default for SearchMemoryTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait]
+impl Tool for SearchMemoryTool {
+    fn schema(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            name: "memory_search".to_string(),
+            description: "Search durable memory. Results include admission status; use read_memory to inspect a result before relying on it."
+                .to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Short query describing the memory to find"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 20,
+                        "default": 8
+                    }
+                },
+                "required": ["query"]
+            }),
+            destructive: false,
+            parallel_safe: true,
+            capability_id: Some("memory.search".to_string()),
+            capability: None,
+        }
+    }
+
+    async fn execute(&self, args: Value, ctx: &ToolContext<'_>) -> Result<ToolOutput, ToolError> {
+        let query = required_string(&args, "query")?.trim().to_string();
+        if query.is_empty() || query.len() > 4_096 || query.chars().any(char::is_control) {
+            return Err(ToolError::InvalidInput {
+                reason: "memory search query must be non-empty and at most 4096 bytes".to_string(),
+            });
+        }
+        let limit = match args.get("limit") {
+            None => 8,
+            Some(value) => value
+                .as_u64()
+                .filter(|value| (1..=20).contains(value))
+                .map(|value| value as usize)
+                .ok_or_else(|| ToolError::InvalidInput {
+                    reason: "memory search limit must be an integer from 1 to 20".to_string(),
+                })?,
+        };
+        let memory_dir = memory_dir(ctx)?;
+        let hits = tokio::task::spawn_blocking(move || {
+            recall_with_candidates_from_dir_sync(
+                &memory_dir,
+                &query,
+                RecallOptions {
+                    type_filter: None,
+                    limit,
+                },
+            )
+        })
+        .await
+        .map_err(memory_task_failed)?
+        .map_err(execution_failed)?;
+
+        if hits.is_empty() {
+            return Ok(ToolOutput::text("No matching durable memory topics."));
+        }
+        let mut output =
+            String::from("Memory search results (inspect status before relying on a result):\n");
+        for hit in hits {
+            output.push_str(&format!(
+                "- [{}] {} — {} {} memory; status={}, source={} (confidence {:.0}%)",
+                hit.slug,
+                hit.title,
+                hit.scope.as_str(),
+                hit.memory_type.as_str(),
+                hit.status.as_str(),
+                hit.source_kind.as_str(),
+                hit.confidence * 100.0,
+            ));
+            if let Some(snippet) = hit.snippet {
+                output.push_str(&format!("; snippet: {snippet}"));
+            }
+            output.push('\n');
+        }
+        Ok(ToolOutput::text(output))
     }
 }
 
@@ -257,6 +365,7 @@ struct MemoryTopicWrite<'a> {
     scope: MemoryScope,
     confidence: f32,
     now: &'a str,
+    source_ref: &'a str,
     content: &'a str,
 }
 
@@ -265,6 +374,7 @@ fn save_memory_topic_sync(memory_dir: &Path, topic: MemoryTopicWrite<'_>) -> std
     let topics_dir = memory_dir.join("topics");
     fs::create_dir_all(&topics_dir)?;
     recover_interrupted_index_replacement(memory_dir)?;
+    recover_interrupted_topic_replacements(memory_dir)?;
 
     let topics_metadata = fs::symlink_metadata(&topics_dir)?;
     if topics_metadata.file_type().is_symlink() || !topics_metadata.is_dir() {
@@ -283,41 +393,61 @@ fn save_memory_topic_sync(memory_dir: &Path, topic: MemoryTopicWrite<'_>) -> std
     }
 
     let existing_topic = checked_topic_file(memory_dir, topic.slug)?;
-    let created_at = existing_topic
+    let existing_document = existing_topic
         .as_deref()
-        .map(read_topic_metadata_prefix)
-        .transpose()?
-        .and_then(|existing| parse_frontmatter(&existing).get("created_at").cloned())
+        .map(|path| {
+            let mut document = Vec::new();
+            File::open(path)?
+                .take((PRODUCT_MEMORY_CONTENT_LIMIT_BYTES + MAX_TOPIC_METADATA_BYTES + 1) as u64)
+                .read_to_end(&mut document)?;
+            if document.len() > PRODUCT_MEMORY_CONTENT_LIMIT_BYTES + MAX_TOPIC_METADATA_BYTES {
+                return Err(std::io::Error::new(
+                    ErrorKind::InvalidData,
+                    "memory topic exceeds its supported size",
+                ));
+            }
+            Ok(document)
+        })
+        .transpose()?;
+    let existing_metadata = existing_document
+        .as_ref()
+        .map(|document| String::from_utf8_lossy(document))
+        .map(|document| parse_frontmatter(&document))
+        .unwrap_or_default();
+    if existing_topic.is_some()
+        && existing_metadata
+            .get("status")
+            .and_then(|value| MemoryStatus::parse(value))
+            != Some(MemoryStatus::Candidate)
+    {
+        return Err(std::io::Error::new(
+            ErrorKind::PermissionDenied,
+            "only candidate memory topics may be updated by a model; confirmed and deleted topics are protected",
+        ));
+    }
+    let created_at = existing_metadata
+        .get("created_at")
+        .cloned()
         .unwrap_or_else(|| topic.now.to_string());
     let topic_document = format!(
-        "---\ntitle: {}\ntype: {}\nscope: {}\nsource: llm_tool\nconfidence: {:.2}\ncreated_at: {created_at}\nupdated_at: {}\n---\n\n{}\n",
+        "---\ntitle: {}\ntype: {}\nscope: {}\nsource: llm_tool\nsource_kind: {}\nsource_ref: {}\nstatus: {}\nconfidence: {:.2}\ncreated_at: {created_at}\nupdated_at: {}\n---\n\n{}\n",
         topic.title,
         topic.memory_type.as_str(),
         topic.scope.as_str(),
+        MemorySourceKind::ModelInference.as_str(),
+        topic.source_ref,
+        MemoryStatus::Candidate.as_str(),
         topic.confidence,
         topic.now,
         topic.content,
     );
 
-    match existing_topic {
-        Some(topic_path) => {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .open(topic_path)?;
-            file.write_all(topic_document.as_bytes())?;
-            file.sync_all()?;
-        }
-        None => {
-            let topic_path = canonical_topics.join(format!("{}.md", topic.slug));
-            let mut file = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(topic_path)?;
-            file.write_all(topic_document.as_bytes())?;
-            file.sync_all()?;
-        }
-    }
+    persist_topic_document(
+        memory_dir,
+        topic.slug,
+        topic_document.as_bytes(),
+        existing_document.as_deref(),
+    )?;
 
     rebuild_memory_index_unlocked(memory_dir)
 }
@@ -326,6 +456,7 @@ fn rebuild_memory_index_sync(memory_dir: &Path) -> std::io::Result<()> {
     let _guard = management_guard()?;
     fs::create_dir_all(memory_dir)?;
     recover_interrupted_index_replacement(memory_dir)?;
+    recover_interrupted_topic_replacements(memory_dir)?;
     rebuild_memory_index_unlocked(memory_dir)
 }
 
@@ -397,6 +528,13 @@ fn rebuild_memory_index_unlocked(memory_dir: &Path) -> std::io::Result<()> {
             ));
         }
         let fm = parse_frontmatter(&content);
+        if fm
+            .get("status")
+            .and_then(|value| MemoryStatus::parse(value))
+            == Some(MemoryStatus::Tombstone)
+        {
+            continue;
+        }
         let title = bounded_index_metadata(
             &fm.get("title")
                 .cloned()
@@ -560,6 +698,11 @@ fn validate_content(raw: &str) -> Result<String, ToolError> {
             reason: "memory content may not contain NUL bytes".to_string(),
         });
     }
+    if raw.len() > PRODUCT_MEMORY_CONTENT_LIMIT_BYTES {
+        return Err(ToolError::InvalidInput {
+            reason: "memory content must be at most 65536 bytes".to_string(),
+        });
+    }
     Ok(raw.trim_end().to_string())
 }
 
@@ -689,6 +832,7 @@ mod tests {
                     scope: MemoryScope::Project,
                     confidence: 0.7,
                     now: "2026-07-27T00:00:00Z",
+                    source_ref: "tool_call:test",
                     content: "writers serialize through one guard",
                 },
             )

@@ -56,6 +56,16 @@ export const PRODUCT_MEMORY_SOURCES = [
   "unknown",
 ] as const;
 export type ProductMemorySource = Schema<"ProductMemorySource">;
+export const PRODUCT_MEMORY_STATUSES = ["candidate", "confirmed", "disputed"] as const;
+export type ProductMemoryStatus = Schema<"ProductMemoryStatus">;
+export const PRODUCT_MEMORY_SOURCE_KINDS = [
+  "user_explicit",
+  "agent_observation",
+  "model_inference",
+  "external",
+  "unknown",
+] as const;
+export type ProductMemorySourceKind = Schema<"ProductMemorySourceKind">;
 
 export type ProductMemoryTopic = Schema<"ProductMemoryTopic">;
 

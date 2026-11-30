@@ -1,14 +1,21 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::fs::File;
+use std::io::{ErrorKind, Read};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use rove_foundation::Workspace;
 
+use super::admission::{MemorySourceKind, MemoryStatus};
+use super::management::{
+    management_guard, memory_source_ref, recover_interrupted_topic_replacements,
+};
+
 const MAX_MEMORY_INDEX_LINES: usize = 200;
 const MAX_MEMORY_INDEX_BYTES: usize = 25_000;
 const MAX_TOPIC_SNIPPET_BYTES: usize = 1_200;
+const MAX_TOPIC_DOCUMENT_BYTES: usize = 72 * 1_024;
 /// Minimum character length for Latin word tokens.
 const MIN_LATIN_TOKEN_LEN: usize = 3;
 /// CJK bigram length (characters).
@@ -24,6 +31,12 @@ pub struct TopicMetadata {
     pub scope: MemoryScope,
     pub source: String,
     pub confidence: f32,
+    #[serde(default)]
+    pub status: MemoryStatus,
+    #[serde(default)]
+    pub source_kind: MemorySourceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_ref: Option<String>,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
 }
@@ -98,6 +111,8 @@ pub struct RecallHit {
     pub memory_type: MemoryType,
     pub scope: MemoryScope,
     pub confidence: f32,
+    pub status: MemoryStatus,
+    pub source_kind: MemorySourceKind,
     pub score: f64,
     pub snippet: Option<String>,
 }
@@ -117,12 +132,28 @@ pub fn read_memory_index_sync(workspace: &Workspace) -> std::io::Result<Option<S
 }
 
 pub fn read_memory_index_from_dir_sync(memory_dir: &Path) -> std::io::Result<Option<String>> {
+    let _guard = management_guard()?;
+    read_memory_index_unlocked(memory_dir)
+}
+
+fn read_memory_index_unlocked(memory_dir: &Path) -> std::io::Result<Option<String>> {
     let path = memory_dir.join("MEMORY.md");
-    let content = match std::fs::read_to_string(path) {
-        Ok(content) => content,
+    let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err),
     };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(std::io::Error::new(
+            ErrorKind::PermissionDenied,
+            "memory index must be a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take((MAX_MEMORY_INDEX_BYTES + 4) as u64)
+        .read_to_end(&mut bytes)?;
+    let content = String::from_utf8_lossy(&bytes);
     let truncated = truncate_memory_index(&content);
     if truncated.trim().is_empty() {
         Ok(None)
@@ -196,12 +227,35 @@ pub fn recall_with_scores_from_dir_sync(
     query: &str,
     opts: RecallOptions,
 ) -> std::io::Result<Vec<RecallHit>> {
-    let limit = if opts.limit == 0 { 8 } else { opts.limit };
-    let index_path = memory_dir.join("MEMORY.md");
-    let content = match std::fs::read_to_string(index_path) {
-        Ok(content) => content,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(err),
+    recall_with_policy_from_dir_sync(memory_dir, query, opts, false)
+}
+
+/// Recall including candidate and disputed entries for an explicit review
+/// surface. Normal prompt recall must use [`recall_with_scores_from_dir_sync`]
+/// so unconfirmed claims are not injected as facts.
+pub fn recall_with_candidates_from_dir_sync(
+    memory_dir: &Path,
+    query: &str,
+    opts: RecallOptions,
+) -> std::io::Result<Vec<RecallHit>> {
+    recall_with_policy_from_dir_sync(memory_dir, query, opts, true)
+}
+
+fn recall_with_policy_from_dir_sync(
+    memory_dir: &Path,
+    query: &str,
+    opts: RecallOptions,
+    include_unconfirmed: bool,
+) -> std::io::Result<Vec<RecallHit>> {
+    let _guard = management_guard()?;
+    recover_interrupted_topic_replacements(memory_dir)?;
+    let limit = if opts.limit == 0 {
+        8
+    } else {
+        opts.limit.min(200)
+    };
+    let Some(content) = read_memory_index_unlocked(memory_dir)? else {
+        return Ok(Vec::new());
     };
     let entries = parse_memory_index_with_metadata(memory_dir, &content);
     if entries.is_empty() {
@@ -226,6 +280,14 @@ pub fn recall_with_scores_from_dir_sync(
 
     let mut tokenized: Vec<EntryTokens> = Vec::new();
     for entry in &entries {
+        if entry.metadata.status == MemoryStatus::Tombstone
+            || (!include_unconfirmed && entry.metadata.status != MemoryStatus::Confirmed)
+            || opts
+                .type_filter
+                .is_some_and(|filter| entry.metadata.memory_type != filter)
+        {
+            continue;
+        }
         // Read snippet body for scoring.
         let body_text = read_topic_body_text(memory_dir, &entry.slug).unwrap_or_default();
         let et = EntryTokens {
@@ -277,13 +339,6 @@ pub fn recall_with_scores_from_dir_sync(
     // Score each entry.
     let mut scored: Vec<(f64, IndexEntry, Option<String>)> = Vec::new();
     for et in &tokenized {
-        // Apply type filter (hard filter: skip non-matching types entirely).
-        if let Some(tf) = opts.type_filter
-            && et.entry.metadata.memory_type != tf
-        {
-            continue;
-        }
-
         let mut score = 0.0f64;
 
         // Title matches: weight 3.0
@@ -362,6 +417,8 @@ pub fn recall_with_scores_from_dir_sync(
             memory_type: entry.metadata.memory_type,
             scope: entry.metadata.scope,
             confidence: entry.metadata.confidence,
+            status: entry.metadata.status,
+            source_kind: entry.metadata.source_kind,
             score,
             snippet,
         })
@@ -377,15 +434,15 @@ pub fn list_memory_topics_sync(workspace: &Workspace) -> std::io::Result<Vec<Mem
 pub fn list_memory_topics_from_dir_sync(
     memory_dir: &Path,
 ) -> std::io::Result<Vec<MemoryTopicInfo>> {
-    let index_path = memory_dir.join("MEMORY.md");
-    let content = match std::fs::read_to_string(index_path) {
-        Ok(content) => content,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(err),
+    let _guard = management_guard()?;
+    recover_interrupted_topic_replacements(memory_dir)?;
+    let Some(content) = read_memory_index_unlocked(memory_dir)? else {
+        return Ok(Vec::new());
     };
     let entries = parse_memory_index_with_metadata(memory_dir, &content);
     Ok(entries
         .into_iter()
+        .filter(|entry| entry.metadata.status != MemoryStatus::Tombstone)
         .map(|e| MemoryTopicInfo {
             slug: e.slug,
             title: e.title,
@@ -393,6 +450,9 @@ pub fn list_memory_topics_from_dir_sync(
             scope: e.metadata.scope,
             source: e.metadata.source,
             confidence: e.metadata.confidence,
+            status: e.metadata.status,
+            source_kind: e.metadata.source_kind,
+            source_ref: e.metadata.source_ref,
             created_at: e.metadata.created_at,
             updated_at: e.metadata.updated_at,
             description: e.description,
@@ -402,15 +462,44 @@ pub fn list_memory_topics_from_dir_sync(
 
 /// Read a topic file's full content (including frontmatter).
 pub fn read_topic_file_sync(memory_dir: &Path, slug: &str) -> std::io::Result<Option<String>> {
+    let _guard = management_guard()?;
+    recover_interrupted_topic_replacements(memory_dir)?;
+    let Some(content) = read_topic_document_unlocked(memory_dir, slug)? else {
+        return Ok(None);
+    };
+    let metadata = parse_frontmatter(&content);
+    if metadata
+        .get("status")
+        .and_then(|value| MemoryStatus::parse(value))
+        == Some(MemoryStatus::Tombstone)
+    {
+        Ok(None)
+    } else {
+        Ok(Some(content))
+    }
+}
+
+fn read_topic_document_unlocked(memory_dir: &Path, slug: &str) -> std::io::Result<Option<String>> {
+    if !is_valid_topic_slug(slug) {
+        return Ok(None);
+    }
     let topic_path = memory_dir.join("topics").join(format!("{slug}.md"));
     if !safe_topic_path(memory_dir, &topic_path) {
         return Ok(None);
     }
-    match std::fs::read_to_string(topic_path) {
-        Ok(content) => Ok(Some(content)),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err),
+    let mut bytes = Vec::new();
+    File::open(topic_path)?
+        .take((MAX_TOPIC_DOCUMENT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_TOPIC_DOCUMENT_BYTES {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            "memory topic exceeds its supported size",
+        ));
     }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| std::io::Error::new(ErrorKind::InvalidData, "memory topic is not valid UTF-8"))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -421,6 +510,9 @@ pub struct MemoryTopicInfo {
     pub scope: MemoryScope,
     pub source: String,
     pub confidence: f32,
+    pub status: MemoryStatus,
+    pub source_kind: MemorySourceKind,
+    pub source_ref: Option<String>,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
     pub description: String,
@@ -466,7 +558,7 @@ fn parse_memory_index_line(memory_dir: &Path, line: &str) -> Option<IndexEntry> 
         .unwrap_or(MemoryType::Reference);
 
     // Try to read full metadata from the topic file's frontmatter.
-    let metadata = read_topic_metadata(memory_dir, slug, title, type_from_line);
+    let metadata = read_topic_metadata(memory_dir, slug, title, type_from_line)?;
 
     Some(IndexEntry {
         slug: slug.to_string(),
@@ -481,22 +573,8 @@ fn read_topic_metadata(
     slug: &str,
     fallback_title: &str,
     fallback_type: MemoryType,
-) -> TopicMetadata {
-    let topic_path = memory_dir.join("topics").join(format!("{slug}.md"));
-    let content = match std::fs::read_to_string(&topic_path) {
-        Ok(c) => c,
-        Err(_) => {
-            return TopicMetadata {
-                title: fallback_title.to_string(),
-                memory_type: fallback_type,
-                scope: MemoryScope::default(),
-                source: String::new(),
-                confidence: 0.7,
-                created_at: None,
-                updated_at: None,
-            };
-        }
-    };
+) -> Option<TopicMetadata> {
+    let content = read_topic_document_unlocked(memory_dir, slug).ok()??;
 
     let fm = parse_frontmatter(&content);
     let title = fm
@@ -515,26 +593,42 @@ fn read_topic_metadata(
     let confidence = fm
         .get("confidence")
         .and_then(|v| v.parse::<f32>().ok())
+        .filter(|value| value.is_finite())
         .unwrap_or(0.7);
+    let status = match fm.get("status") {
+        Some(value) => MemoryStatus::parse(value).unwrap_or(MemoryStatus::Disputed),
+        None => MemoryStatus::Confirmed,
+    };
+    let source_kind = fm
+        .get("source_kind")
+        .and_then(|value| MemorySourceKind::parse(value))
+        .unwrap_or(MemorySourceKind::Unknown);
+    let source_ref = memory_source_ref(&fm);
     let created_at = fm.get("created_at").cloned();
     let updated_at = fm.get("updated_at").cloned();
 
-    TopicMetadata {
+    Some(TopicMetadata {
         title,
         memory_type,
         scope,
         source,
         confidence: confidence.clamp(0.0, 1.0),
+        status,
+        source_kind,
+        source_ref,
         created_at,
         updated_at,
-    }
+    })
 }
 
 /// Parse YAML frontmatter into a key-value map. Handles simple `key: value` pairs.
 #[doc(hidden)]
 pub fn parse_frontmatter(content: &str) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
-    let Some(rest) = content.strip_prefix("---\n") else {
+    let Some(rest) = content
+        .strip_prefix("---\n")
+        .or_else(|| content.strip_prefix("---\r\n"))
+    else {
         return map;
     };
     for line in rest.lines() {
@@ -638,15 +732,16 @@ fn is_cjk_char(ch: char) -> bool {
 // ── File reading helpers ──────────────────────────────────────────────
 
 fn read_topic_snippet(memory_dir: &Path, slug: &str) -> std::io::Result<Option<String>> {
-    let topic_path = memory_dir.join("topics").join(format!("{slug}.md"));
-    if !safe_topic_path(memory_dir, &topic_path) {
+    let Some(content) = read_topic_document_unlocked(memory_dir, slug)? else {
+        return Ok(None);
+    };
+    let metadata = parse_frontmatter(&content);
+    if metadata
+        .get("status")
+        .is_some_and(|value| MemoryStatus::parse(value) == Some(MemoryStatus::Tombstone))
+    {
         return Ok(None);
     }
-    let content = match std::fs::read_to_string(topic_path) {
-        Ok(content) => content,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err),
-    };
     let body = strip_frontmatter(&content);
     let snippet = truncate_to_byte_boundary(body.trim(), MAX_TOPIC_SNIPPET_BYTES)
         .lines()
@@ -662,42 +757,54 @@ fn read_topic_snippet(memory_dir: &Path, slug: &str) -> std::io::Result<Option<S
 }
 
 fn read_topic_body_text(memory_dir: &Path, slug: &str) -> std::io::Result<String> {
-    let topic_path = memory_dir.join("topics").join(format!("{slug}.md"));
-    if !safe_topic_path(memory_dir, &topic_path) {
+    let Some(content) = read_topic_document_unlocked(memory_dir, slug)? else {
         return Ok(String::new());
-    }
-    let content = match std::fs::read_to_string(topic_path) {
-        Ok(content) => content,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(String::new()),
-        Err(err) => return Err(err),
     };
     Ok(strip_frontmatter(&content).to_string())
 }
 
 fn safe_topic_path(memory_dir: &Path, topic_path: &Path) -> bool {
-    let topics_dir = normalize_lexical_path(memory_dir.join("topics"));
-    normalize_lexical_path(topic_path).starts_with(topics_dir)
+    let topics_path = memory_dir.join("topics");
+    let Ok(topics_metadata) = std::fs::symlink_metadata(&topics_path) else {
+        return false;
+    };
+    if topics_metadata.file_type().is_symlink() || !topics_metadata.is_dir() {
+        return false;
+    }
+    let Ok(metadata) = std::fs::symlink_metadata(topic_path) else {
+        return false;
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return false;
+    }
+    let Ok(canonical_topics) = std::fs::canonicalize(topics_path) else {
+        return false;
+    };
+    let Ok(canonical_topic) = std::fs::canonicalize(topic_path) else {
+        return false;
+    };
+    canonical_topic.parent() == Some(canonical_topics.as_path())
 }
 
-fn normalize_lexical_path(path: impl Into<PathBuf>) -> PathBuf {
-    let mut normalized = PathBuf::new();
-    for component in path.into().components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                normalized.pop();
-            }
-            other => normalized.push(other.as_os_str()),
-        }
-    }
-    normalized
+fn is_valid_topic_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 160
+        && slug
+            .chars()
+            .all(|character| character.is_alphanumeric() || character == '-')
 }
 
 pub(crate) fn strip_frontmatter(content: &str) -> &str {
-    let Some(rest) = content.strip_prefix("---\n") else {
+    let Some(rest) = content
+        .strip_prefix("---\n")
+        .or_else(|| content.strip_prefix("---\r\n"))
+    else {
         return content;
     };
-    if let Some((_, body)) = rest.split_once("\n---\n") {
+    if let Some((_, body)) = rest
+        .split_once("\n---\n")
+        .or_else(|| rest.split_once("\r\n---\r\n"))
+    {
         body
     } else {
         content
@@ -733,6 +840,7 @@ fn truncate_to_byte_boundary(content: &str, max_bytes: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use tempfile::TempDir;
 
     fn setup_memory_dir() -> (TempDir, PathBuf) {
@@ -1050,6 +1158,81 @@ mod tests {
         assert_eq!(hits[0].slug, "old-topic");
         assert_eq!(hits[0].scope, MemoryScope::Project); // default
         assert!((hits[0].confidence - 0.7).abs() < 0.01); // default confidence
+    }
+
+    #[test]
+    fn candidates_are_searchable_for_review_but_not_injected_as_facts() {
+        let (_tmp, dir) = setup_memory_dir();
+        std::fs::write(
+            dir.join("topics/candidate.md"),
+            "---\ntitle: Candidate Database Choice\ntype: reference\nscope: project\nsource: llm_tool\nsource_kind: model_inference\nsource_ref: tool_call:01ABC\nstatus: candidate\nconfidence: 0.80\n---\n\nPrefer the Aurora database adapter.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("topics/deleted.md"),
+            "---\ntitle: Deleted Database Choice\ntype: reference\nscope: project\nsource: llm_tool\nstatus: tombstone\n---\n\nPrefer the Aurora database adapter.\n",
+        )
+        .unwrap();
+        write_index(
+            &dir,
+            &[
+                ("candidate", "Candidate Database Choice", "reference"),
+                ("deleted", "Deleted Database Choice", "reference"),
+            ],
+        );
+        let options = RecallOptions {
+            limit: 8,
+            type_filter: None,
+        };
+
+        let prompt_hits =
+            recall_with_scores_from_dir_sync(&dir, "Aurora database adapter", options.clone())
+                .unwrap();
+        assert!(prompt_hits.is_empty());
+
+        let review_hits =
+            recall_with_candidates_from_dir_sync(&dir, "Aurora database adapter", options).unwrap();
+        assert_eq!(review_hits.len(), 1);
+        assert_eq!(review_hits[0].slug, "candidate");
+        assert_eq!(review_hits[0].status, MemoryStatus::Candidate);
+        assert_eq!(review_hits[0].source_kind, MemorySourceKind::ModelInference);
+        assert_eq!(read_topic_file_sync(&dir, "deleted").unwrap(), None);
+    }
+
+    #[test]
+    fn crlf_status_metadata_cannot_bypass_admission_or_deletion() {
+        let (_tmp, dir) = setup_memory_dir();
+        for status in ["candidate", "disputed", "tombstone", "unrecognized"] {
+            std::fs::write(dir.join(format!("topics/{status}.md")), format!(
+                "---\r\ntitle: Aurora adapter\r\nstatus: {status}\r\n---\r\nAurora database body\r\n"
+            )).unwrap();
+        }
+        write_index(
+            &dir,
+            &[
+                ("candidate", "Aurora adapter", "project"),
+                ("disputed", "Aurora adapter", "project"),
+                ("tombstone", "Aurora adapter", "project"),
+                ("unrecognized", "Aurora adapter", "project"),
+            ],
+        );
+        assert!(
+            recall_with_scores_from_dir_sync(&dir, "Aurora adapter", RecallOptions::default())
+                .unwrap()
+                .is_empty()
+        );
+        let review =
+            recall_with_candidates_from_dir_sync(&dir, "Aurora adapter", RecallOptions::default())
+                .unwrap();
+        assert_eq!(review.len(), 3);
+        assert!(
+            review
+                .iter()
+                .all(|hit| hit.status != MemoryStatus::Confirmed)
+        );
+        assert_eq!(read_topic_file_sync(&dir, "tombstone").unwrap(), None);
+        let candidate = read_topic_file_sync(&dir, "candidate").unwrap().unwrap();
+        assert_eq!(strip_frontmatter(&candidate), "Aurora database body\r\n");
     }
 
     #[test]

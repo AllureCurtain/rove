@@ -449,6 +449,9 @@ test("memory management, runtime health, and critical shortcuts are live", async
           memory_type: "project",
           scope: "project",
           source: "llm_tool",
+          source_kind: "model_inference",
+          source_ref: "tool_call:e2e",
+          status: "candidate",
           confidence: 0.9,
           created_at: "2026-07-26T00:00:00Z",
           updated_at: "2026-07-27T00:00:00Z",
@@ -559,6 +562,55 @@ test("memory management, runtime health, and critical shortcuts are live", async
 
   await page.keyboard.press("Control+,");
   await expect(page).toHaveURL(/\/settings\/general$/u);
+});
+
+test("candidate memory confirmation reports conflicts and preserves evidence", async ({ page }) => {
+  const workspace = createMockWorkspace();
+  const session = createMockSession();
+  const api = await installMockProductApi(page, {
+    workspaces: [workspace],
+    sessions: [session],
+    activeWorkspaceId: workspace.id,
+    activeSessionId: session.id,
+    memoryMutationFailures: 1,
+    memoryTopics: {
+      "candidate-convention": {
+        topic: {
+          slug: "candidate-convention",
+          title: "Candidate Convention",
+          layer: "durable",
+          memory_type: "project",
+          scope: "project",
+          source: "llm_tool",
+          source_kind: "model_inference",
+          source_ref: "tool_call:e2e-confirm",
+          status: "candidate",
+          confidence: 0.8,
+          created_at: "2026-07-26T00:00:00Z",
+          updated_at: "2026-07-27T00:00:00Z",
+          description: "Observed during a run",
+          metadata_truncated: false,
+        },
+        content: "Run focused integration tests.",
+        truncated: false,
+      },
+    },
+  });
+
+  await page.goto("/settings/memory");
+  await page.getByRole("button", { name: "打开", exact: true }).click();
+  await expect(page.getByLabel("主题信息")).toContainText("待确认");
+  await page.getByRole("button", { name: "确认这条记忆" }).click();
+  await expect(page.locator('.chat-error[role="alert"]')).toContainText("记忆未能确认");
+  await expect(page.getByLabel("主题信息")).toContainText("待确认");
+  await page.getByRole("button", { name: "确认这条记忆" }).click();
+  await expect(page.getByLabel("主题信息")).toContainText("已确认");
+  expect(api.memoryTopics["candidate-convention"]?.topic).toMatchObject({
+    source: "product_settings",
+    source_kind: "user_explicit",
+    status: "confirmed",
+    source_ref: "tool_call:e2e-confirm",
+  });
 });
 
 test("memory settings is explicit and does not query without a workspace", async ({

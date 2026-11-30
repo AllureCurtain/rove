@@ -2055,6 +2055,26 @@ pub enum ProductMemorySource {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProductMemoryStatus {
+    Candidate,
+    #[default]
+    Confirmed,
+    Disputed,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProductMemorySourceKind {
+    UserExplicit,
+    AgentObservation,
+    ModelInference,
+    External,
+    #[default]
+    Unknown,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ProductMemoryTopic {
     pub slug: String,
@@ -2063,6 +2083,12 @@ pub struct ProductMemoryTopic {
     pub memory_type: ProductMemoryType,
     pub scope: ProductMemoryScope,
     pub source: ProductMemorySource,
+    #[serde(default)]
+    pub source_kind: ProductMemorySourceKind,
+    #[serde(default)]
+    pub source_ref: Option<String>,
+    #[serde(default)]
+    pub status: ProductMemoryStatus,
     pub confidence: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
