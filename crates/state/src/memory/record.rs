@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::admission::{MemorySourceKind, MemoryStatus};
 use super::durable::{MemoryScope, MemoryType};
+use super::evidence::{MAX_EVIDENCE_LINKS, MAX_TOTAL_FRAGMENT_BYTES, MemoryEvidenceLink};
 use super::management::{self, ManagedMemorySource, ManagedMemoryTopicInfo};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -23,6 +24,8 @@ pub struct MemoryRecord {
     pub source: String,
     pub source_kind: MemorySourceKind,
     pub source_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence_links: Vec<MemoryEvidenceLink>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -53,6 +56,19 @@ impl MemoryRecord {
                     .and_then(|id| id.parse::<rove_foundation::CallId>().ok())
                     .is_none()
             })
+            || self.evidence_links.len() > MAX_EVIDENCE_LINKS
+            || self.evidence_links.iter().any(|link| !link.validate())
+            || self
+                .evidence_links
+                .iter()
+                .map(MemoryEvidenceLink::byte_len)
+                .sum::<usize>()
+                > MAX_TOTAL_FRAGMENT_BYTES
+            || self
+                .evidence_links
+                .windows(2)
+                .any(|links| links[0] >= links[1])
+            || (self.status == MemoryStatus::Tombstone && !self.evidence_links.is_empty())
         {
             return Err(Error::new(
                 ErrorKind::InvalidData,
@@ -74,8 +90,17 @@ impl MemoryRecord {
             .as_ref()
             .map(|value| format!("source_ref: {value}\n"))
             .unwrap_or_default();
+        let evidence = if self.evidence_links.is_empty() {
+            String::new()
+        } else {
+            // Validated link fields contain only identities, offsets and hashes.
+            format!(
+                "evidence_links: {}\n",
+                serde_json::to_string(&self.evidence_links).expect("serializable evidence links")
+            )
+        };
         format!(
-            "---\ntitle: {}\ntype: {}\nscope: {}\nsource: {}\nsource_kind: {}\n{source_ref}status: {}\nconfidence: {:.2}\ndescription: {}\nmemory_id: {}\nrevision: {}\ncreated_at: {}\nupdated_at: {}\n---\n{}",
+            "---\ntitle: {}\ntype: {}\nscope: {}\nsource: {}\nsource_kind: {}\n{source_ref}{evidence}status: {}\nconfidence: {:.2}\ndescription: {}\nmemory_id: {}\nrevision: {}\ncreated_at: {}\nupdated_at: {}\n---\n{}",
             self.title,
             self.memory_type.as_str(),
             self.scope.as_str(),

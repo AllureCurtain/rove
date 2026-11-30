@@ -54,6 +54,7 @@ def main():
 
         assert run("status")["backend"] == "markdown"
         assert run("permissions") is None
+        run("provenance", "rules", success=False)
         run("set-permissions", "--expected-revision", "0", "--automatic-recall", "true", "--tool-retrieval", "true", "--model-proposals", "true", success=False)
         before = sorted(str(path.relative_to(root)) for path in root.rglob("*"))
         assert not run("migrate")["applied"]
@@ -120,14 +121,44 @@ def main():
         assert run("set-permissions", "--expected-revision", "1", "--automatic-recall", "false", "--tool-retrieval", "false", "--model-proposals", "false", trusted=True) == session_grant
         assert not run("set-permissions", "--expected-revision", "1", "--automatic-recall", "false", "--tool-retrieval", "false", "--model-proposals", "false", "--session-retrieval", "false", trusted=True)["session_retrieval"]
         with sqlite3.connect(custom / "memory.sqlite") as connection:
-            connection.executescript("ALTER TABLE memory_permissions DROP COLUMN session_retrieval; PRAGMA user_version=2;")
+            connection.executescript("DROP TABLE memory_evidence_exclusions; ALTER TABLE memory_permissions DROP COLUMN session_retrieval; PRAGMA user_version=2;")
         assert run("migrate", trusted=True)["schema_upgrade_required"]
         run("migrate", "--apply", trusted=True)
         assert run("permissions", trusted=True) == {**initial_permissions, "revision": 2}
         checks.append("session evidence grant is independent; older CLI preserves it; v2 upgrades keep existing revision and add default deny")
 
+        provenance = run("provenance", "rules", "--limit", "20", trusted=True)
+        assert provenance["trust"] == "point_in_time_source_identity_only"
+        assert len(provenance["revisions"]) == 1
+        assert provenance["revisions"][0]["evidence_links"] == []
+        assert "Run focused tests first" not in json.dumps(provenance)
+        assert "Rules" not in json.dumps(provenance)
+        assert run("provenance", "missing", trusted=True)["revisions"] == []
+        for limit in ["0", "21", "-1"]:
+            run("provenance", "rules", "--limit", limit, trusted=True, success=False)
+        run("provenance", "../rules", trusted=True, success=False)
+        checks.append("operator provenance is bounded, excludes topic/source text and refuses unsafe slugs")
+
+        before_grants = run("set-permissions", "--expected-revision", "2", "--automatic-recall", "true", "--tool-retrieval", "true", "--model-proposals", "true", "--session-retrieval", "true", trusted=True)
+        before_epoch = run("status", trusted=True)["status"]["epoch"]
         with sqlite3.connect(custom / "memory.sqlite") as connection:
-            connection.executescript("DROP TABLE memory_permissions; PRAGMA user_version=1;")
+            before_payload = connection.execute("SELECT payload FROM memory_versions").fetchall()
+            connection.executescript("DROP TABLE memory_evidence_exclusions; PRAGMA user_version=3;")
+        before_upgrade = (custom / "memory.sqlite").read_bytes()
+        run("provenance", "rules", trusted=True, success=False)
+        assert run("migrate", trusted=True)["schema_upgrade_required"]
+        assert (custom / "memory.sqlite").read_bytes() == before_upgrade
+        run("migrate", "--apply", trusted=True)
+        assert run("permissions", trusted=True) == before_grants
+        assert run("status", trusted=True)["status"]["epoch"] == before_epoch
+        assert run("status", trusted=True)["status"]["schema_version"] == 4
+        with sqlite3.connect(custom / "memory.sqlite") as connection:
+            assert connection.execute("SELECT payload FROM memory_versions").fetchall() == before_payload
+        assert run("provenance", "rules", trusted=True) == provenance
+        checks.append("explicit version-3 upgrade preserves all purposes, revision, epoch, payload bytes and provenance")
+
+        with sqlite3.connect(custom / "memory.sqlite") as connection:
+            connection.executescript("DROP TABLE memory_evidence_exclusions; DROP TABLE memory_permissions; PRAGMA user_version=1;")
         before_upgrade = (custom / "memory.sqlite").read_bytes()
         run("permissions", trusted=True, success=False)
         assert run("migrate", trusted=True)["schema_upgrade_required"]

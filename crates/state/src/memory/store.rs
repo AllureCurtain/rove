@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 
 use super::admission::{MemorySourceKind, MemoryStatus};
 use super::durable::{self, MemoryScope, MemoryType, RecallHit, RecallOptions};
+use super::evidence::MemoryEvidenceLink;
 use super::management::{self, ManagedMemoryTopicWrite};
 use super::permissions::MemoryPurpose;
 use super::record::MemoryRecord;
@@ -281,7 +282,12 @@ impl MemoryStore {
                 "memory topic does not exist",
             ));
         }
-        let record = record_from_write(
+        let evidence_links = existing
+            .as_ref()
+            .filter(|current| current.content == topic.content)
+            .map(|current| current.evidence_links.clone())
+            .unwrap_or_default();
+        let mut record = record_from_write(
             topic,
             existing.as_ref(),
             MemoryStatus::Confirmed,
@@ -291,6 +297,7 @@ impl MemoryStore {
                 .as_ref()
                 .and_then(|record| record.source_ref.clone()),
         );
+        record.evidence_links = evidence_links;
         self.commit_record(record)
     }
 
@@ -299,7 +306,19 @@ impl MemoryStore {
         topic: ManagedMemoryTopicWrite,
         source_ref: String,
     ) -> std::io::Result<MemoryRecord> {
+        self.propose_with_evidence(topic, source_ref, Vec::new())
+    }
+
+    pub(crate) fn propose_with_evidence(
+        &mut self,
+        topic: ManagedMemoryTopicWrite,
+        source_ref: String,
+        evidence_links: Vec<MemoryEvidenceLink>,
+    ) -> std::io::Result<MemoryRecord> {
         self.require_purpose(MemoryPurpose::ModelProposals)?;
+        if !evidence_links.is_empty() {
+            self.require_purpose(MemoryPurpose::SessionRetrieval)?;
+        }
         management::validate_memory_topic_write(&topic)?;
         // Invocation identity is global across topics and survives later edits.
         // Retrying an older successful invocation must never roll a topic back.
@@ -309,7 +328,10 @@ impl MemoryStore {
         ).optional().map_err(database_error)?;
         if let Some(prior) = prior {
             let prior = decode_record(&prior)?;
-            if prior.slug == topic.slug && same_topic(&prior, &topic) {
+            if prior.slug == topic.slug
+                && same_topic(&prior, &topic)
+                && prior.evidence_links == evidence_links
+            {
                 return Ok(prior);
             }
             return Err(Error::new(
@@ -326,7 +348,7 @@ impl MemoryStore {
                 "only candidate memory topics may be updated by a model; confirmed and deleted topics are protected",
             ));
         }
-        let record = record_from_write(
+        let mut record = record_from_write(
             topic,
             existing.as_ref(),
             MemoryStatus::Candidate,
@@ -334,6 +356,7 @@ impl MemoryStore {
             MemorySourceKind::ModelInference,
             Some(source_ref),
         );
+        record.evidence_links = evidence_links;
         self.commit_record(record)
     }
 
@@ -390,6 +413,21 @@ impl MemoryStore {
                 "memory evidence was previously deleted",
             ));
         }
+        for link in &record.evidence_links {
+            let excluded: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM memory_evidence_exclusions WHERE value=?1)",
+                    [link.exclusion_key()],
+                    |row| row.get(0),
+                )
+                .map_err(database_error)?;
+            if excluded {
+                return Err(Error::new(
+                    ErrorKind::PermissionDenied,
+                    "linked session evidence was previously deleted from memory",
+                ));
+            }
+        }
         tx.execute(
             "UPDATE memory_versions SET replaced_at=?2 WHERE memory_id=?1 AND replaced_at IS NULL",
             params![record.id, record.updated_at],
@@ -426,6 +464,13 @@ impl MemoryStore {
         };
         for payload in history {
             let previous = decode_record(&payload)?;
+            for link in &previous.evidence_links {
+                tx.execute(
+                    "INSERT OR IGNORE INTO memory_evidence_exclusions(value) VALUES(?1)",
+                    [link.exclusion_key()],
+                )
+                .map_err(database_error)?;
+            }
             tx.execute(
                 "INSERT OR IGNORE INTO memory_exclusions(value) VALUES(?1)",
                 [content_identity(&previous.content)],
@@ -446,6 +491,7 @@ impl MemoryStore {
         record.description.clear();
         record.content.clear();
         record.source_ref = None;
+        record.evidence_links.clear();
         record.source = "unknown".into();
         record.source_kind = MemorySourceKind::Unknown;
         tx.execute(
@@ -844,6 +890,7 @@ fn import_records(directory: &Path) -> std::io::Result<Vec<(PathBuf, String, Mem
             id: ulid::Ulid::new().to_string(),
             slug: slug.to_string(),
             revision: 1,
+            evidence_links: Vec::new(),
             title: if status == MemoryStatus::Tombstone {
                 String::new()
             } else {
@@ -986,6 +1033,7 @@ fn record_from_write(
         source: source.into(),
         source_kind,
         source_ref,
+        evidence_links: Vec::new(),
     }
 }
 

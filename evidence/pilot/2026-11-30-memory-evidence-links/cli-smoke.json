@@ -1,0 +1,18 @@
+{
+  "passed": [
+    "read-only preview",
+    "two-process apply is idempotent; views repair",
+    "purpose grants are operator-owned and stale revisions cannot undo changes",
+    "revocation and no-op epochs persist; concurrent operator writes use revision CAS",
+    "missing database cannot fall back to Markdown",
+    "explicit project trust selects the runtime memory directory",
+    "session evidence grant is independent; older CLI preserves it; v2 upgrades keep existing revision and add default deny",
+    "operator provenance is bounded, excludes topic/source text and refuses unsafe slugs",
+    "explicit version-3 upgrade preserves all purposes, revision, epoch, payload bytes and provenance",
+    "version-1 upgrade is explicit, preview is read-only, and new grants default off",
+    "explicit apply recovers an interruption before schema creation without enabling grants",
+    "parent-segment path cannot activate a different runtime store",
+    "nonexistent destination cannot escape via symlink ancestor"
+  ],
+  "all_fixtures_removed": true
+}

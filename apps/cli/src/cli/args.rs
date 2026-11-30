@@ -131,6 +131,12 @@ pub enum Command {
 
 #[derive(Clone, Debug, Subcommand)]
 pub enum MemoryCommand {
+    /// Inspect revision provenance without returning memory or source text (SQLite only).
+    Provenance {
+        topic: String,
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=20))]
+        limit: u8,
+    },
     /// Inspect workspace memory permissions (SQLite only).
     Permissions,
     /// Replace workspace permissions using the inspected revision (operator only).

@@ -16,6 +16,7 @@ use rove_state::memory::durable::{
     MemoryScope, MemoryType, RecallOptions, parse_frontmatter, read_topic_for_model_sync,
     recall_with_candidates_from_dir_sync,
 };
+use rove_state::memory::evidence::{MAX_EVIDENCE_LINKS, MemoryEvidenceInput};
 use rove_state::memory::management::ManagedMemoryTopicWrite;
 use rove_state::memory::management::{
     PRODUCT_MEMORY_CONTENT_LIMIT_BYTES, checked_topic_file, is_valid_memory_topic_slug,
@@ -23,6 +24,7 @@ use rove_state::memory::management::{
     recover_interrupted_topic_replacements, write_memory_index_unlocked,
 };
 use rove_state::memory::store::{self, MemoryStore};
+use rove_state::state::session_evidence::SessionEvidenceSource;
 
 const MAX_MEMORY_INDEX_LINES: usize = 200;
 const MAX_MEMORY_INDEX_BYTES: usize = 25_000;
@@ -51,7 +53,7 @@ impl Tool for SaveMemoryTool {
     fn schema(&self) -> ToolDescriptor {
         ToolDescriptor {
             name: "save_memory".to_string(),
-            description: "Propose a durable memory entry for user confirmation in Settings > Memory. Proposals are candidates and do not enter automatic prompt recall. Existing confirmed, disputed, or deleted topics cannot be overwritten."
+            description: "Propose a durable memory entry for user confirmation in Settings > Memory. Proposals are candidates and do not enter automatic prompt recall. Optional evidence links select exact UTF-8 byte fragments from current-session search/read results; both session retrieval and proposals must be authorized. Links establish source identity, not truth or user confirmation. Existing confirmed, disputed, or deleted topics cannot be overwritten."
                 .to_string(),
             parameters: serde_json::json!({
                 "type": "object",
@@ -81,6 +83,20 @@ impl Tool for SaveMemoryTool {
                         "maximum": 1.0,
                         "default": 0.7,
                         "description": "Confidence score 0.0-1.0 for this memory entry"
+                    },
+                    "evidence": {
+                        "type": "array", "minItems": 1, "maxItems": 8,
+                        "description": "Optional current-session provenance. Up to 16 KiB in total; no source text is copied. Copy source_ref, offset, text_sha256 and length (end minus offset) from an exact session_search/session_read window of up to 4096 bytes.",
+                        "items": {
+                            "type": "object", "additionalProperties": false,
+                            "properties": {
+                                "source_ref": {"type":"string", "minLength":1, "maxLength":120},
+                                "offset": {"type":"integer", "minimum":0, "maximum":65536, "default":0},
+                                "length": {"type":"integer", "minimum":1, "maximum":4096},
+                                "text_sha256": {"type":"string", "minLength":64, "maxLength":64, "description":"Lowercase SHA-256 copied from the exact redacted window"}
+                            },
+                            "required": ["source_ref", "length", "text_sha256"]
+                        }
                     }
                 },
                 "required": ["topic", "content", "type"]
@@ -115,6 +131,24 @@ impl Tool for SaveMemoryTool {
             .clamp(0.0, 1.0);
 
         let memory_dir = memory_dir(ctx)?;
+        let evidence = match args.get("evidence") {
+            None => None,
+            Some(value) => {
+                if !value
+                    .as_array()
+                    .is_some_and(|items| (1..=MAX_EVIDENCE_LINKS).contains(&items.len()))
+                {
+                    return Err(invalid_evidence());
+                }
+                let fragments: Vec<MemoryEvidenceInput> =
+                    serde_json::from_value(value.clone()).map_err(|_| invalid_evidence())?;
+                if fragments.is_empty() || fragments.len() > MAX_EVIDENCE_LINKS {
+                    return Err(invalid_evidence());
+                }
+                Some((crate::session_evidence::source(ctx)?, fragments))
+            }
+        };
+        let has_evidence = evidence.is_some();
         let now = Utc::now().to_rfc3339();
         let saved_slug = slug.clone();
         let source_ref = format!("tool_call:{}", ctx.call_id);
@@ -130,12 +164,19 @@ impl Tool for SaveMemoryTool {
                     now: &now,
                     source_ref: &source_ref,
                     content: &content,
+                    evidence,
                 },
             )
         })
         .await
         .map_err(memory_task_failed)?
-        .map_err(execution_failed)?;
+        .map_err(|error| {
+            if has_evidence {
+                crate::session_evidence::map_error(error)
+            } else {
+                execution_failed(error)
+            }
+        })?;
 
         Ok(ToolOutput::text(format!("saved memory: {slug}")))
     }
@@ -372,9 +413,32 @@ struct MemoryTopicWrite<'a> {
     now: &'a str,
     source_ref: &'a str,
     content: &'a str,
+    evidence: Option<(SessionEvidenceSource, Vec<MemoryEvidenceInput>)>,
 }
 
 fn save_memory_topic_sync(memory_dir: &Path, topic: MemoryTopicWrite<'_>) -> std::io::Result<()> {
+    if let Some((source, fragments)) = &topic.evidence {
+        if !source.matches_memory_directory(memory_dir) {
+            return Err(std::io::Error::new(
+                ErrorKind::PermissionDenied,
+                "memory evidence authority mismatch",
+            ));
+        }
+        source.propose_memory(
+            ManagedMemoryTopicWrite {
+                slug: topic.slug.into(),
+                title: topic.title.into(),
+                memory_type: topic.memory_type,
+                scope: topic.scope,
+                confidence: topic.confidence,
+                description: String::new(),
+                content: topic.content.into(),
+            },
+            topic.source_ref.into(),
+            fragments,
+        )?;
+        return Ok(());
+    }
     let _guard = management_guard()?;
     if store::sqlite_memory_enabled(memory_dir)? {
         MemoryStore::open(memory_dir)?.propose(
@@ -470,6 +534,12 @@ fn save_memory_topic_sync(memory_dir: &Path, topic: MemoryTopicWrite<'_>) -> std
     )?;
 
     rebuild_memory_index_unlocked(memory_dir)
+}
+
+fn invalid_evidence() -> ToolError {
+    ToolError::InvalidInput {
+        reason: "invalid memory evidence fragments or budget".into(),
+    }
 }
 
 fn rebuild_memory_index_sync(memory_dir: &Path) -> std::io::Result<()> {
@@ -866,6 +936,7 @@ mod tests {
                     now: "2026-07-27T00:00:00Z",
                     source_ref: "tool_call:test",
                     content: "writers serialize through one guard",
+                    evidence: None,
                 },
             )
         });

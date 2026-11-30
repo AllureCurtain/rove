@@ -9,8 +9,11 @@ use sha2::{Digest, Sha256};
 
 use super::index::{RunIndexRecord, StateIndex};
 use super::trace::TraceLine;
+use crate::memory::evidence::{self, MemoryEvidenceInput, MemoryEvidenceLink};
 use crate::memory::management;
+use crate::memory::management::ManagedMemoryTopicWrite;
 use crate::memory::permissions::MemoryPurpose;
+use crate::memory::record::MemoryRecord;
 use crate::memory::store::{self, MemoryStore};
 use rove_core::history::HistoryItem;
 use rove_foundation::boundary;
@@ -44,6 +47,7 @@ pub struct EvidenceExcerpt {
     pub source_ref: String,
     pub role: &'static str,
     pub text: String,
+    pub text_sha256: String,
     pub offset: usize,
     pub end: usize,
     pub total_bytes: usize,
@@ -89,6 +93,71 @@ impl SessionEvidenceSource {
 
     pub fn matches_workspace(&self, workspace: &Workspace) -> bool {
         self.workspace.root == workspace.root && self.workspace.state_dir == workspace.state_dir
+    }
+
+    pub fn matches_memory_directory(&self, directory: &std::path::Path) -> bool {
+        self.memory_directory == directory
+    }
+
+    /// Validate exact redacted windows and commit a candidate under one grant barrier.
+    pub fn propose_memory(
+        &self,
+        topic: ManagedMemoryTopicWrite,
+        invocation: String,
+        fragments: &[MemoryEvidenceInput],
+    ) -> std::io::Result<MemoryRecord> {
+        evidence::validate_inputs(fragments)?;
+        let _guard = management::management_guard()?;
+        let mut store = self.authorize()?;
+        store.require_purpose(MemoryPurpose::ModelProposals)?;
+        let index = self.index()?;
+        self.verify_current(&index)?;
+        let mut windows = std::collections::HashMap::new();
+        let mut budget = MAX_RECORDS;
+        let mut links = Vec::new();
+        for fragment in fragments {
+            let (run_id, _) = parse_reference(&fragment.source_ref)?;
+            if let std::collections::hash_map::Entry::Vacant(entry) = windows.entry(run_id) {
+                let record = index
+                    .session_evidence_runs(self.session_id, Some(run_id), 1)?
+                    .pop()
+                    .ok_or_else(unavailable)?;
+                entry.insert(self.window(&record, &mut budget)?);
+            }
+            let message = windows[&run_id]
+                .messages
+                .iter()
+                .find(|message| message.source_ref == fragment.source_ref)
+                .ok_or_else(unavailable)?;
+            let end = fragment.offset + fragment.length;
+            let text = message
+                .text
+                .get(fragment.offset..end)
+                .filter(|text| !text.trim().is_empty())
+                .ok_or_else(|| {
+                    Error::new(ErrorKind::InvalidInput, "invalid UTF-8 evidence fragment")
+                })?;
+            if format!("{:x}", Sha256::digest(text.as_bytes())) != fragment.text_sha256 {
+                return Err(unavailable());
+            }
+            links.push(MemoryEvidenceLink::verified(
+                self.session_id,
+                message.source_ref.clone(),
+                fragment.offset,
+                text,
+                message.role,
+            ));
+        }
+        links.sort();
+        if links.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "duplicate evidence fragment",
+            ));
+        }
+        // The store barrier remains held from grant checks through publication.
+        // A link records this validation, not permission for a later source read.
+        store.propose_with_evidence(topic, invocation, links)
     }
 
     pub fn search(&self, query: &str, limit: usize) -> std::io::Result<EvidenceSearch> {
@@ -357,6 +426,7 @@ impl EvidenceMessage {
             source_ref: self.source_ref,
             role: self.role,
             text: self.text[offset..end].to_string(),
+            text_sha256: format!("{:x}", Sha256::digest(&self.text.as_bytes()[offset..end])),
             offset,
             end,
             total_bytes: self.text.len(),
@@ -365,7 +435,7 @@ impl EvidenceMessage {
     }
 }
 
-fn parse_reference(reference: &str) -> std::io::Result<(RunId, u64)> {
+pub(crate) fn parse_reference(reference: &str) -> std::io::Result<(RunId, u64)> {
     if reference.len() > 120 {
         return Err(unavailable());
     }
@@ -402,3 +472,7 @@ fn unavailable() -> Error {
 #[cfg(test)]
 #[path = "session_evidence_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "session_memory_tests.rs"]
+mod memory_tests;

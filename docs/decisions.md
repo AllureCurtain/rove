@@ -2,6 +2,14 @@
 
 New decisions go on top. Do not delete overturned decisions; mark them "superseded" and note which entry replaced them.
 
+## 2026-11-30 Memory provenance links validate exact redacted session windows
+
+- Status: experimental, independently reviewed on `feature/memory-evidence-links`, stacked on #144; keep the series isolated pending owner review.
+- Decision: optional bounded `save_memory.evidence` attaches current-session source identities and exact UTF-8 ranges to candidate revisions. The existing Engine-bound source rechecks both proposal and session-retrieval purposes, trace header/record identity, and a copied redacted-window hash while retaining one memory barrier through the commit. No quote payload, model-selected scope authority, implicit confirmation, additional Engine, provider format, purpose or dependency is introduced. Search/read return window hashes so a model can copy a proof of which redacted bytes it selected; the hash is not a permission token.
+- Revision semantics: links describe point-in-time source identity, not whether a statement is true or semantically supported. Existing invocation replay compares normalized link sets; unlinked model revisions and human body edits clear current links, while unchanged-body confirmation preserves them. Old revisions retain their own provenance. The new operator `memory provenance` command emits only bounded revision/link metadata and never follows a source.
+- Erasure: schema version 4 adds a dedicated source-exclusion hash table and explicitly upgrades version 3 without changing existing grants, permission revision, memory epoch or payload bytes. The version gate prevents older code from silently ignoring the new deletion contract. Topic deletion erases current/history link metadata and blocks future writes linked to any source message in those revisions, in the same transaction as existing body/invocation exclusions, FTS cleanup and view obligations. A whole message is excluded even when a later proposal changes offsets or paraphrases its body.
+- Limits: ordinary unlinked proposals retain existing behavior; this does not detect unlinked paraphrases, cascade existing sibling memories, erase independent traces/contexts/backups, authorize cross-session traversal, or provide a full derivation graph or worker. Bounded tail eviction and redaction changes can invalidate links for a retry; fail closed and fetch a fresh window. Settings/API continue to review memory content; link inspection is through the operator CLI and existing Markdown/tool reads.
+
 ## 2026-11-30 Model session evidence is an independent, current-session purpose
 
 - Status: experimental, independently reviewed on `feature/memory-session-search`, stacked on the purpose-grant stage; keep isolated pending owner review.

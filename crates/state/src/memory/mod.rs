@@ -2,6 +2,7 @@
 
 pub mod admission;
 pub mod durable;
+pub mod evidence;
 pub mod layered;
 pub mod management;
 pub mod paths;

@@ -22,6 +22,12 @@ pub fn run(cwd: Option<String>, trust_project: bool, command: MemoryCommand) -> 
     )?;
     let directory = resolved_directory(&workspace, &config)?;
     let report = match command {
+        MemoryCommand::Provenance { topic, limit } => {
+            serde_json::json!({
+                "revisions": read_provenance(&directory, &topic, limit)?,
+                "trust": "point_in_time_source_identity_only"
+            })
+        }
         MemoryCommand::Permissions => {
             serde_json::to_value(permissions::read_permissions(&directory)?)?
         }
@@ -65,6 +71,35 @@ pub fn run(cwd: Option<String>, trust_project: bool, command: MemoryCommand) -> 
     Ok(())
 }
 
+fn read_provenance(
+    directory: &std::path::Path,
+    topic: &str,
+    limit: u8,
+) -> anyhow::Result<Vec<serde_json::Value>> {
+    if !(1..=20).contains(&limit) {
+        anyhow::bail!("memory provenance limit must be between 1 and 20");
+    }
+    let _guard = management::management_guard()?;
+    if !store::sqlite_memory_enabled(directory)? {
+        anyhow::bail!("memory provenance requires an explicitly migrated SQLite store");
+    }
+    let store = MemoryStore::open(directory)?;
+    Ok(store
+        .history(topic, usize::from(limit))?
+        .into_iter()
+        .map(|record| {
+            serde_json::json!({
+                "memory_id": record.id,
+                "revision": record.revision,
+                "status": record.status,
+                "source_kind": record.source_kind,
+                "source_ref": record.source_ref,
+                "evidence_links": record.evidence_links,
+            })
+        })
+        .collect())
+}
+
 fn resolved_directory(workspace: &Workspace, config: &AppConfig) -> anyhow::Result<PathBuf> {
     let directory = config.memory_durable_dir();
     // The runtime keeps the configured path. Normalizing `missing/../memory`
@@ -91,6 +126,68 @@ fn resolved_directory(workspace: &Workspace, config: &AppConfig) -> anyhow::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provenance_command_is_bounded_and_operator_reads_never_return_topic_text() {
+        use clap::Parser;
+        use rove_state::memory::durable::{MemoryScope, MemoryType};
+        use rove_state::memory::management::ManagedMemoryTopicWrite;
+
+        for limit in ["0", "21", "-1", "256"] {
+            assert!(
+                super::super::args::Args::try_parse_from([
+                    "rove",
+                    "memory",
+                    "provenance",
+                    "database",
+                    "--limit",
+                    limit
+                ])
+                .is_err()
+            );
+        }
+        assert!(
+            super::super::args::Args::try_parse_from(["rove", "memory", "provenance", "database"])
+                .is_ok()
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("memory");
+        assert!(read_provenance(&directory, "database", 1).is_err());
+        assert!(!directory.exists());
+        store::migrate_memory(&directory, true).unwrap();
+        MemoryStore::open(&directory)
+            .unwrap()
+            .write_user(
+                ManagedMemoryTopicWrite {
+                    slug: "database".into(),
+                    title: "Title must stay private".into(),
+                    memory_type: MemoryType::Project,
+                    scope: MemoryScope::Project,
+                    confidence: 0.8,
+                    description: "Description must stay private".into(),
+                    content: "Body must stay private".into(),
+                },
+                true,
+                None,
+            )
+            .unwrap();
+        let result = read_provenance(&directory, "database", 20).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0]["revision"], 1);
+        assert_eq!(result[0]["evidence_links"], serde_json::json!([]));
+        assert!(!serde_json::to_string(&result).unwrap().contains("private"));
+        assert!(read_provenance(&directory, "../database", 1).is_err());
+        assert!(read_provenance(&directory, "database", 0).is_err());
+        MemoryStore::open(&directory)
+            .unwrap()
+            .delete("database")
+            .unwrap();
+        assert!(
+            read_provenance(&directory, "database", 20)
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[cfg(unix)]
     #[test]

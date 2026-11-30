@@ -1,6 +1,6 @@
 # Memory subsystem: admission foundation and research plan
 
-Updated: 2026-11-30. Experimental branches: `feature/memory-subsystem` (foundation), `feature/memory-sqlite` (stacked storage stage), `feature/memory-permissions` (stacked purpose grants), `feature/memory-session-search` (current-session evidence).
+Updated: 2026-11-30. Experimental branches: `feature/memory-subsystem` (foundation), `feature/memory-sqlite` (stacked storage stage), `feature/memory-permissions` (stacked purpose grants), `feature/memory-session-search` (current-session evidence), `feature/memory-evidence-links` (revision provenance).
 Keep this work isolated; it has not been approved for merging into `main`.
 
 ## Implemented boundary
@@ -39,16 +39,28 @@ Only user/assistant message `content` is projected. System/tool messages, thinki
 
 Bounds per search: 4,096 UTF-8 query bytes, 64 whitespace-separated case-insensitive substring terms (AND), 1–20 hits (default 8), 768-byte excerpts, at most 32 recent session runs, 256 KiB of tail data per run plus an 8 KiB identity header, and 8,192 records across the scan. Records over 128 KiB and messages over 64 KiB before or after redaction are omitted. Partial/omitted/corrupt tails, unavailable older runs and result/scan limits set `partial`; empty partial results never establish absence. Reads use the same bounded tail and return at most 16 KiB (default 4 KiB), with UTF-8 byte offsets and `end` for continuation. No full-session completeness, cross-session search, worker, semantic ranking or loaded-context erasure is claimed.
 
+## Evidence-linked candidates
+
+The next stacked stage adds optional `save_memory.evidence` fragments. Each is copied from an exact `session_search`/`session_read` window: `{source_ref, offset, length: end - offset, text_sha256}`. Search and read now include the SHA-256 of their redacted window. Use `session_read` to select a smaller window when necessary. At most eight fragments, 4,096 bytes each and 16,384 bytes total are accepted; both ends must be UTF-8 boundaries, empty/whitespace fragments and duplicates are refused. Source reads retain the existing trace-tail/record bounds, with one shared 8,192-record budget and at most eight run windows per proposal.
+
+The host-bound source validates current session, run/header identity, canonical trace record hash and exact redacted-window hash under the same cross-process memory barrier as both purpose checks and the candidate commit. Changed redaction requires a fresh window even if trace bytes did not change. Models supply no session, role, path, workspace or permission. Source-less embeddings and inline delegates cannot attach links. Legacy Markdown refuses linked saves without activation or fallback. Unlinked proposals retain existing behavior.
+
+`MemoryRecord.evidence_links` stores only validated session/source identities, byte ranges, source role and redacted fragment hashes, not quoted source text. Candidate status and `model_inference` remain unchanged even for a user-authored source. A link attests source identity at proposal time, not semantic support, truth, human confirmation or permission for a later source read. Invocation retries compare the link set and never roll back newer revisions; they still require fresh grants and available evidence. An unchanged-body user confirmation retains links; editing the body clears the latest links. A new unlinked model revision also clears its latest links. Prior revisions retain their own provenance until deletion.
+
+Memory schema version 4 adds dedicated source-exclusion hashes and requires explicit `memory migrate --apply`; a version-3 upgrade preserves all grants, their revision, the memory epoch and existing record bytes. Older binaries must not open the upgraded store. Deletion clears links with all revision payloads and atomically excludes every linked message from the topic's history. Fresh writes cannot attach any fragment of those same source records, even with a different range, slug or paraphrased body. This conservative exclusion covers a whole message, not just the selected fragment. Only hashes remain in the exclusion table. Independent trace evidence is retained, and existing sibling memories are not cascaded or removed from loaded context. Paraphrases submitted without links, rewritten/re-recorded traces, other derivations and worker races remain future work.
+
+Inspect metadata without returning memory or source text using `rove -C /path/to/workspace memory provenance <topic> --limit 20` (default one revision, maximum 20). This operator-only path needs no model-purpose grant and cannot fetch a source. Deleted or missing topics return no revisions. `read_memory` and derived topic Markdown include link metadata; Settings confirmation still reviews topic content. No Product API field or UI redesign is introduced.
+
 ## Coverage of the nine sections
 
 | Article section | Implemented or reused | Work still required |
 | --- | --- | --- |
 | 1. Admission | Model proposals, four lifecycle states, source categories, validated invocation reference, existing secret/transient rejection; proposal purpose grant | Authorized structured extraction; richer independent evidence and quality rules |
-| 2. Hierarchy | Existing working/session/durable layers, bounded navigation/recall, full-topic reads | Explicit L0/L1/L2 contracts and token budgets, evidence links and progressive L2 loading |
+| 2. Hierarchy | Existing working/session/durable layers, bounded navigation/recall, full-topic reads and revision-bound evidence links | Explicit L0/L1/L2 contracts and token budgets, progressive L2 loading |
 | 3. Dual-path writing | Synchronous user CRUD/confirmation, CAS; opt-in SQLite identities/revisions, transactions and invocation replay protection | Async extraction, fact-conflict relations, frozen snapshots and correction stream |
 | 4. Active retrieval | Bounded `memory_search`/`read_memory` plus authorized current-session `session_search`/`session_read`; legacy lexical ranking or opt-in CJK FTS5/BM25 with current-state/revision filtering and separate confidence | Richer structured lookup, cross-session consent design, optional embedding evaluation and RRF |
 | 5. Dreaming | Existing deterministic session summary hook | Persistent outbox/worker/cursors, consolidation/reflection/promotion/demotion, derivation graph and feedback-loop prevention |
-| 6. Temporal/forgetting | Timestamps, recorded revisions; tombstones, revision-body erasure and exact body/invocation exclusions in SQLite | Bitemporal valid-time facts, supersedes/invalidation, fragment/derivation-aware exclusion, context cleanup and worker races |
+| 6. Temporal/forgetting | Timestamps, recorded revisions and point-in-time evidence links; tombstones, revision-body erasure and exact body/invocation/linked-message exclusions in SQLite | Bitemporal valid-time facts, supersedes/invalidation, fragment/derivation-aware exclusion, context cleanup and worker races |
 | 7. Governance | Workspace boundary, Project Trust, tool capabilities/approvals; revisioned automatic-recall, model-retrieval, proposal and current-session evidence grants; revocation gates later controlled operations | Enforced User/Agent/Project/Team and session identities, removal from already loaded messages/summaries/tool results before the next model call |
 | 8. Procedures | Existing Procedure Catalog, trust/risk controls and run snapshots | Evidence-backed skill extraction/review/promotion, SQLite effective-version authority linked to Git |
 | 9. Storage | Explicit SQLite authority migration, derived Markdown, FTS5/BM25, transactional view outbox; legacy file mode retained | Automatic worker, optional semantic retrieval and RRF |
@@ -67,8 +79,8 @@ The admission foundation introduced no schema migration. The stacked storage sta
 
 ## Next implementation stages
 
-1. SQLite storage stage adds identities/revisions and view repair; purpose grants are now in place. Next specify evidence fragments, enforced scope identities and derivation-aware revocation epochs. Keep StateIndex and ProductStore responsibilities explicit.
-2. Current-session evidence retrieval is implemented; next design cross-session consent, evidence-to-memory derivations and removal from already loaded context on revocation. Add quality/latency/cost fixtures before choosing optional semantic retrieval.
+1. SQLite storage stage adds identities/revisions and view repair; purpose grants are now in place. Evidence fragments are now linked at admission. Next specify enforced scope identities and derivation-aware revocation epochs. Keep StateIndex and ProductStore responsibilities explicit.
+2. Current-session evidence retrieval is implemented; next design cross-session consent, broader derivation relations and removal from already loaded context on revocation. Add quality/latency/cost fixtures before choosing optional semantic retrieval.
 3. Add an outbox and worker using the existing Engine for model work. Commit memory changes/jobs together; test idempotency, crash windows, deletion races and feedback loops.
 4. Add temporal facts, derivation-aware erasure and active-context invalidation before claiming immediate revocation across all surfaces.
 5. Evaluate skill promotion against the current Procedure Catalog.
@@ -93,3 +105,5 @@ Admission-foundation checks, browser observations and review fixes are recorded 
 Storage-stage validation, review findings and remaining local test failures: `evidence/pilot/2026-11-30-memory-sqlite/VALIDATION.md`.
 
 Purpose-grant validation, migration recovery and workspace-switch review fixes: `evidence/pilot/2026-11-30-memory-permissions/VALIDATION.md`.
+
+Evidence-link validation and independent review: `evidence/pilot/2026-11-30-memory-evidence-links/VALIDATION.md`.
