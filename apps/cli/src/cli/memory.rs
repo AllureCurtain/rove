@@ -76,15 +76,22 @@ pub fn run(cwd: Option<String>, trust_project: bool, command: MemoryCommand) -> 
             if !store::sqlite_memory_enabled(&directory)? {
                 anyhow::bail!("memory worker requires an explicitly migrated SQLite store");
             }
-            let mut store = MemoryStore::open(&directory)?;
-            let redriven = redrive_dead
-                .then(|| store.redrive_dead_jobs())
-                .transpose()?;
-            let report = store.worker_pass()?;
+            // The deterministic pass owns one short-lived handle; extraction
+            // opens its own per phase so the cross-process barrier never
+            // outlives a provider call.
+            let (redriven, report) = {
+                let mut store = MemoryStore::open(&directory)?;
+                let redriven = redrive_dead
+                    .then(|| store.redrive_dead_jobs())
+                    .transpose()?;
+                let report = store.worker_pass()?;
+                (redriven, report)
+            };
             let index = rove_state::state::index::StateIndex::new(&workspace.state_dir);
             let extraction = rove_app_bootstrap::memory_extraction::run_extraction_cycle(
-                &mut store, &workspace, &index, &config,
+                &directory, &workspace, &index, &config,
             )?;
+            let store = MemoryStore::open(&directory)?;
             serde_json::json!({
                 "pass": report,
                 "redriven_dead": redriven,

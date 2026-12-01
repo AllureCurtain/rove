@@ -80,13 +80,13 @@ Rust tests use this machine's shared cargo target at
 | --- | --- |
 | `cargo test -p rove-state --lib` | 232 passed, 2 failed — both are `state::index::tests::external_commit_guard_*`, unchanged pre-existing environment failures that fail identically on the main checkout (`SQLITE_CANTOPEN_SYMLINK` through macOS `/var`→`/private/var`); verified by running the same tests in `/Users/yao/dev/projects/rove` |
 | `cargo test -p rove-integration-tests` | 216 + 320 + 1 passed, 0 failed (includes session-evidence, memory, API-contract, OpenAPI-snapshot and workspace-architecture contracts) |
-| `cargo test -p rove-api -p rove-cli -p rove-app-bootstrap -p rove-state` | all suites pass; one flaky `config::tests::project_config_rejects_provider_options` failure under parallel batch load passed on isolated and full-suite re-run (environment-variable contention, unchanged test) |
+| `cargo test -p rove-api -p rove-cli -p rove-app-bootstrap -p rove-state` | all memory-relevant suites pass; two TUI redrive tests (`tui_launch_starts_a_successor_claim_*`, `tui_launch_drains_a_queued_successor_*`) fail identically on the unmodified main checkout at `53e82a2` — pre-existing failures unrelated to the memory series, verified by reproduction in `/Users/yao/dev/projects/rove` |
 | `cargo fmt --all --check` / `cargo clippy --workspace --all-targets -- -D warnings` | clean |
 | `python3 scripts/memory-sqlite-smoke.py` (built CLI) | all checks pass, including updated v6 migration fixtures: v3 upgrade preserves pre-existing grants while new purposes default deny, v1/v2 fixtures reconstruct columns correctly |
 | `pnpm typecheck` + `pnpm test` (apps/web) | typecheck clean; 1264/1264 tests pass |
 | `pnpm playwright test tests/e2e/settings.spec.ts` | 14/14 pass (memory permissions UI with the fifth grant) |
 | OpenAPI snapshot | regenerated with `ROVE_UPDATE_OPENAPI=1`; `background_extraction` present in both permission schema and update request |
-| 13 new extraction regression tests | forward-only watermark, cursor halt/catch-up across in-flight blockers, verbatim commit, forged/paraphrased/repeated fragment refusal, malformed-output retry-then-dead-letter, grant revocation cascade + execution-time fence, exact-content dedup, overlap refusal (cross-run and same-batch), in-flight requeue without budget spend, empty-transcript completion, provider-failure backoff |
+| 19 extraction regression tests (expanded after review) | forward-only watermark, in-flight enqueue + no window starvation across a 70-run backlog, verbatim commit, forged/paraphrased/repeated fragment refusal (ASCII and CJK), malformed-output retry-then-dead-letter, grant revocation cascade + execution-time fence, revoke-reseed re-enables forward-only, proposals-off never spends the model, whitespace-normalized dedup, overlap refusal (cross-run and same-batch), in-flight requeue without budget spend, empty-transcript completion, provider-failure backoff, input-inherent permanent settlement, serialized-budget projection |
 
 ## Live-environment validation (real traces, fake model)
 
@@ -114,8 +114,97 @@ A fresh adversarial review of the stage diff ran against ten invariants
 (consent watermark, cursor skip analysis, grant lifecycle windows, verbatim
 verification soundness, dedup soundness, invocation identity, the four
 worker-fix claims, host-driver threading, SQL bindings, projection bounds).
-Findings and their resolution: see the review section appended below after
-the review completed.
+It returned nine CONFIRMED findings, six PLAUSIBLE findings, and verified
+twelve invariants correct (scan SQL and bindings, cursor arithmetic, empty-
+workspace seeding, revocation transaction ordering, cross-message citation
+refusal, verbatim match positions, invocation identity, erasure convergence,
+rotation arithmetic, host threading, parse/admission caps, fixed-width
+timestamps). All nine confirmed findings are fixed in this branch's
+follow-up commit; the plausible findings are either fixed as defense in
+depth or carried as documented residual risk:
+
+- **C1 (fixed)**: fragment uniqueness scanning stepped one byte, so a
+  multi-byte leading character ended the scan after the first hit and
+  repeated non-ASCII fragments were silently admitted — exactly the CJK
+  content this subsystem is built for. The scan now advances one character
+  (UTF-8 width from the lead byte). Regression test covers repeated and
+  unique CJK fragments.
+- **C2 (fixed, design change)**: the scan enqueued only terminal runs, so a
+  parked in-flight run halted the cursor forever and terminal runs beyond
+  the 64-run window behind it were never enqueued — a permanent skip the
+  design explicitly promised impossible — while the not-ready/requeue
+  machinery was unreachable dead code. Every scanned run is now enqueued;
+  in-flight jobs requeue with fixed delay and dead-letters after the
+  documented ~36h patience (`--redrive-dead` is the recovery path). The
+  cursor advances past everything it hands to the queue. Regression test:
+  one parked run plus a 70-run backlog drains fully in two passes.
+- **C3 (fixed, two layers)**: the 16 KiB raw-text cap could not defend the
+  host's 32 KiB provider budget because JSON escaping expands control
+  characters up to six times, so legitimate transcripts deterministically
+  burned all eight retries and dead-lettered. Projection now enforces a
+  serialized-size budget (30 KiB) measured on the actual JSON per message,
+  so selection stops before exceeding the envelope; and an oversize
+  rejection at the host boundary is classified input-inherent
+  (`InvalidInput`), settling permanently on the first attempt rather than
+  burning the retry budget. Regression test: quote-dense transcripts project
+  within budget and keep their extractable tail.
+- **C4 (fixed, architectural)**: the extraction pass held the store — and
+  with it the cross-process flock — across up to ~6 minutes of sequential
+  model calls per workspace per tick, which structurally prevented the
+  revocation transaction it was supposed to cooperate with and stalled all
+  interactive memory operations on that workspace. `extraction_pass` is now
+  a free function that opens a fresh short-lived store handle per queue
+  phase (claim/prepare, finish); no handle crosses a model call. This also
+  makes the in-transaction grant re-validation meaningful instead of dead
+  code: the race it defends against can now actually occur. The CLI and API
+  hosts pass the memory directory rather than an open store.
+- **C5 (fixed, design change)**: revoking the grant deleted pending/running
+  jobs but left the scan cursor, so re-enabling swept every run created
+  during the revocation window — unconsented history — and resurrected the
+  cancelled jobs. The revocation transaction now deletes the scan watermark
+  with the jobs; re-enabling re-seeds forward-only at the newest run.
+  Regression test covers revoke → new runs → re-enable → no sweep.
+- **C6 (fixed)**: with `model_proposals` denied, extraction still projected
+  transcripts, paid the provider, and produced output admission could only
+  refuse. Execution now re-checks both grants before any model work and
+  settles permanently without spending the model; revoking either grant
+  cancels uncommitted extraction work in the revocation transaction, since
+  extraction is impossible without both.
+- **C7 (fixed)**: any error from candidate commit — including transient IO
+  and corruption — was swallowed as a per-candidate skip, permanently losing
+  extraction output. Admission outcomes (permission, deletion exclusions,
+  identity collisions) still skip; genuine store errors now fail the job
+  into the backoff budget.
+- **C8 (fixed)**: `redrive_dead_jobs` reset `attempts=0`, breaking the
+  monotonicity completion fencing depends on — a worker stalled since before
+  the redrive could complete over re-claimed work when the counters
+  collided. Redrive no longer rewinds the counter; a redriven job is a
+  documented second chance whose next failure settles it again.
+- **C9 (accepted, documented)**: dedup identity is whitespace-normalized,
+  not byte-identical. The direction is safe — reformatting variants count as
+  echoes, which *improves* feedback-loop closure — and the cost (refusing
+  whitespace-only-distinct content) is now documented in the design doc, the
+  module contract and user-facing text. Regression test pins the behavior.
+
+Plausible findings: **P1** (clock regression can place new runs below the
+watermark permanently — ULID ordering is the scan order) is documented as
+residual risk in `docs/memory-subsystem.md`. **P2** (nominal tick cadence
+under model latency) documented likewise. **P3** (TOCTOU between
+`ensure_memory_layout` and the file removal) is inherent to path-based
+removal without `openat2`-style resolution and minimal-impact as analyzed;
+carried. **P4** (overlap-check cost grows with revision history) is a
+scaling note, bounded in practice by the candidate/link caps; carried. **P5**
+(transient trace-read failures dead-lettered) is fixed alongside C7:
+structurally invalid traces still dead-letter, but other scan errors spend
+the retry budget. **P6** is a non-issue at current caps (8 × 1 KiB fragments
+fit inside the interactive 16 KiB total) and needs no code.
+
+Assertion gaps the review named are closed in this commit: CJK repeated-
+fragment uniqueness, in-flight window starvation, revoke-reseed reseed,
+proposals-off execution refusal, serialized-budget projection, input-
+inherent permanent settlement, and the smoke script's v6 `content_hash`
+backfill verification (recomputing the whitespace-normalized SHA-256 in
+Python against the upgraded fixture).
 
 ## Known limits carried forward
 

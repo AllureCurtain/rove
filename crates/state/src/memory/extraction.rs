@@ -8,9 +8,11 @@
 //! - every evidence fragment must copy one window of one redacted transcript
 //!   message verbatim — the harness locates the exact match itself, so a
 //!   fragment can never attest content the session did not produce;
-//! - content byte-identical to any live memory revision is refused, which
+//! - live content equal after whitespace normalization is refused, which
 //!   closes the recall feedback loop for exact echoes (paraphrase drift is a
-//!   documented residual risk);
+//!   documented residual risk; the normalization also collapses reformatting
+//!   variants, at the cost of refusing content that differs only in
+//!   whitespace);
 //! - fragments sharing a source message with any existing memory revision are
 //!   skipped, so re-extraction never counts as independent evidence;
 //! - the background-extraction and model-proposal grants are re-validated
@@ -26,8 +28,14 @@
 //! on a model runtime, so the host (API tick or CLI) injects the model call.
 //! A host crash between claim and completion replays the job after its lease
 //! expires; invocation identity and content dedup make the replay safe.
+//!
+//! The store's cross-process barrier is held only while queue state is read
+//! or written, never across a model call: [`extraction_pass`] opens a fresh
+//! handle per phase, so a long extraction cannot stall interactive memory
+//! operations or an operator's revocation on the same workspace.
 
 use std::io::{Error, ErrorKind};
+use std::path::Path;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -39,7 +47,6 @@ use rove_foundation::types::RunId;
 
 use super::evidence::MemoryEvidenceLink;
 use super::management::{self, ManagedMemoryTopicWrite};
-use super::permissions::MemoryPurpose;
 use super::store::{self, MemoryStore};
 use super::worker::{self, ClaimedJob};
 use crate::memory::durable::{MemoryScope, MemoryType};
@@ -52,6 +59,13 @@ pub const SCAN_WINDOW: usize = 64;
 pub const MAX_EXTRACTION_MESSAGES: usize = 24;
 /// Total redacted transcript bytes offered per run.
 pub const MAX_EXTRACTION_TRANSCRIPT_BYTES: usize = 16 * 1024;
+/// Serialized size budget for the whole prompt structure. JSON escaping
+/// expands quotes, backslashes and control characters up to six times, so
+/// the serialized byte count — not the raw text length — is what the host's
+/// provider budget actually spends. Selection stops before exceeding it, so
+/// a legitimate transcript reaches the model instead of deterministically
+/// burning the retry budget on an oversize rejection.
+pub const MAX_EXTRACTION_SERIALIZED_BYTES: usize = 30 * 1024;
 /// Candidates committed from one run at most.
 pub const MAX_CANDIDATES_PER_RUN: usize = 4;
 /// Extraction jobs executed per pass; each is one model call.
@@ -157,16 +171,18 @@ impl MemoryStore {
     /// Incrementally enqueue extraction jobs for runs newer than the scan
     /// cursor. The scan is forward-only: with no cursor the position seeds at
     /// the newest run, so enabling extraction never licenses a retrospective
-    /// sweep. The cursor advances contiguously past terminal runs only — a
-    /// run still in flight halts the advance but not the rest of the window,
-    /// and dedup keys make rescanning it free.
+    /// sweep. Every scanned run — terminal or still in flight — is enqueued:
+    /// an in-flight run's job requeues until the run terminates, so no run is
+    /// ever stranded behind a parked one, and the cursor advances past
+    /// everything it has handed to the queue. A run that never terminates
+    /// dead-letters after the in-flight patience instead of pinning the scan.
     pub fn scan_for_extraction(
         &mut self,
         index: &StateIndex,
     ) -> std::io::Result<ExtractionScanReport> {
         let mut report = ExtractionScanReport::default();
         if self
-            .require_purpose(MemoryPurpose::BackgroundExtraction)
+            .require_purpose(super::permissions::MemoryPurpose::BackgroundExtraction)
             .is_err()
         {
             return Ok(report);
@@ -178,7 +194,9 @@ impl MemoryStore {
             // for model spend starts now, not retroactively at history that
             // already exists. With no runs at all the watermark is the empty
             // position — nothing exists yet, so nothing is ever swept, while
-            // every run created afterwards scans normally.
+            // every run created afterwards scans normally. Revoking the grant
+            // deletes this cursor with the jobs, so re-enabling re-seeds a
+            // fresh watermark rather than sweeping the revoked window.
             let seed = high_water
                 .map(|run_id| run_id.to_string())
                 .unwrap_or_default();
@@ -209,49 +227,40 @@ impl MemoryStore {
         if !granted {
             return Ok(report);
         }
-        let mut contiguous: Option<String> = None;
-        let mut blocked = false;
+        let mut scanned_position: Option<String> = None;
         for record in runs.iter().take(SCAN_WINDOW) {
             report.scanned += 1;
-            if terminal_status(&record.status) {
-                let payload = serde_json::to_string(&ExtractionJobPayload {
-                    run_id: record.run_id.to_string(),
-                })
-                .map_err(|_| {
-                    Error::new(
-                        ErrorKind::InvalidData,
-                        "extraction job serialization failed",
-                    )
-                })?;
-                if payload.len() <= 2048 {
-                    let inserted = tx
-                        .execute(
-                            "INSERT OR IGNORE INTO memory_worker_jobs(kind,idempotency_key,payload,created_at,available_at) VALUES('extraction',?1,?2,?3,?3)",
-                            params![
-                                format!("extraction:{}", record.run_id),
-                                payload,
-                                worker::now_string()
-                            ],
-                        )
-                        .map_err(store::database_error)?;
-                    report.enqueued += usize::from(inserted == 1);
-                }
-                if !blocked {
-                    contiguous = Some(record.run_id.to_string());
-                }
-            } else {
+            if !terminal_status(&record.status) {
                 report.in_flight += 1;
-                // Runs scan in identifier order; the first in-flight run stops
-                // the contiguous advance. Later terminal runs are still
-                // enqueued — the cursor catches up through them via dedup
-                // keys once the blocker terminates.
-                blocked = true;
             }
+            let payload = serde_json::to_string(&ExtractionJobPayload {
+                run_id: record.run_id.to_string(),
+            })
+            .map_err(|_| {
+                Error::new(
+                    ErrorKind::InvalidData,
+                    "extraction job serialization failed",
+                )
+            })?;
+            if payload.len() <= 2048 {
+                let inserted = tx
+                    .execute(
+                        "INSERT OR IGNORE INTO memory_worker_jobs(kind,idempotency_key,payload,created_at,available_at) VALUES('extraction',?1,?2,?3,?3)",
+                        params![
+                            format!("extraction:{}", record.run_id),
+                            payload,
+                            worker::now_string()
+                        ],
+                    )
+                    .map_err(store::database_error)?;
+                report.enqueued += usize::from(inserted == 1);
+            }
+            scanned_position = Some(record.run_id.to_string());
         }
-        let new_position = if reached_end && !blocked {
+        let new_position = if reached_end {
             high_water.to_string()
         } else {
-            match contiguous {
+            match scanned_position {
                 Some(position) => position,
                 None => {
                     tx.commit().map_err(store::database_error)?;
@@ -291,55 +300,225 @@ impl MemoryStore {
         Ok(())
     }
 
-    /// One bounded extraction pass: claim due extraction jobs and execute each
-    /// through the host-injected model. The model closure runs inside this
-    /// synchronous pass (hosts call it from a blocking thread), so a slow
-    /// model can outlive the lease — completion is fenced by the attempt
-    /// counter and a redriven duplicate is deduplicated by invocation
-    /// identity, never double-committed.
-    pub fn extraction_pass(
+    /// Claim the next due extraction job and validate it into either a
+    /// verified transcript prompt or a settled outcome. Every settlement here
+    /// is itself durable work: grant revocation cancels permanently, corrupt
+    /// payloads and missing runs dead-letter, in-flight runs requeue with
+    /// fixed delay, empty runs complete without spending a model call.
+    ///
+    /// The returned [`PreparedExtraction`] owns everything the model phase
+    /// and the finishing transaction need, so the store handle can — and
+    /// must — be dropped while the model runs: the cross-process barrier a
+    /// handle holds is not meant to outlive a provider call.
+    pub fn prepare_next_extraction_job(
         &mut self,
         workspace: &Workspace,
         index: &StateIndex,
-        model: &mut dyn FnMut(&ExtractionPrompt) -> std::io::Result<String>,
-    ) -> std::io::Result<ExtractionPassReport> {
-        let mut report = ExtractionPassReport::default();
-        for _ in 0..EXTRACTION_PASS_JOB_LIMIT {
-            let Some(job) = self.claim_extraction_job()? else {
-                break;
+    ) -> std::io::Result<Option<PreparedExtraction>> {
+        let Some(job) = self.claim_extraction_job()? else {
+            return Ok(None);
+        };
+        let payload: ExtractionJobPayload = match serde_json::from_str(&job.payload) {
+            Ok(payload) => payload,
+            Err(_) => {
+                return self
+                    .settle_permanent(
+                        &job,
+                        Error::new(ErrorKind::InvalidData, "extraction job payload is corrupt"),
+                    )
+                    .map(Some);
+            }
+        };
+        let prepared = (|| {
+            let Ok(run_id) = payload.run_id.parse::<RunId>() else {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    "extraction job run id is invalid",
+                ));
             };
-            match self.prepare_job(workspace, index, &job)? {
-                PreparedJob::Ready(ready) => match model(&ready.prompt) {
-                    Ok(output) => {
-                        let outcome =
-                            self.finish_job(&ready.prompt, &ready.record, &job, &output)?;
-                        report.committed_candidates += outcome.committed;
-                        report.skipped_candidates += outcome.skipped;
-                        report.completed += usize::from(outcome.completed);
-                        report.retried += outcome.retried;
-                        report.dead_lettered += outcome.dead_lettered;
+            if payload.run_id != run_id.to_string() {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    "extraction job run id is not canonical",
+                ));
+            }
+            let permissions = self.permissions()?;
+            if !permissions.background_extraction {
+                // Retention and purpose authorization are separate decisions:
+                // revocation cancels uncommitted work rather than extracting
+                // against withdrawn consent.
+                return Err(Error::new(
+                    ErrorKind::PermissionDenied,
+                    "background extraction was revoked before execution",
+                ));
+            }
+            if !permissions.model_proposals {
+                // Extraction admits candidates through the proposal pipeline:
+                // without that grant the model call could only produce work
+                // admission must refuse, so spending it would be egress and
+                // provider cost against a denied purpose.
+                return Err(Error::new(
+                    ErrorKind::PermissionDenied,
+                    "extraction requires the model-proposals grant",
+                ));
+            }
+            Ok(run_id)
+        })();
+        let run_id = match prepared {
+            Ok(run_id) => run_id,
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+                return self.settle_permanent(&job, error).map(Some);
+            }
+            Err(error) => return Err(error),
+        };
+        let Some(record) = index.run_record(run_id)? else {
+            return self
+                .settle_permanent(
+                    &job,
+                    Error::new(
+                        ErrorKind::NotFound,
+                        "extraction run is missing from the index",
+                    ),
+                )
+                .map(Some);
+        };
+        if !terminal_status(&record.status) {
+            let created = self
+                .job_created_at(job.id)?
+                .and_then(|created| DateTime::parse_from_rfc3339(&created).ok())
+                .map(|created| created.with_timezone(&Utc));
+            let patience = chrono::Duration::from_std(NOT_READY_PATIENCE)
+                .unwrap_or_else(|_| chrono::Duration::seconds(0));
+            if created.is_some_and(|created| Utc::now() - created > patience) {
+                return self
+                    .settle_permanent(
+                        &job,
+                        Error::new(
+                            ErrorKind::TimedOut,
+                            "extraction run never reached a terminal state",
+                        ),
+                    )
+                    .map(Some);
+            }
+            self.requeue_job_not_ready(job.id, job.attempts, NOT_READY_DELAY)?;
+            return Ok(Some(PreparedExtraction::Settled {
+                retried: true,
+                dead_lettered: false,
+            }));
+        }
+        let mut budget = session_evidence::MAX_SCAN_RECORDS;
+        let window =
+            match session_evidence::scan_trace_window(workspace, &record, &mut budget, None) {
+                Ok(window) => window,
+                Err(error) => {
+                    // A corrupt or forged trace can never become valid, but a
+                    // transient read failure can: structurally invalid input
+                    // dead-letters, everything else spends the retry budget.
+                    if matches!(error.kind(), ErrorKind::InvalidData | ErrorKind::NotFound) {
+                        return self.settle_permanent(&job, error).map(Some);
                     }
-                    Err(error) => {
-                        if self.fail_job(job.id, job.attempts, Utc::now(), &error)? {
-                            if job.attempts >= worker::MAX_JOB_ATTEMPTS {
-                                report.dead_lettered += 1;
-                            } else {
-                                report.retried += 1;
-                            }
+                    if self.fail_job(job.id, job.attempts, Utc::now(), &error)? {
+                        return Ok(Some(PreparedExtraction::Settled {
+                            retried: job.attempts < worker::MAX_JOB_ATTEMPTS,
+                            dead_lettered: job.attempts >= worker::MAX_JOB_ATTEMPTS,
+                        }));
+                    }
+                    return Ok(None);
+                }
+            };
+        let transcript = project_transcript(&window);
+        if transcript.is_empty() {
+            // Nothing extractable: complete without spending a model call.
+            self.complete_job(job.id, job.attempts)?;
+            return Ok(Some(PreparedExtraction::Settled {
+                retried: false,
+                dead_lettered: false,
+            }));
+        }
+        Ok(Some(PreparedExtraction::Ready(Box::new(ReadyExtraction {
+            prompt: ExtractionPrompt {
+                run_id: record.run_id.to_string(),
+                partial: window.partial,
+                transcript,
+            },
+            record,
+            job,
+        }))))
+    }
+
+    /// Verify model output against the projected transcript, commit
+    /// admissible candidates and complete the job. Call this on a store
+    /// handle opened AFTER the model call returned — never one held across it.
+    pub fn finish_extraction_job(
+        &mut self,
+        ready: &ReadyExtraction,
+        model_output: &str,
+    ) -> std::io::Result<ExtractionFinishReport> {
+        let mut report = ExtractionFinishReport::default();
+        let candidates = match parse_candidates(model_output) {
+            Ok(candidates) => candidates,
+            Err(error) => {
+                if self.fail_job(ready.job.id, ready.job.attempts, Utc::now(), &error)? {
+                    if ready.job.attempts >= worker::MAX_JOB_ATTEMPTS {
+                        report.dead_lettered = true;
+                    } else {
+                        report.retried = true;
+                    }
+                }
+                return Ok(report);
+            }
+        };
+        for candidate in candidates.into_iter().take(MAX_CANDIDATES_PER_RUN) {
+            match self.admit_candidate(&ready.prompt, &ready.record, candidate) {
+                Ok(true) => report.committed += 1,
+                Ok(false) => report.skipped += 1,
+                Err(error) => {
+                    // Individual unverifiable candidates already resolve to
+                    // skips inside admission; an error escaping it is a store
+                    // failure, not a candidate outcome — failing the job
+                    // retries it within the backoff budget rather than
+                    // silently discarding extraction output.
+                    tracing::warn!(
+                        job = ready.job.id,
+                        "memory extraction candidate commit failed: {error}"
+                    );
+                    if self.fail_job(ready.job.id, ready.job.attempts, Utc::now(), &error)? {
+                        if ready.job.attempts >= worker::MAX_JOB_ATTEMPTS {
+                            report.dead_lettered = true;
+                        } else {
+                            report.retried = true;
                         }
                     }
-                },
-                PreparedJob::Settled {
-                    retried,
-                    dead_lettered,
-                } => {
-                    report.retried += usize::from(retried);
-                    report.dead_lettered += usize::from(dead_lettered);
-                    report.completed += usize::from(!retried && !dead_lettered);
+                    return Ok(report);
                 }
             }
         }
-        report.remaining = self.extraction_queue_depth()?;
+        report.completed = self.complete_job(ready.job.id, ready.job.attempts)?;
+        Ok(report)
+    }
+
+    /// A model call that produced no usable output at all. Input-inherent
+    /// failures (`InvalidInput` — the prompt can never fit the provider
+    /// budget) settle permanently; everything else is a model failure retried
+    /// within the normal backoff budget.
+    pub fn fail_extraction_job(
+        &mut self,
+        ready: &ReadyExtraction,
+        error: &Error,
+    ) -> std::io::Result<ExtractionFinishReport> {
+        let mut report = ExtractionFinishReport::default();
+        if error.kind() == ErrorKind::InvalidInput {
+            self.fail_job_permanent(ready.job.id, ready.job.attempts, error)?;
+            report.dead_lettered = true;
+            return Ok(report);
+        }
+        if self.fail_job(ready.job.id, ready.job.attempts, Utc::now(), error)? {
+            if ready.job.attempts >= worker::MAX_JOB_ATTEMPTS {
+                report.dead_lettered = true;
+            } else {
+                report.retried = true;
+            }
+        }
         Ok(report)
     }
 
@@ -353,162 +532,16 @@ impl MemoryStore {
             .map_err(store::database_error)
     }
 
-    /// Validate a claimed job into either a verified transcript prompt or a
-    /// settled outcome. Every settlement here is itself durable work: grant
-    /// revocation cancels permanently, corrupt payloads and missing runs
-    /// dead-letter, in-flight runs requeue with fixed delay, empty runs
-    /// complete without spending a model call.
-    fn prepare_job(
+    fn settle_permanent(
         &mut self,
-        workspace: &Workspace,
-        index: &StateIndex,
         job: &ClaimedJob,
-    ) -> std::io::Result<PreparedJob> {
-        let payload: ExtractionJobPayload = match serde_json::from_str(&job.payload) {
-            Ok(payload) => payload,
-            Err(_) => {
-                return self.settle_permanent(
-                    job,
-                    Error::new(ErrorKind::InvalidData, "extraction job payload is corrupt"),
-                );
-            }
-        };
-        let Ok(run_id) = payload.run_id.parse::<RunId>() else {
-            return self.settle_permanent(
-                job,
-                Error::new(ErrorKind::InvalidData, "extraction job run id is invalid"),
-            );
-        };
-        if payload.run_id != run_id.to_string() {
-            return self.settle_permanent(
-                job,
-                Error::new(
-                    ErrorKind::InvalidData,
-                    "extraction job run id is not canonical",
-                ),
-            );
-        }
-        if self
-            .require_purpose(MemoryPurpose::BackgroundExtraction)
-            .is_err()
-        {
-            // Retention and purpose authorization are separate decisions:
-            // revocation cancels uncommitted work rather than extracting
-            // against withdrawn consent.
-            return self.settle_permanent(
-                job,
-                Error::new(
-                    ErrorKind::PermissionDenied,
-                    "background extraction was revoked before execution",
-                ),
-            );
-        }
-        let Some(record) = index.run_record(run_id)? else {
-            return self.settle_permanent(
-                job,
-                Error::new(
-                    ErrorKind::NotFound,
-                    "extraction run is missing from the index",
-                ),
-            );
-        };
-        if !terminal_status(&record.status) {
-            let created = self
-                .job_created_at(job.id)?
-                .and_then(|created| DateTime::parse_from_rfc3339(&created).ok())
-                .map(|created| created.with_timezone(&Utc));
-            let patience = chrono::Duration::from_std(NOT_READY_PATIENCE)
-                .unwrap_or_else(|_| chrono::Duration::seconds(0));
-            if created.is_some_and(|created| Utc::now() - created > patience) {
-                return self.settle_permanent(
-                    job,
-                    Error::new(
-                        ErrorKind::TimedOut,
-                        "extraction run never reached a terminal state",
-                    ),
-                );
-            }
-            self.requeue_job_not_ready(job.id, job.attempts, NOT_READY_DELAY)?;
-            return Ok(PreparedJob::Settled {
-                retried: true,
-                dead_lettered: false,
-            });
-        }
-        let mut budget = session_evidence::MAX_SCAN_RECORDS;
-        let window =
-            match session_evidence::scan_trace_window(workspace, &record, &mut budget, None) {
-                Ok(window) => window,
-                Err(error) => return self.settle_permanent(job, error),
-            };
-        let transcript = project_transcript(&window);
-        if transcript.is_empty() {
-            // Nothing extractable: complete without spending a model call.
-            self.complete_job(job.id, job.attempts)?;
-            return Ok(PreparedJob::Settled {
-                retried: false,
-                dead_lettered: false,
-            });
-        }
-        Ok(PreparedJob::Ready(Box::new(ReadyExtraction {
-            prompt: ExtractionPrompt {
-                run_id: record.run_id.to_string(),
-                partial: window.partial,
-                transcript,
-            },
-            record,
-        })))
-    }
-
-    fn settle_permanent(&mut self, job: &ClaimedJob, error: Error) -> std::io::Result<PreparedJob> {
+        error: Error,
+    ) -> std::io::Result<PreparedExtraction> {
         self.fail_job_permanent(job.id, job.attempts, &error)?;
-        Ok(PreparedJob::Settled {
+        Ok(PreparedExtraction::Settled {
             retried: false,
             dead_lettered: true,
         })
-    }
-
-    /// Verify model output against the projected transcript, commit admissible
-    /// candidates and complete the job. A malformed response is a model
-    /// failure — retried within the normal backoff budget — while individual
-    /// candidates that fail verification are skipped without failing the job:
-    /// a model that produces one good and one forged candidate still yields
-    /// the good one.
-    fn finish_job(
-        &mut self,
-        prompt: &ExtractionPrompt,
-        record: &RunIndexRecord,
-        job: &ClaimedJob,
-        model_output: &str,
-    ) -> std::io::Result<FinishOutcome> {
-        let mut outcome = FinishOutcome::default();
-        let candidates = match parse_candidates(model_output) {
-            Ok(candidates) => candidates,
-            Err(error) => {
-                if self.fail_job(job.id, job.attempts, Utc::now(), &error)? {
-                    if job.attempts >= worker::MAX_JOB_ATTEMPTS {
-                        outcome.dead_lettered += 1;
-                    } else {
-                        outcome.retried += 1;
-                    }
-                }
-                return Ok(outcome);
-            }
-        };
-        for candidate in candidates.into_iter().take(MAX_CANDIDATES_PER_RUN) {
-            match self.admit_candidate(prompt, record, candidate) {
-                Ok(true) => outcome.committed += 1,
-                Ok(false) => outcome.skipped += 1,
-                Err(error) => {
-                    tracing::warn!(
-                        job = job.id,
-                        "memory extraction candidate commit failed: {error}"
-                    );
-                    outcome.skipped += 1;
-                }
-            }
-        }
-        outcome.completed = self.complete_job(job.id, job.attempts)?;
-        Ok(outcome)
     }
 
     /// One candidate: validate, deduplicate, verify evidence verbatim and
@@ -557,9 +590,9 @@ impl MemoryStore {
             return Ok(false);
         }
         // Feedback-loop and duplication defenses ahead of any write:
-        // byte-identical live content never enters twice, and a fragment whose
-        // source message already evidences a memory revision is never counted
-        // as independent support.
+        // whitespace-normalized live content never enters twice, and a
+        // fragment whose source message already evidences a memory revision
+        // is never counted as independent support.
         let content_key = store::content_identity(&topic.content);
         let duplicate: bool = self
             .connection
@@ -609,49 +642,124 @@ impl MemoryStore {
     }
 }
 
-enum PreparedJob {
+/// The validation result for one claimed extraction job, carrying everything
+/// the model phase and finishing transaction need. Its internals stay opaque:
+/// only this module's methods consume them, so a host can never forge or
+/// replay job state — it can only drop the handle between phases.
+pub enum PreparedExtraction {
     Ready(Box<ReadyExtraction>),
     Settled { retried: bool, dead_lettered: bool },
 }
 
-struct ReadyExtraction {
+pub struct ReadyExtraction {
     prompt: ExtractionPrompt,
     record: RunIndexRecord,
+    job: ClaimedJob,
 }
 
-#[derive(Default)]
-struct FinishOutcome {
-    completed: bool,
-    committed: usize,
-    skipped: usize,
-    retried: usize,
-    dead_lettered: usize,
+impl ReadyExtraction {
+    /// The verified, bounded prompt the host hands to its model.
+    pub fn prompt(&self) -> &ExtractionPrompt {
+        &self.prompt
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct ExtractionFinishReport {
+    pub completed: bool,
+    pub committed: usize,
+    pub skipped: usize,
+    pub retried: bool,
+    pub dead_lettered: bool,
+}
+
+/// One bounded extraction pass: claim due extraction jobs and execute each
+/// through the host-injected model. This is a free function rather than a
+/// store method because the cross-process memory barrier must never be held
+/// across a model call: each phase — claim/prepare, finish — opens its own
+/// short-lived handle, and the store is dropped while the provider answers.
+/// A slow model can still outlive the lease; completion is fenced by the
+/// attempt counter and a redriven duplicate is deduplicated by invocation
+/// identity, never double-committed.
+pub fn extraction_pass(
+    memory_directory: &Path,
+    workspace: &Workspace,
+    index: &StateIndex,
+    model: &mut dyn FnMut(&ExtractionPrompt) -> std::io::Result<String>,
+) -> std::io::Result<ExtractionPassReport> {
+    let mut report = ExtractionPassReport::default();
+    for _ in 0..EXTRACTION_PASS_JOB_LIMIT {
+        let prepared = {
+            let mut store = MemoryStore::open(memory_directory)?;
+            store.prepare_next_extraction_job(workspace, index)?
+        };
+        let Some(prepared) = prepared else {
+            break;
+        };
+        match prepared {
+            PreparedExtraction::Settled {
+                retried,
+                dead_lettered,
+            } => {
+                report.retried += usize::from(retried);
+                report.dead_lettered += usize::from(dead_lettered);
+                report.completed += usize::from(!retried && !dead_lettered);
+            }
+            PreparedExtraction::Ready(ready) => {
+                let output = model(ready.prompt());
+                let finish = {
+                    let mut store = MemoryStore::open(memory_directory)?;
+                    match output {
+                        Ok(output) => store.finish_extraction_job(&ready, &output)?,
+                        Err(error) => store.fail_extraction_job(&ready, &error)?,
+                    }
+                };
+                report.committed_candidates += finish.committed;
+                report.skipped_candidates += finish.skipped;
+                report.completed += usize::from(finish.completed);
+                report.retried += usize::from(finish.retried);
+                report.dead_lettered += usize::from(finish.dead_lettered);
+            }
+        }
+    }
+    report.remaining = MemoryStore::open(memory_directory)?.extraction_queue_depth()?;
+    Ok(report)
 }
 
 /// Project the scanned window into the bounded model-facing transcript.
 /// Selection prefers the end of long runs, where validated outcomes live,
-/// then restores chronological order for the prompt.
+/// then restores chronological order for the prompt. Both budgets count:
+/// raw redacted text (the semantic cap) and serialized JSON size (what the
+/// provider actually receives — escaping expands control characters and
+/// quotes, so the raw cap alone cannot defend the provider budget).
 fn project_transcript(window: &TraceWindow) -> Vec<ExtractionTranscriptMessage> {
     let mut total = 0usize;
-    let mut selected: Vec<&crate::state::session_evidence::EvidenceMessage> = Vec::new();
+    // Reserve the envelope: run_id, the partial flag and array structure.
+    let mut serialized_total = 256usize;
+    let mut selected: Vec<ExtractionTranscriptMessage> = Vec::new();
     for message in window.messages.iter().rev() {
-        if selected.len() >= MAX_EXTRACTION_MESSAGES
-            || total + message.text.len() > MAX_EXTRACTION_TRANSCRIPT_BYTES
+        if selected.len() >= MAX_EXTRACTION_MESSAGES {
+            continue;
+        }
+        let projected = ExtractionTranscriptMessage {
+            source_ref: message.source_ref.clone(),
+            role: message.role.to_string(),
+            text: message.text.clone(),
+        };
+        let serialized_len = serde_json::to_vec(&projected)
+            .map(|bytes| bytes.len() + 1)
+            .unwrap_or(usize::MAX);
+        if total + message.text.len() > MAX_EXTRACTION_TRANSCRIPT_BYTES
+            || serialized_total + serialized_len > MAX_EXTRACTION_SERIALIZED_BYTES
         {
             continue;
         }
         total += message.text.len();
-        selected.push(message);
+        serialized_total += serialized_len;
+        selected.push(projected);
     }
     selected.reverse();
     selected
-        .into_iter()
-        .map(|message| ExtractionTranscriptMessage {
-            source_ref: message.source_ref.clone(),
-            role: message.role.to_string(),
-            text: message.text.clone(),
-        })
-        .collect()
 }
 
 /// Verify one fragment input against the projected transcript: the fragment
@@ -687,7 +795,12 @@ fn verify_fragment(
             return Ok(None);
         }
         found = Some(offset);
-        start = offset + 1;
+        // Advance one character, not one byte: a multi-byte lead character
+        // would land mid-sequence, `str::get` would return None, and the
+        // uniqueness scan would end after the first hit — silently admitting
+        // fragments that repeat in non-ASCII (e.g. CJK) content.
+        let matched = message.text.as_bytes()[offset];
+        start = offset + utf8_char_width(matched).max(1);
     }
     let Some(offset) = found else {
         return Ok(None);
@@ -702,6 +815,19 @@ fn verify_fragment(
         &input.fragment,
         &message.role,
     )))
+}
+
+/// Width of the UTF-8 character whose first byte is `byte`, following the
+/// standard leading-byte ranges. Continuation bytes never appear at a match
+/// offset (UTF-8 self-synchronization guarantees matches start at character
+/// boundaries), but the fallback keeps the scan moving regardless.
+fn utf8_char_width(byte: u8) -> usize {
+    match byte {
+        0x00..=0x7F => 1,
+        0xC0..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        _ => 4,
+    }
 }
 
 fn parse_candidates(output: &str) -> std::io::Result<Vec<ExtractionCandidate>> {

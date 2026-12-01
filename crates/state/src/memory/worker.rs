@@ -378,8 +378,13 @@ impl MemoryStore {
     }
 
     /// Operator-driven redrive of dead-lettered jobs after the obstruction
-    /// that killed them is cleared. The attempt counter resets because the
-    /// dead letter records a resolved operator decision, not ongoing failure.
+    /// that killed them is cleared. The attempt counter is never reset:
+    /// completion and failure fence on its exact value, so a reset would let
+    /// a worker stalled since before the redrive complete over a re-claimed
+    /// job when the counters collide. A redriven job is therefore a second
+    /// chance, not a fresh retry budget — it already spent its allowance, so
+    /// the next failure settles it again (permanent failures settle
+    /// immediately, exactly as before the redrive).
     pub fn redrive_dead_jobs(&mut self) -> std::io::Result<usize> {
         let tx = self
             .connection
@@ -387,7 +392,7 @@ impl MemoryStore {
             .map_err(store::database_error)?;
         let changed = tx
             .execute(
-                "UPDATE memory_worker_jobs SET state='pending',attempts=0,available_at=?1,lease_until=NULL WHERE state='dead'",
+                "UPDATE memory_worker_jobs SET state='pending',available_at=?1,lease_until=NULL WHERE state='dead'",
                 [now_string()],
             )
             .map_err(store::database_error)?;

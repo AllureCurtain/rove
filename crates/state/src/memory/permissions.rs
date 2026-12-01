@@ -109,7 +109,11 @@ impl MemoryStore {
         ) {
             return Ok(current);
         }
-        let extraction_revoked = current.background_extraction && !background_extraction;
+        // Extraction work depends on two independent grants: the extraction
+        // scan/execution consent and the proposal admission path. Revoking
+        // either cancels everything extraction has not yet committed.
+        let extraction_cancelled = (current.background_extraction && !background_extraction)
+            || (current.model_proposals && !model_proposals);
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -124,12 +128,21 @@ impl MemoryStore {
                 "memory permission revision cannot advance",
             ));
         }
-        if extraction_revoked {
+        if extraction_cancelled {
             // Retention and purpose authorization are separate decisions:
-            // revoking extraction cancels everything it has not yet committed.
-            // Running jobs are fenced out at their final grant re-validation.
+            // revocation cancels everything it has not yet committed. Running
+            // jobs are fenced out at their final grant re-validation.
             tx.execute(
                 "DELETE FROM memory_worker_jobs WHERE kind='extraction' AND state IN ('pending','running')",
+                [],
+            )
+            .map_err(store::database_error)?;
+            // The scan cursor dies with the jobs: consent is forward-only per
+            // consent period, so re-enabling re-seeds the watermark at the
+            // newest run instead of sweeping work created while the grant was
+            // withdrawn — or re-creating the jobs this transaction cancels.
+            tx.execute(
+                "DELETE FROM memory_worker_cursors WHERE name='extraction-scan'",
                 [],
             )
             .map_err(store::database_error)?;

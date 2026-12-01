@@ -2,6 +2,7 @@
 """Exercise the built memory CLI using only disposable roots and fake models."""
 
 import concurrent.futures
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -177,8 +178,16 @@ def main():
         assert run("status", trusted=True)["status"]["schema_version"] == 6
         with sqlite3.connect(custom / "memory.sqlite") as connection:
             assert connection.execute("SELECT payload FROM memory_versions").fetchall() == before_payload
+            # The v6 backfill must hash exactly what the runtime hashes:
+            # whitespace-normalized content, sha256 hex with the sha256: prefix.
+            rows = connection.execute("SELECT json_extract(payload,'$.content'), content_hash FROM memory_records WHERE status!='tombstone'").fetchall()
+            assert rows, "the fixture must carry live records through the upgrade"
+            for content, content_hash in rows:
+                normalized = " ".join(content.split())
+                expected = "sha256:" + hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+                assert content_hash == expected, f"backfilled content hash mismatch: {content_hash!r} != {expected!r}"
         assert run("provenance", "rules", trusted=True) == provenance
-        checks.append("explicit version-3 upgrade preserves prior purposes, revision, epoch, payload bytes and provenance; new purposes default deny")
+        checks.append("explicit version-3 upgrade preserves prior purposes, revision, epoch, payload bytes and provenance; new purposes default deny, content hashes backfill normalized")
 
         with sqlite3.connect(custom / "memory.sqlite") as connection:
             connection.executescript("DROP TABLE memory_evidence_exclusions; DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; DROP TABLE memory_permissions; ALTER TABLE memory_records DROP COLUMN content_hash; PRAGMA user_version=1;")

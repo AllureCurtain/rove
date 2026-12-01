@@ -103,10 +103,14 @@ async fn run_memory_worker_tick(
                 if !store::sqlite_memory_enabled(&directory)? {
                     return Ok(None);
                 }
-                let mut store = MemoryStore::open(&directory)?;
-                let report = store.worker_pass()?;
+                // The deterministic pass runs under one short-lived handle.
+                // Extraction opens its own handles per phase so the
+                // cross-process barrier never outlives a provider call —
+                // otherwise one slow extraction would stall every interactive
+                // memory operation and every revocation on this workspace.
+                let report = MemoryStore::open(&directory)?.worker_pass()?;
                 let index = StateIndex::new(&workspace.state_dir);
-                let extraction = match run_extraction_cycle(&mut store, &workspace, &index, &config)
+                let extraction = match run_extraction_cycle(&directory, &workspace, &index, &config)
                 {
                     Ok(outcome) => outcome,
                     Err(error) => {

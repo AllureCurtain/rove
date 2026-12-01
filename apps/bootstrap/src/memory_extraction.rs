@@ -3,9 +3,12 @@
 //! rove-state owns the queue, scanning, verbatim evidence verification and
 //! admission; it cannot own the model call because provider construction is a
 //! bootstrap concern. This module is the bridge: hosts (the API memory tick
-//! and the CLI `memory worker` command) hand it an open store plus the
-//! workspace's model configuration, and it injects the synchronous closure the
-//! extraction pass needs.
+//! and the CLI `memory worker` command) hand it the workspace's memory
+//! directory plus its model configuration, and it injects the synchronous
+//! closure the extraction pass needs. No store handle crosses this boundary:
+//! the pass opens short-lived handles per phase so the cross-process memory
+//! barrier never outlives a provider call — an operator revoking a grant or
+//! an interactive session saving memory must never stall behind extraction.
 //!
 //! Each model call runs on its own scoped thread with its own current-thread
 //! runtime. `tokio::block_on` panics on any async worker thread, and callers
@@ -16,13 +19,15 @@
 //! against the provider latency it waits on.
 
 use std::io::{Error, ErrorKind};
+use std::path::Path;
 use std::time::Duration;
 
 use futures::StreamExt;
 
 use rove_models::{Message, ModelClient};
 use rove_state::memory::extraction::{
-    ExtractionPassReport, ExtractionPrompt, ExtractionScanReport, extraction_system_prompt,
+    ExtractionPassReport, ExtractionPrompt, ExtractionScanReport, extraction_pass,
+    extraction_system_prompt,
 };
 use rove_state::memory::store::MemoryStore;
 use rove_state::state::index::StateIndex;
@@ -34,8 +39,9 @@ use crate::factory::build_model_client;
 /// a retried failure rather than a stalled queue. Completion fencing — not
 /// the timeout — is what prevents double commits when a call outlives a lease.
 const EXTRACTION_CALL_TIMEOUT: Duration = Duration::from_secs(90);
-/// The transcript JSON is already bounded by the scanner's projection budget;
-/// the cap here defends the provider contract, not the scan.
+/// The scanner's serialized budget already keeps the prompt inside this cap;
+/// the check stays as defense in depth, and its failure is input-inherent:
+/// no retry can ever make the same transcript smaller.
 const MAX_PROMPT_MESSAGE_BYTES: usize = 32 * 1024;
 
 pub struct ExtractionHostOutcome {
@@ -48,14 +54,15 @@ pub struct ExtractionHostOutcome {
 
 /// One bounded extraction cycle for one workspace: scan terminal runs into
 /// the durable queue, then execute due extraction jobs through the workspace's
-/// configured model.
+/// configured model. Store handles are opened per phase inside the state
+/// crate and never held across a model call.
 pub fn run_extraction_cycle(
-    store: &mut MemoryStore,
+    memory_directory: &Path,
     workspace: &rove_foundation::root::Workspace,
     index: &StateIndex,
     config: &AppConfig,
 ) -> std::io::Result<ExtractionHostOutcome> {
-    let scan = store.scan_for_extraction(index)?;
+    let scan = MemoryStore::open(memory_directory)?.scan_for_extraction(index)?;
     let model_id = config.provider.model.trim().to_string();
     if model_id.is_empty() {
         return Ok(ExtractionHostOutcome {
@@ -104,7 +111,7 @@ pub fn run_extraction_cycle(
                 .unwrap_or_else(|_| Err(Error::other("memory extraction model thread panicked")))
         })
     };
-    let pass = store.extraction_pass(workspace, index, &mut model_call)?;
+    let pass = extraction_pass(memory_directory, workspace, index, &mut model_call)?;
     Ok(ExtractionHostOutcome {
         scan,
         pass,
@@ -121,7 +128,7 @@ fn extraction_messages(prompt: &ExtractionPrompt) -> std::io::Result<Vec<Message
     })?;
     if transcript.len() > MAX_PROMPT_MESSAGE_BYTES {
         return Err(Error::new(
-            ErrorKind::InvalidData,
+            ErrorKind::InvalidInput,
             "extraction prompt exceeds its provider budget",
         ));
     }
