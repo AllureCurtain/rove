@@ -58,7 +58,12 @@ fn is_durable_memory_message(message: &Message) -> bool {
 const REDACTED_TOPIC_RESULT: &str = "[memory content redacted: this topic was deleted or memory retrieval was revoked — the operator withdrew it, so it must not be used]";
 const REDACTED_RETRIEVAL_RESULT: &str = "[memory content redacted: memory retrieval was revoked — the operator withdrew it, so it must not be used]";
 const SEARCH_HEADER: &str = "Memory search results (inspect status before relying on a result):";
-const CORRECTION_NOTICE_PREFIX: &str = "Memory correction (operator decision";
+/// Every notice this subsystem writes carries exactly this framing prefix;
+/// the reconcile strips by it, which rewrites a truncation remnant of our own
+/// notice but can never touch an agent instruction that merely mentions
+/// memory corrections — the full framing sentence is this subsystem's
+/// namespace.
+const CORRECTION_NOTICE_PREFIX: &str = "Memory correction (operator decision, not an error):";
 
 /// Per-run invalidation state. Construct once per run (or subrun) and poll in
 /// the model-turn safe point; cheap enough that the poll is a few syscalls
@@ -73,11 +78,37 @@ pub struct ActiveMemoryGuard {
     /// `None` until the first successful capture; a capture failure retries
     /// at the next probe change instead of disabling enforcement.
     snapshot: Option<MemorySnapshot>,
-    /// Observability state for the event gate: the working-memory repair runs
-    /// unconditionally every turn (it is idempotent and cheap), so the only
-    /// per-turn question left is whether anything the model can SEE changed.
-    last_redacted_tool_results: usize,
-    last_notice: Option<String>,
+    /// Set once any memory content visible earlier in this run was withdrawn
+    /// or superseded. Assistant prose quoting that content stays in the
+    /// visible conversation for the rest of the run — nothing can redact it
+    /// — so the correction notice's standing caveat persists exactly as long
+    /// as the risk it describes: the run. Unlike the retired repair latch,
+    /// this latch never gates enforcement, only narration, and it latches in
+    /// the conservative direction (keep warning).
+    withdrawal_latched: bool,
+    /// Observability state for the event gate. The repair is unconditional —
+    /// a planned step clones the plan loop's original working memory — so the
+    /// mutation of one copy says nothing about what the model has SEEN. The
+    /// event compares the converged visible state (the section the repair
+    /// converges toward, the correction notice, the redaction fingerprint)
+    /// against what was visible after the last turn; `None` seeds itself from
+    /// the pre-repair copy on the first apply, which is exactly what the
+    /// model would have seen had no repair run.
+    last_visible: Option<VisibleState>,
+    last_redaction_fingerprint: u64,
+}
+
+/// The memory-invalidatable state a prompt converges to: what the repair
+/// leaves behind regardless of what the working-memory copy started as.
+/// Comparing this across turns — rather than the per-copy mutation — is what
+/// keeps step boundaries quiet: every step clones the original unrepaired
+/// working memory, so the repair re-converges every step's first turn while
+/// nothing the model can see has actually changed.
+#[derive(PartialEq, Eq)]
+struct VisibleState {
+    section: Option<String>,
+    notice: Option<String>,
+    redaction_fingerprint: u64,
 }
 
 /// What one invalidation event changed, for observability.
@@ -102,8 +133,9 @@ impl ActiveMemoryGuard {
             recall_limit,
             token: None,
             snapshot: None,
-            last_redacted_tool_results: 0,
-            last_notice: None,
+            withdrawal_latched: false,
+            last_visible: None,
+            last_redaction_fingerprint: 0,
         };
         guard.capture();
         guard
@@ -154,13 +186,13 @@ impl ActiveMemoryGuard {
         self.snapshot.as_ref()
     }
 
-    /// Record this turn's projected redaction count; returns true when it
-    /// changed. Redaction is re-derived from pristine history every turn, so
-    /// a constant count is steady state — the observability event fires on
-    /// the change edge, not on every turn a redaction exists.
-    pub fn record_redaction_turn(&mut self, count: usize) -> bool {
-        let changed = count != self.last_redacted_tool_results;
-        self.last_redacted_tool_results = count;
+    /// Record this turn's projected redaction fingerprint; returns true when
+    /// it changed. Redaction is re-derived from pristine history every turn,
+    /// so a constant fingerprint is steady state — the observability event
+    /// fires on the change edge, not on every turn a redaction exists.
+    pub fn record_redaction_fingerprint(&mut self, fingerprint: u64) -> bool {
+        let changed = fingerprint != self.last_redaction_fingerprint;
+        self.last_redaction_fingerprint = fingerprint;
         changed
     }
 }
@@ -219,31 +251,53 @@ pub fn repair_working_memory(
     outcome
 }
 
-/// Compose the correction notice as a pure function of what is true right
-/// now: current grants, the redactions visible in this turn's projected
-/// history, and the transition this turn's repair just made. Recomputing —
-/// rather than accumulating and superseding — is what makes a stale notice
-/// impossible: when the operator re-grants a purpose or recreates a topic,
-/// the fact that warranted the notice is gone, so the notice is gone, and the
-/// prompt never asserts a withdrawal next to the very content it describes.
-/// Transition facts (refresh, removal) hold for the turn they happen on and
-/// then expire: once the section is rewritten, the superseded text is nowhere
-/// in the prompt, so nothing needs narrating anymore. Redaction and
-/// revocation facts persist exactly as long as they are true.
+/// True when every line of `before` survives in `after` at least as many
+/// times as it appeared — the refresh added or reordered but withdrew
+/// nothing. Line-granular because the recall index is a line-oriented
+/// document: one hit is one block of lines, so a disappeared hit or a
+/// rewritten snippet is exactly a line the model saw that is gone. The
+/// shared header line cancels itself out.
+fn lines_are_multisubset(before: &str, after: &str) -> bool {
+    let mut remaining: Vec<&str> = after.lines().collect();
+    for line in before.lines() {
+        match remaining.iter().position(|candidate| *candidate == line) {
+            Some(position) => {
+                remaining.remove(position);
+            }
+            None => return false,
+        }
+    }
+    true
+}
+
+/// Compose the correction notice from what is true right now plus the one
+/// thing the present cannot express: whether earlier content was withdrawn.
+/// Recomputing — rather than accumulating and superseding — is what makes a
+/// stale notice impossible: when the operator re-grants a purpose or recreates
+/// a topic, the fact that warranted the notice is gone, so the notice is gone,
+/// and the prompt never asserts a withdrawal next to the very content it
+/// describes. Redaction and revocation facts persist exactly as long as they
+/// are true. The withdrawal caveat is different: it is a HISTORICAL fact —
+/// assistant prose quoting withdrawn memory stays visible for the rest of the
+/// run — so it persists exactly as long as the risk it warns about rather than
+/// expiring after one turn. A one-turn expiry was the earlier design; it
+/// oscillated the notice in and out at every planned-step boundary (each step
+/// clones the original unrepaired working memory) and left standing prose
+/// quotations unexplained from the second turn on.
 fn correction_notice(
-    snapshot: &MemorySnapshot,
-    outcome: RepairOutcome,
+    recall_allowed: bool,
+    retrieval_allowed: bool,
+    withdrawal_latched: bool,
     redacted_tool_results: usize,
 ) -> Option<String> {
     let mut facts = Vec::new();
-    if !snapshot.automatic_recall_allowed() {
+    if !recall_allowed {
         facts.push("automatic memory recall is revoked; no memory content is part of this prompt");
-    } else if outcome == RepairOutcome::Removed {
-        facts.push("the durable memory section was removed; earlier memory content in this conversation is withdrawn");
-    } else if outcome == RepairOutcome::Refreshed {
-        facts.push("the durable memory section was refreshed to its current state; earlier versions of it are superseded");
     }
-    if !snapshot.tool_retrieval_allowed() && redacted_tool_results > 0 {
+    if withdrawal_latched {
+        facts.push("memory content quoted or shown earlier in this conversation was withdrawn or superseded since; treat it as unreliable unless it matches the current memory state");
+    }
+    if !retrieval_allowed && redacted_tool_results > 0 {
         facts.push("memory retrieval is revoked; memory content quoted in earlier tool results is redacted and must not be used");
     } else if redacted_tool_results > 0 {
         facts.push("some memory content quoted in earlier tool results is redacted because its topic was deleted; it must not be used");
@@ -257,6 +311,20 @@ fn correction_notice(
     ))
 }
 
+/// Fingerprint one redacted tool result by its ORIGINAL content. The event
+/// gate compares fingerprints rather than counts so that a same-count change
+/// in composition — one topic recreated while another is deleted inside a
+/// single probe window — still registers as a visible change. Hashing the
+/// original content (not the position) keeps the fingerprint stable across
+/// history appends; compaction reshaping the history legitimately re-edges
+/// the fingerprint, which costs one extra observability event per compaction.
+fn redaction_fingerprint_mix(fingerprint: u64, content: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    content.hash(&mut hasher);
+    fingerprint ^ hasher.finish().wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
 /// Project history through the invalidation lens. Returns `None` when nothing
 /// in this history needs redaction — the caller then uses the original
 /// without copying. Memory tool results are identified structurally:
@@ -265,19 +333,21 @@ fn correction_notice(
 pub fn project_history_through_invalidation(
     history: &[Message],
     snapshot: &MemorySnapshot,
-) -> Option<(Vec<Message>, usize)> {
+) -> Option<(Vec<Message>, usize, u64)> {
     let retrieval_allowed = snapshot.tool_retrieval_allowed();
     let mut redacted = 0usize;
+    let mut fingerprint = 0u64;
     let mut projected: Option<Vec<Message>> = None;
     for (index, message) in history.iter().enumerate() {
         let replacement = scrub_tool_message(history, index, message, snapshot, retrieval_allowed);
         if let Some(replacement) = replacement {
             redacted += 1;
+            fingerprint = redaction_fingerprint_mix(fingerprint, &message.content);
             let projected = projected.get_or_insert_with(|| history.to_vec());
             projected[index] = replacement;
         }
     }
-    projected.map(|messages| (messages, redacted))
+    projected.map(|messages| (messages, redacted, fingerprint))
 }
 
 fn scrub_tool_message(
@@ -399,10 +469,15 @@ pub struct InvalidationApplication {
     /// same order; `None` entries mean the original applies unchanged.
     pub projected_histories: Vec<Option<Vec<Message>>>,
     pub report: InvalidationReport,
-    /// True when anything the model can see changed this turn: the memory
-    /// section moved, the correction notice changed, or the redaction count
-    /// changed. Steady-state turns — including turns where redactions exist
-    /// but nothing new happened — report false.
+    /// Fingerprint of the redacted set in this turn's projection, folded into
+    /// the visible-state comparison — part of the event gate, not the report.
+    pub redaction_fingerprint: u64,
+    /// True when anything the model can see changed since the last turn of
+    /// this run: the converged memory section, the correction notice, or the
+    /// redaction fingerprint. The comparison is against the CONVERGED state,
+    /// not the mutation of this turn's working-memory copy — a planned step
+    /// re-converges a fresh clone every step, which changes nothing the model
+    /// has seen and therefore reports false.
     pub repaired: bool,
 }
 
@@ -415,6 +490,7 @@ pub fn apply_memory_invalidation(
     let mut application = InvalidationApplication {
         projected_histories: Vec::new(),
         report: InvalidationReport::default(),
+        redaction_fingerprint: 0,
         repaired: false,
     };
     let Some(snapshot) = guard.snapshot() else {
@@ -430,10 +506,56 @@ pub fn apply_memory_invalidation(
     // with the backend says nothing about the copy in front of us. The repair
     // is idempotent: in steady state it compares equal and reports Unchanged,
     // which is exactly what keeps the no-change steady state byte-identical.
+    // The PRE-repair copy still matters for one thing: it is what the first
+    // turn of a resumed session would have shown without enforcement, so it
+    // seeds the visible-state baseline.
+    let pre_repair_section = working_memory
+        .iter()
+        .find(|message| is_durable_memory_message(message))
+        .map(|message| message.content.clone());
     let recall_allowed = snapshot.automatic_recall_allowed();
+    let retrieval_allowed = snapshot.tool_retrieval_allowed();
+    let recall_index = if recall_allowed {
+        snapshot.recall_index()
+    } else {
+        None
+    };
     let outcome = repair_working_memory(working_memory, snapshot);
+    // First apply of the run: the visible-state baseline is what the
+    // pre-repair copy would have shown — for a resumed session with a
+    // cross-run deletion, that is the stale section, and the removal IS a
+    // visible change.
+    let baseline = guard.last_visible.take().unwrap_or(VisibleState {
+        section: pre_repair_section,
+        notice: None,
+        redaction_fingerprint: 0,
+    });
+    // Withdrawals latch the standing caveat: prose quotations of the
+    // withdrawn content stay visible for the rest of the run, so the warning
+    // does too. The latch fires only when content the model actually SAW is
+    // gone or changed — the baseline section loses a line to the refresh or
+    // is removed outright. A purely additive refresh, a hit reordering, or
+    // the loss of content that was never displayed withdraws nothing the
+    // model could quote, so it does not latch. Revocation-driven removal does
+    // not withdraw facts — the topics still exist, their display is merely
+    // paused — and injection adds rather than withdraws.
+    let withdrew_visible_content = match outcome {
+        RepairOutcome::Removed => recall_allowed && baseline.section.is_some(),
+        RepairOutcome::Refreshed => match (&baseline.section, &recall_index) {
+            (Some(before), Some(after)) => {
+                let after = format!("{DURABLE_MEMORY_PREFIX}{}", after.trim_end());
+                !lines_are_multisubset(before, &after)
+            }
+            (Some(_), None) => true,
+            (None, _) => false,
+        },
+        _ => false,
+    };
+    if withdrew_visible_content {
+        guard.withdrawal_latched = true;
+    }
     match outcome {
-        RepairOutcome::Refreshed => {
+        RepairOutcome::Refreshed | RepairOutcome::Injected => {
             application.report.recall_updated = true;
         }
         RepairOutcome::Removed => {
@@ -443,9 +565,6 @@ pub fn apply_memory_invalidation(
                 application.report.recall_revoked = true;
             }
         }
-        RepairOutcome::Injected => {
-            application.report.recall_updated = true;
-        }
         RepairOutcome::Unchanged => {}
     }
     // Reconcile the correction notice against current facts: at most one
@@ -453,7 +572,12 @@ pub fn apply_memory_invalidation(
     // Byte-stability matters — the steady state must not churn — so when the
     // facts change nothing, the existing notice is left untouched rather than
     // cleared and re-appended.
-    let desired = correction_notice(snapshot, outcome, application.report.redacted_tool_results);
+    let desired = correction_notice(
+        recall_allowed,
+        retrieval_allowed,
+        guard.withdrawal_latched,
+        application.report.redacted_tool_results,
+    );
     let existing: Vec<&String> = working_memory
         .iter()
         .filter(|message| {
@@ -471,14 +595,25 @@ pub fn apply_memory_invalidation(
             working_memory.push(Message::system(notice));
         }
     }
-    // The observability event answers "did anything the model can see
-    // change", not "did this subsystem do work": redaction is re-derived
-    // from pristine history every turn, so a constant count is steady state
-    // and must not emit per-turn noise.
-    application.repaired = outcome != RepairOutcome::Unchanged || desired != guard.last_notice;
-    application.repaired = guard.record_redaction_turn(application.report.redacted_tool_results)
-        || application.repaired;
-    guard.last_notice = desired;
+    // The observability event answers "did anything the model can see change
+    // since the last turn", not "did this subsystem do work". The comparison
+    // target is the state the prompt converges to, so a step boundary that
+    // re-converges a fresh clone to the byte-identical state the previous
+    // step ended on reports nothing — nothing visible changed.
+    let desired_section =
+        recall_index.map(|index| format!("{DURABLE_MEMORY_PREFIX}{}", index.trim_end()));
+    let visible = VisibleState {
+        section: desired_section,
+        notice: desired,
+        redaction_fingerprint: application.redaction_fingerprint,
+    };
+    application.repaired = visible != baseline;
+    if application.repaired && visible.notice != baseline.notice && !recall_allowed {
+        // The revocation fact appearing or disappearing is itself the visible
+        // change even when no memory section existed to remove.
+        application.report.recall_revoked = true;
+    }
+    guard.last_visible = Some(visible);
     application
 }
 
@@ -493,8 +628,9 @@ fn project_histories(
 ) {
     for history in histories {
         match project_history_through_invalidation(history, snapshot) {
-            Some((projected, count)) => {
+            Some((projected, count, fingerprint)) => {
                 application.report.redacted_tool_results += count;
+                application.redaction_fingerprint ^= fingerprint;
                 application.projected_histories.push(Some(projected));
             }
             None => application.projected_histories.push(None),
@@ -518,6 +654,7 @@ pub fn project_memory_invalidation(
     let mut application = InvalidationApplication {
         projected_histories: Vec::new(),
         report: InvalidationReport::default(),
+        redaction_fingerprint: 0,
         repaired: false,
     };
     let Some(snapshot) = guard.snapshot() else {
@@ -527,7 +664,9 @@ pub fn project_memory_invalidation(
         return application;
     };
     project_histories(snapshot, histories, &mut application);
-    application.repaired = guard.record_redaction_turn(application.report.redacted_tool_results);
+    // The projection-only path has no working-memory surface, so the
+    // redaction fingerprint IS the whole converged visible state.
+    application.repaired = guard.record_redaction_fingerprint(application.redaction_fingerprint);
     application
 }
 
@@ -584,7 +723,7 @@ mod tests {
             "live topics keep their content"
         );
         let dead = snapshot(&[], true, true);
-        let (projected, count) =
+        let (projected, count, _) =
             project_history_through_invalidation(&history, &dead).expect("must redact");
         assert_eq!(count, 1);
         assert!(
@@ -602,7 +741,7 @@ mod tests {
     fn topic_normalization_links_unicode_and_spaced_names() {
         let history = read_memory_round("偏好 设置", "use tabs");
         let dead = snapshot(&[], true, true);
-        let (projected, count) =
+        let (projected, count, _) =
             project_history_through_invalidation(&history, &dead).expect("must redact");
         assert_eq!(count, 1);
         assert!(!projected[2].content.contains("use tabs"));
@@ -612,7 +751,7 @@ mod tests {
     fn retrieval_revocation_redacts_every_memory_tool_result() {
         let history = read_memory_round("Database Rules", "Use Aurora database");
         let revoked = snapshot(&["database-rules"], true, false);
-        let (projected, count) =
+        let (projected, count, _) =
             project_history_through_invalidation(&history, &revoked).expect("must redact");
         assert_eq!(count, 1);
         assert!(projected[2].content.contains("retrieval was revoked"));
@@ -639,7 +778,7 @@ mod tests {
             },
         ];
         let partial = snapshot(&["style"], true, true);
-        let (projected, count) =
+        let (projected, count, _) =
             project_history_through_invalidation(&history, &partial).expect("must prune");
         assert_eq!(count, 1);
         assert!(
@@ -650,7 +789,7 @@ mod tests {
         assert!(projected[1].content.contains("[style]"));
         // Retrieval revocation drops the whole result.
         let revoked = snapshot(&["style"], true, false);
-        let (projected, _) =
+        let (projected, _, _) =
             project_history_through_invalidation(&history, &revoked).expect("must redact");
         assert!(projected[1].content.contains("retrieval was revoked"));
     }
@@ -755,38 +894,39 @@ mod tests {
     }
 
     #[test]
-    fn correction_notice_is_a_pure_function_of_current_facts() {
+    fn correction_notice_combines_current_facts_and_the_withdrawal_latch() {
         // Revoked recall is a current fact: it persists exactly as long as
-        // the grant is off, whatever the repair outcome was.
-        let revoked = snapshot(&[], false, true);
-        let notice = correction_notice(&revoked, RepairOutcome::Unchanged, 0)
-            .expect("a withdrawal explains itself");
+        // the grant is off.
+        let notice =
+            correction_notice(false, true, false, 0).expect("a withdrawal explains itself");
         assert!(notice.contains("recall is revoked"), "{notice}");
-        assert!(notice.starts_with("Memory correction"));
+        assert!(notice.starts_with(CORRECTION_NOTICE_PREFIX));
 
-        // Removal is a transition fact: it narrates the turn it happens on.
-        let live = snapshot(&[], true, true);
-        let notice = correction_notice(&live, RepairOutcome::Removed, 0).unwrap();
-        assert!(notice.contains("was removed"), "{notice}");
-        // …and expires the next turn, when the withdrawn content is no longer
-        // anywhere in the prompt.
-        assert!(correction_notice(&live, RepairOutcome::Unchanged, 0).is_none());
+        // The latched withdrawal caveat is a standing fact: it composes
+        // identically on every turn after the withdrawal, which is exactly
+        // what keeps the notice stable across step boundaries.
+        let notice = correction_notice(true, true, true, 0).unwrap();
+        assert!(notice.contains("withdrawn or superseded"), "{notice}");
+        assert_eq!(
+            notice,
+            correction_notice(true, true, true, 0).unwrap(),
+            "the standing caveat is byte-stable turn over turn"
+        );
 
         // Redactions persist exactly as long as they exist in the projection.
-        let notice = correction_notice(&live, RepairOutcome::Unchanged, 2).unwrap();
+        let notice = correction_notice(true, true, false, 2).unwrap();
         assert!(notice.contains("redacted"), "{notice}");
         assert!(notice.contains("deleted"), "{notice}");
 
         // Revoked retrieval with visible redactions names both facts.
-        let retrieval_revoked = snapshot(&[], true, false);
-        let notice = correction_notice(&retrieval_revoked, RepairOutcome::Unchanged, 1).unwrap();
+        let notice = correction_notice(true, false, false, 1).unwrap();
         assert!(notice.contains("retrieval is revoked"), "{notice}");
         // Revoked retrieval with nothing redacted narrates nothing: there is
         // no quoted content to warn about.
-        assert!(correction_notice(&retrieval_revoked, RepairOutcome::Unchanged, 0).is_none());
+        assert!(correction_notice(true, false, false, 0).is_none());
 
         // A healthy snapshot in steady state produces no notice.
-        assert!(correction_notice(&live, RepairOutcome::Unchanged, 0).is_none());
+        assert!(correction_notice(true, true, false, 0).is_none());
     }
 
     /// A revocation followed by a re-grant must not leave the stale "recall
@@ -1006,6 +1146,282 @@ mod tests {
             "the notice dies with its facts: {working:?}"
         );
         assert!(application.repaired, "the lifting of redaction IS news");
+    }
+
+    /// The planned-step flap regression: steps clone the plan loop's original
+    /// working memory, so every step's first turn re-converges a copy that
+    /// was never repaired. The repair must still run (the copy is genuinely
+    /// stale), but the correction notice must be byte-stable across the
+    /// boundary and the observability event must stay quiet — nothing the
+    /// model can see changed between one step's last turn and the next step's
+    /// first. Driven through the real store with a deletion mid-flight.
+    #[test]
+    fn step_boundary_reconvergence_is_byte_stable_and_silent() {
+        use rove_state::memory::durable::{MemoryScope, MemoryType};
+        use rove_state::memory::management::ManagedMemoryTopicWrite;
+        use rove_state::memory::permissions;
+        use rove_state::memory::store::{MemoryStore, migrate_memory};
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let memory_dir = temp.path().join("memory");
+        migrate_memory(&memory_dir, true).unwrap();
+        {
+            let mut store = MemoryStore::open(&memory_dir).unwrap();
+            store
+                .write_user(
+                    ManagedMemoryTopicWrite {
+                        slug: "database-rules".into(),
+                        title: "Database rules".into(),
+                        memory_type: MemoryType::Project,
+                        scope: MemoryScope::Project,
+                        confidence: 0.95,
+                        description: String::new(),
+                        content: "Use Aurora database".into(),
+                    },
+                    true,
+                    None,
+                )
+                .unwrap();
+        }
+        permissions::set_permissions(&memory_dir, 0, true, true, true, None, None).unwrap();
+
+        // The plan loop's original working memory: repaired once at run start
+        // (injection), then never again — the mid-step repair writes into the
+        // step's clone, not into this original.
+        let mut guard = ActiveMemoryGuard::new(memory_dir.clone(), "database", 8);
+        let mut plan_loop_original: Vec<Message> = Vec::new();
+        apply_memory_invalidation(&mut guard, &mut plan_loop_original, &[]);
+        assert!(
+            plan_loop_original
+                .iter()
+                .any(|m| m.content.contains("Aurora")),
+            "run start injects the section: {plan_loop_original:?}"
+        );
+
+        // Step 1 clones the original. Mid-step, the operator deletes the
+        // topic; the deletion turn fires exactly one event.
+        let mut step1 = plan_loop_original.clone();
+        let application = apply_memory_invalidation(&mut guard, &mut step1, &[]);
+        assert!(!application.repaired, "steady state before the deletion");
+        {
+            let mut store = MemoryStore::open(&memory_dir).unwrap();
+            assert!(store.delete("database-rules").unwrap());
+        }
+        let deletion_turn = apply_memory_invalidation(&mut guard, &mut step1, &[]);
+        assert!(deletion_turn.repaired, "the deletion IS visible news");
+        assert!(deletion_turn.report.recall_removed);
+        assert!(
+            !step1.iter().any(|m| m.content.contains("Aurora")),
+            "the section leaves the copy"
+        );
+        let notices: Vec<String> = step1
+            .iter()
+            .filter(|m| m.content.starts_with(CORRECTION_NOTICE_PREFIX))
+            .map(|m| m.content.clone())
+            .collect();
+        assert_eq!(notices.len(), 1, "exactly one notice: {step1:?}");
+        assert!(
+            notices[0].contains("withdrawn or superseded"),
+            "the standing caveat names the withdrawal: {}",
+            notices[0]
+        );
+
+        // Later turns of step 1: the caveat persists unchanged — it no
+        // longer expires after one turn, because prose quotations of the
+        // withdrawn content stay visible for the rest of the run.
+        let steady = apply_memory_invalidation(&mut guard, &mut step1, &[]);
+        assert!(!steady.repaired, "no flap inside the step");
+        assert!(
+            step1.iter().any(|m| m.content == notices[0]),
+            "the same notice bytes survive: {step1:?}"
+        );
+
+        // Step 2 clones the ORIGINAL — the stale pre-deletion copy, section
+        // included. The repair must strip it again, but since the converged
+        // state matches what the model has seen since the deletion turn, no
+        // event fires and the notice is byte-identical.
+        let mut step2 = plan_loop_original.clone();
+        assert!(
+            step2.iter().any(|m| m.content.contains("Aurora")),
+            "the clone really is unrepaired"
+        );
+        let boundary = apply_memory_invalidation(&mut guard, &mut step2, &[]);
+        assert!(
+            !boundary.repaired,
+            "re-converging a fresh clone is not visible news"
+        );
+        assert!(
+            !step2.iter().any(|m| m.content.contains("Aurora")),
+            "the stale section is still repaired away: {step2:?}"
+        );
+        let notices2: Vec<String> = step2
+            .iter()
+            .filter(|m| m.content.starts_with(CORRECTION_NOTICE_PREFIX))
+            .map(|m| m.content.clone())
+            .collect();
+        assert_eq!(notices2.len(), 1, "exactly one notice in step 2: {step2:?}");
+        assert_eq!(
+            notices2[0], notices[0],
+            "the caveat is byte-stable across the step boundary"
+        );
+        // And it stays quiet for the rest of step 2 — the old design
+        // re-fired the notice in every step for the rest of the run.
+        let quiet = apply_memory_invalidation(&mut guard, &mut step2, &[]);
+        assert!(!quiet.repaired, "no oscillation inside step 2 either");
+    }
+
+    /// A same-count composition change inside one probe window must still
+    /// register: topic X is recreated (un-redacting its old quote) while
+    /// topic Y is deleted (redacting its quote). Counts compare equal, so
+    /// only the content fingerprint sees the edge.
+    #[test]
+    fn redaction_fingerprint_catches_same_count_composition_changes() {
+        let x_round = read_memory_round("Topic X", "content of topic x is long enough");
+        let y_round = read_memory_round("Topic Y", "content of topic y is long enough");
+        let mut history = x_round.clone();
+        history.extend(y_round.clone());
+
+        // Both dead: two redactions.
+        let dead = snapshot(&[], true, true);
+        let (_, count_xy, fingerprint_xy) =
+            project_history_through_invalidation(&history, &dead).expect("both redact");
+        assert_eq!(count_xy, 2);
+
+        // X alive again, Y still dead: one redaction of DIFFERENT content
+        // than Y-alive-X-dead would produce.
+        let x_live = snapshot(&["topic-x"], true, true);
+        let (_, count_x, fingerprint_x) =
+            project_history_through_invalidation(&history, &x_live).expect("y redacts");
+        let y_live = snapshot(&["topic-y"], true, true);
+        let (_, count_y, fingerprint_y) =
+            project_history_through_invalidation(&history, &y_live).expect("x redacts");
+        assert_eq!(count_x, 1);
+        assert_eq!(count_y, 1);
+        assert_ne!(
+            fingerprint_x, fingerprint_y,
+            "same count, different composition: the fingerprint must differ"
+        );
+        assert_ne!(
+            fingerprint_xy, fingerprint_x,
+            "the fingerprint tracks the redacted set, not just its size"
+        );
+    }
+
+    /// The withdrawal latch is precise about what the model SAW: a purely
+    /// additive refresh or a hit reordering withdraws nothing quotable, so no
+    /// caveat appears — while a refresh that drops or rewrites a visible hit
+    /// latches the caveat for the rest of the run.
+    #[test]
+    fn withdrawal_latch_distinguishes_additive_from_destructive_refreshes() {
+        // Multiset subset semantics directly.
+        let before = "Durable memory:\n# rove Memory\n\n- [a] alpha\n- [b] beta";
+        assert!(lines_are_multisubset(before, before));
+        assert!(lines_are_multisubset(
+            before,
+            "Durable memory:\n# rove Memory\n\n- [b] beta\n- [a] alpha\n- [c] gamma"
+        ));
+        assert!(!lines_are_multisubset(
+            before,
+            "Durable memory:\n# rove Memory\n\n- [a] alpha"
+        ));
+        assert!(!lines_are_multisubset(
+            before,
+            "Durable memory:\n# rove Memory\n\n- [a] alpha\n- [b] beta rewritten"
+        ));
+
+        // End to end through a real store: an additive refresh latches
+        // nothing, a destructive one latches the caveat permanently.
+        use rove_state::memory::durable::{MemoryScope, MemoryType};
+        use rove_state::memory::management::ManagedMemoryTopicWrite;
+        use rove_state::memory::permissions;
+        use rove_state::memory::store::{MemoryStore, migrate_memory};
+
+        fn topic(slug: &str, content: &str) -> ManagedMemoryTopicWrite {
+            ManagedMemoryTopicWrite {
+                slug: slug.into(),
+                title: slug.into(),
+                memory_type: MemoryType::Project,
+                scope: MemoryScope::Project,
+                confidence: 0.9,
+                description: String::new(),
+                content: content.into(),
+            }
+        }
+        let temp = tempfile::TempDir::new().unwrap();
+        let memory_dir = temp.path().join("memory");
+        migrate_memory(&memory_dir, true).unwrap();
+        {
+            let mut store = MemoryStore::open(&memory_dir).unwrap();
+            store
+                .write_user(
+                    topic("database-rules", "use the aurora database everywhere"),
+                    true,
+                    None,
+                )
+                .unwrap();
+        }
+        permissions::set_permissions(&memory_dir, 0, true, true, true, None, None).unwrap();
+        let mut guard = ActiveMemoryGuard::new(memory_dir.clone(), "database", 8);
+        let mut working: Vec<Message> = Vec::new();
+        apply_memory_invalidation(&mut guard, &mut working, &[]);
+        assert!(working.iter().any(|m| m.content.contains("aurora")));
+
+        // Additive: a second matching topic joins the recall — the section
+        // visibly changes (an event is fine) but nothing the model saw is
+        // gone, so no caveat may appear.
+        {
+            let mut store = MemoryStore::open(&memory_dir).unwrap();
+            store
+                .write_user(
+                    topic("database-backup", "snapshot the database nightly"),
+                    true,
+                    None,
+                )
+                .unwrap();
+        }
+        let additive = apply_memory_invalidation(&mut guard, &mut working, &[]);
+        assert!(
+            additive.report.recall_updated,
+            "the additive join is a refresh"
+        );
+        assert!(
+            !working
+                .iter()
+                .any(|m| m.content.starts_with(CORRECTION_NOTICE_PREFIX)),
+            "an additive refresh withdraws nothing: {working:?}"
+        );
+
+        // Destructive: rewriting the first topic's body removes lines the
+        // model saw — the caveat latches and persists byte-stable.
+        {
+            let mut store = MemoryStore::open(&memory_dir).unwrap();
+            let current = store.read("database-rules").unwrap().unwrap();
+            store
+                .write_user(
+                    topic("database-rules", "use the cassandra database everywhere"),
+                    false,
+                    Some(&current.updated_at),
+                )
+                .unwrap();
+        }
+        apply_memory_invalidation(&mut guard, &mut working, &[]);
+        let caveats: Vec<String> = working
+            .iter()
+            .filter(|m| m.content.starts_with(CORRECTION_NOTICE_PREFIX))
+            .map(|m| m.content.clone())
+            .collect();
+        assert_eq!(caveats.len(), 1, "exactly one caveat: {working:?}");
+        assert!(
+            caveats[0].contains("withdrawn or superseded"),
+            "the destructive refresh is a withdrawal: {}",
+            caveats[0]
+        );
+        let steady = apply_memory_invalidation(&mut guard, &mut working, &[]);
+        assert!(!steady.repaired, "the latched caveat is steady state");
+        assert!(
+            working.iter().any(|m| m.content == caveats[0]),
+            "the same caveat bytes persist: {working:?}"
+        );
     }
 
     /// An agent instruction or resumption artifact that merely starts with

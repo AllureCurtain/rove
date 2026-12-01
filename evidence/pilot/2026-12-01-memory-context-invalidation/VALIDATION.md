@@ -132,11 +132,52 @@ state 242 + 2 environmental failures unchanged, engine 124+14+2+4+1+2
 new cross-step regression test, CLI 197/197 under `ROVE_CONFIG_ROOT`
 isolation, fmt/clippy clean.
 
+## Delta review of the review fixes
+
+A second independent adversarial review ran against the fix commit itself
+(brief: verify every claimed fix, replicate behavior end to end in temporary
+tests, hunt for defects the rewrite introduced). It confirmed all five fixes
+— the cross-step leak closed with no planned execution path able to carry a
+stale section, the re-grant contradiction gone, steady-state byte identity
+verified empirically, `read_dir` propagation correct, the marker
+truncation-proof — and produced four follow-up findings:
+
+| Finding | Verdict | Resolution |
+| --- | --- | --- |
+| 1. The one-turn transition-fact expiry oscillates the correction notice in and out at every planned-step boundary: each step clones the original unrepaired working memory, so step N's first turn re-fires the transition and its second turn expires it — one deletion produced 2+ `memory_invalidation` events per step for the rest of the run, violating the event gate's own contract | CONFIRMED (replicated end to end in the reviewer's harness) | FIXED: the withdrawal caveat is now a run-scoped latch — a historical fact that persists exactly as long as the prose quotations it warns about — so the notice is byte-stable across step boundaries; the observability event compares the CONVERGED visible state (post-repair section, desired notice, redaction fingerprint) against what the model saw after the previous turn, so per-step re-convergence of a fresh clone is silent. The integration regression now also asserts exactly one event per deletion across the whole run and one stable notice in every later-step prompt; `step_boundary_reconvergence_is_byte_stable_and_silent` pins the mechanism |
+| 2. The same one-turn expiry shortened the prose-quotation mitigation to a single turn although the quotations stay visible forever | CONFIRMED mechanism — design regression | FIXED by the same latch: the standing caveat persists for the rest of the run. This is a deliberate reversal of the "pure function of current facts" design for the withdrawal fact alone, recorded in `docs/decisions.md` — revocation and redaction facts remain pure functions of the present |
+| 3. Redaction edges compare counts, so a same-count composition change inside one probe window (one topic recreated while another dies) fires no event | PLAUSIBLE — traced, not replicated | FIXED: the edge compares a fingerprint of the redacted ORIGINAL content rather than the count; `redaction_fingerprint_catches_same_count_composition_changes` pins the distinguishing case |
+| 4. The notice reconcile strips any system message sharing the `Memory correction (operator decision` prefix, including foreign content the subsystem never wrote | PLAUSIBLE — low | MITIGATED: the strip prefix is narrowed to the full framing sentence every notice carries (`Memory correction (operator decision, not an error):`), which is this subsystem's namespace; an operator instruction reproducing the framing verbatim is indistinguishable by design |
+
+The latch implementation is precise about visibility, not merely about
+repair outcomes: it fires only when content the model actually SAW disappears
+or changes — the baseline section (last turn's converged state, or the
+pre-repair copy on a resumed first turn) loses a line to the refresh
+(line-multiset comparison) or is removed outright. Purely additive refreshes,
+hit reorderings, revocation-driven removal (display pause, not withdrawal)
+and content lost before ever being displayed do not latch.
+`withdrawal_latch_distinguishes_additive_from_destructive_refreshes` pins the
+distinction end to end through a real store.
+
+Post-fix validation: engine lib 129/129 including 13 invalidation unit tests,
+integration suite green including the strengthened cross-step regression
+(326-test binary), fmt/clippy clean.
+
 ## Known limits carried forward
 
+
 - Compaction summaries, session notes and assistant-message quotations are
-  unattributable prose derivations; the correction notice mitigates rather
-  than redacts them until derivation-aware erasure lands.
+  unattributable prose derivations; the standing correction caveat mitigates
+  rather than redacts them until derivation-aware erasure lands. Tool results
+  quoting an EDITED (not deleted) topic are never redacted — quoting content
+  is structurally indistinguishable from authoring it — so the caveat is the
+  mitigation there as well.
+- A revocation with no deletion does not latch the caveat: prose quotations
+  of a topic deleted while recall was revoked carry no standing warning after
+  re-grant (documented in `docs/decisions.md`).
+- An operator action and its exact reversal inside one probe window produce
+  no observability event — correct for the model (nothing visible changed
+  across turns) but a trace gap for audit.
 - In-place edits of legacy topic files touching neither the directory nor the
   index are outside the probe (the runtime never writes that way).
 - Enforcement is per-turn: content already transmitted to a provider in
