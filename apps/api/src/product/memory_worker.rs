@@ -68,11 +68,6 @@ async fn run_memory_worker_tick(
     store: &Arc<dyn ProductStore>,
     offset: usize,
 ) -> usize {
-    // The user-level store belongs to no workspace, so no workspace scan ever
-    // reaches it: drain its erasure jobs once per tick independent of the
-    // fleet. Extraction never targets it — extraction scans a workspace's
-    // sessions into that workspace's candidates.
-    drain_user_memory_store(state).await;
     let workspaces = match store.list_workspaces().await {
         Ok(workspaces) => workspaces,
         Err(error) => {
@@ -80,6 +75,24 @@ async fn run_memory_worker_tick(
             return offset;
         }
     };
+    // The user-level store belongs to no workspace, so no workspace scan ever
+    // reaches it: drain its erasure jobs once per tick independent of the
+    // fleet, with the union of every workspace's session-notes directory as
+    // the scan corpus — copies of a global fact live in workspace session
+    // notes, so scanning only the user store's own (empty) sessions
+    // directory would redact nothing anywhere. Workspaces whose memory
+    // directory cannot be resolved contribute nothing, never an error.
+    // Extraction never targets the user store — extraction scans a
+    // workspace's sessions into that workspace's candidates.
+    let mut scan_dirs = Vec::new();
+    for workspace in &workspaces {
+        if let Ok(Some((_, directory, _))) =
+            memory_context_for_workspace(state, store, &workspace.id).await
+        {
+            scan_dirs.push(directory.join("sessions"));
+        }
+    }
+    drain_user_memory_store(state, scan_dirs).await;
     let len = workspaces.len();
     if len == 0 {
         return 0;
@@ -154,7 +167,7 @@ async fn run_memory_worker_tick(
 /// Drain one bounded worker pass from the operator's user-level memory store.
 /// Failure is logged, never fatal to the workspace scan — one store's state
 /// must not stall erasure everywhere else.
-async fn drain_user_memory_store(state: &ApiState) {
+async fn drain_user_memory_store(state: &ApiState, scan_dirs: Vec<std::path::PathBuf>) {
     let Some(directory) = state.inner.config.user_memory_durable_dir() else {
         return;
     };
@@ -162,7 +175,7 @@ async fn drain_user_memory_store(state: &ApiState) {
         if !store::sqlite_memory_enabled(&directory)? {
             return Ok(None);
         }
-        let report = MemoryStore::open(&directory)?.worker_pass()?;
+        let report = MemoryStore::open(&directory)?.worker_pass_scanning(&scan_dirs)?;
         Ok(Some(
             report.completed + report.retried + report.dead_lettered,
         ))

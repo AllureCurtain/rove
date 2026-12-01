@@ -870,3 +870,36 @@ fn unparseable_temporal_bounds_skip_the_candidate_instead_of_dropping_the_window
         "offsets canonicalize to the fixed-width UTC form"
     );
 }
+
+#[test]
+fn narrow_scope_declarations_admit_as_project_never_unbindable() {
+    // Regression: extraction used to admit the model's declared scope
+    // verbatim while forcing both bindings to none — a "session" or "agent"
+    // candidate became fail-closed invisible forever once confirmed, with
+    // no runtime identity that could ever have bound it. Admission forces
+    // project scope: scope narrowing is the operator's confirmation-time
+    // decision, and global memory is never the extraction model's to mint.
+    let fixture = Fixture::new();
+    fixture.grant_and_seed();
+    fixture.run(&["I prefer PostgreSQL over MySQL"], true);
+    fixture.scan();
+    let mut model = |prompt: &ExtractionPrompt| {
+        let message = &prompt.transcript[0];
+        let fragment = message.text[..20.min(message.text.len())].to_string();
+        Ok(format!(
+            "{{\"candidates\": [{{\"slug\": \"session-flavored\", \"title\": \"t\", \"memory_type\": \"project\", \"scope\": \"session\", \"confidence\": 0.8, \"description\": \"\", \"content\": \"The user prefers PostgreSQL.\", \"evidence\": [{{\"source_ref\": \"{}\", \"fragment\": {}}}]}}]}}",
+            message.source_ref,
+            serde_json::to_string(&fragment).unwrap()
+        ))
+    };
+    let report = fixture.pass(&mut model);
+    assert_eq!(report.committed_candidates, 1);
+    let record = fixture.with_memory(|memory| memory.read("session-flavored").unwrap().unwrap());
+    assert_eq!(
+        record.scope,
+        crate::memory::durable::MemoryScope::Project,
+        "the session declaration never survives admission"
+    );
+    assert_eq!(record.scope_session, None);
+    assert_eq!(record.scope_agent, None);
+}

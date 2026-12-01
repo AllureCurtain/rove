@@ -113,10 +113,17 @@ versioned agent identity belongs to the skill-promotion stage (article
 section 8), which introduces effective-version tracking anyway.
 
 Recall-time: agent-scope records visible only when the current run's
-resolved profile identity matches the binding. Subruns resolve their own
+resolved profile identity matches the binding. ~~Subruns resolve their own
 profiles, so a delegate agent never sees its parent's agent-scoped memory
 unless they share the profile — which is correct semantics, since the scope
-means "this kind of agent", not "this run's agent chain".
+means "this kind of agent", not "this run's agent chain".~~ *(Reversed
+during implementation, recorded here because this analysis otherwise
+misleads: subruns in rove run without resolving their own agent profile —
+they execute the delegate turn-driver inside the parent's run — so they
+inherit the parent's visibility wholesale, sharing its session and agent
+identity. The implemented semantic is coherent with what subruns ARE; the
+"this kind of agent" isolation the original text predicts would require
+per-subrun profile resolution the runtime does not have.)*
 
 ### Part C — user scope: the cross-workspace store
 

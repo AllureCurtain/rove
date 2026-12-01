@@ -642,3 +642,61 @@ fn the_shingle_cap_covers_the_newest_revision_not_the_oldest() {
         "the oldest revision gets spillover only: {oldest_covered} vs {newest_covered}"
     );
 }
+
+#[test]
+fn user_store_erasure_scans_the_workspace_session_dirs_the_host_supplies() {
+    // Regression: the prose scan covered only the store's own sessions
+    // directory. The user-level store has no sessions of its own — sessions
+    // belong to workspaces — so deleting a global memory redacted nothing
+    // anywhere, silently voiding the documented erasure guarantee. The host
+    // supplies workspace session directories as extra corpus.
+    let (temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    let content = "global fact: the fleet gateway uses aurorasaurus replication ".repeat(3);
+    store
+        .write_user(topic("global-fact", &content), true, None)
+        .unwrap();
+
+    // The user store's own sessions directory stays empty; the copies live
+    // in two workspace session directories the host knows about.
+    let sessions = directory.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let workspace_a = temp.path().join("workspace-a-memory").join("sessions");
+    let workspace_b = temp.path().join("workspace-b-memory").join("sessions");
+    std::fs::create_dir_all(&workspace_a).unwrap();
+    std::fs::create_dir_all(&workspace_b).unwrap();
+    std::fs::write(
+        workspace_a.join("01JYZ000000000000000000000AA.md"),
+        format!("# notes\n\n{content}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        workspace_b.join("01JYZ000000000000000000000BB.md"),
+        format!("# notes\n\n{content}\n"),
+    )
+    .unwrap();
+    // One workspace directory is missing entirely; it must neither fail the
+    // job nor shield the others.
+    let workspace_missing = temp.path().join("workspace-gone-memory").join("sessions");
+
+    store.delete("global-fact").unwrap();
+    let report = store
+        .worker_pass_scanning(&[
+            workspace_a.clone(),
+            workspace_missing.clone(),
+            workspace_b.clone(),
+        ])
+        .unwrap();
+    assert_eq!(report.completed, 1);
+    for path in [
+        workspace_a.join("01JYZ000000000000000000000AA.md"),
+        workspace_b.join("01JYZ000000000000000000000BB.md"),
+    ] {
+        let redacted = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !redacted.contains("aurorasaurus"),
+            "the copy must not survive in any scanned workspace: {redacted}"
+        );
+        assert!(redacted.contains(crate::memory::erasure::REDACTION_MARKER));
+    }
+}

@@ -129,11 +129,25 @@ impl Tool for SaveMemoryTool {
         validate_promotion_policy(raw_topic, &content)?;
         let title = display_title(raw_topic);
 
-        let scope = args
-            .get("scope")
-            .and_then(|v| v.as_str())
-            .map(MemoryScope::parse)
-            .unwrap_or_default();
+        // Input scope parsing is strict: a typo must fail loudly rather than
+        // silently widen a memory the model meant to confine into the whole
+        // workspace — fail-open on a confinement field is the wrong direction.
+        let scope = match args.get("scope").and_then(|v| v.as_str()) {
+            None => MemoryScope::default(),
+            Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+                "global" => MemoryScope::Global,
+                "project" => MemoryScope::Project,
+                "session" => MemoryScope::Session,
+                "agent" => MemoryScope::Agent,
+                _ => {
+                    return Err(ToolError::InvalidInput {
+                        reason: format!(
+                            "unknown memory scope '{raw}': expected global, project, session or agent"
+                        ),
+                    });
+                }
+            },
+        };
         let confidence = args
             .get("confidence")
             .and_then(|v| v.as_f64())

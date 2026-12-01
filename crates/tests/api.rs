@@ -2729,6 +2729,7 @@ async fn product_memory_crud_flow(sqlite: bool) {
         "title": "Alpha Rules",
         "memory_type": "project",
         "scope": "session",
+        "scope_session": "session-alpha-run",
         "confidence": 0.85,
         "description": "Stable alpha conventions",
         "content": "Run focused tests first.\n"
@@ -3076,6 +3077,152 @@ async fn product_memory_crud_flow(sqlite: bool) {
             .path()
             .join("platform-memory/topics/oversized.md")
             .exists()
+    );
+}
+
+#[tokio::test]
+async fn product_memory_cross_store_resolution_never_leaks_mutations() {
+    // Blind-review regressions around the two-store resolution:
+    //  - deleting the workspace copy must never reach into the user store
+    //    (one copy per store is one fact per store), and after it the user
+    //    copy is what reads, updates and deletes target — a workspace
+    //    tombstone means "gone from this workspace", never a claim about
+    //    the user's global fact;
+    //  - updates of slugs that exist nowhere are 404, never a cross-store
+    //    conflict;
+    //  - unbound narrow-scope writes are refused: they would be born
+    //    invisible to every session.
+    let server = tempfile::TempDir::new().unwrap();
+    rove_state::memory::store::migrate_memory(&server.path().join("platform-memory"), true)
+        .unwrap();
+    let user_root = tempfile::TempDir::new().unwrap();
+    let mut config = test_config();
+    config.memory.durable_dir = "platform-memory".into();
+    config.user_state_roots = Some(UserStateRoots::from_root(user_root.path()));
+    let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
+    let workspace = create_product_workspace(&app, server.path()).await;
+    let workspace_id = workspace["id"].as_str().unwrap();
+    let topic_url = format!("/product/memory/topics?workspace_id={workspace_id}");
+    let slug_url =
+        |slug: &str| format!("/product/memory/topics/{slug}?workspace_id={workspace_id}");
+
+    // One slug in both stores: the workspace copy shadows the user copy.
+    let mut workspace_copy = serde_json::json!({
+        "slug": "shadow-slug",
+        "title": "Shadow",
+        "memory_type": "project",
+        "scope": "project",
+        "confidence": 0.8,
+        "description": "",
+        "content": "the workspace arrangement"
+    });
+    let created = request_json(&app, "POST", &topic_url, workspace_copy.clone()).await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    workspace_copy["scope"] = serde_json::json!("global");
+    let created = request_json(&app, "POST", &topic_url, workspace_copy.clone()).await;
+    assert_eq!(
+        created.status(),
+        StatusCode::CREATED,
+        "the same slug may exist in both stores — composition shadows by design"
+    );
+    // While both copies are live, reads see the workspace copy.
+    let read = get_response(&app, &slug_url("shadow-slug")).await;
+    let read: serde_json::Value = decode_json(read).await;
+    assert_eq!(read["topic"]["scope"], "project", "{read}");
+    // First delete touches ONLY the workspace store.
+    let deleted = request_json(
+        &app,
+        "DELETE",
+        &slug_url("shadow-slug"),
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    let user_memory_dir = user_root.path().join("memory");
+    {
+        let user_store = rove_state::memory::store::MemoryStore::open(&user_memory_dir).unwrap();
+        assert!(
+            user_store.read("shadow-slug").unwrap().is_some(),
+            "deleting the workspace copy never reaches into the user store"
+        );
+    }
+
+    // Reads fall through the workspace tombstone to the user copy: the
+    // deletion was workspace-scoped, not a claim about the global fact.
+    let read = get_response(&app, &slug_url("shadow-slug")).await;
+    assert_eq!(read.status(), StatusCode::OK);
+    let read: serde_json::Value = decode_json(read).await;
+    assert_eq!(read["topic"]["scope"], "global", "{read}");
+
+    // A repeated delete now targets the user copy — the only live fact
+    // under the slug — exactly once.
+    let deleted = request_json(
+        &app,
+        "DELETE",
+        &slug_url("shadow-slug"),
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    {
+        let user_store = rove_state::memory::store::MemoryStore::open(&user_memory_dir).unwrap();
+        assert!(
+            user_store.read("shadow-slug").unwrap().is_none(),
+            "the second delete targets the user copy now that it alone is live"
+        );
+    }
+    let deleted = request_json(
+        &app,
+        "DELETE",
+        &slug_url("shadow-slug"),
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(deleted.status(), StatusCode::NOT_FOUND);
+
+    // Updates of slugs that exist nowhere are 404, never a crossing
+    // conflict — even when the write scope is global.
+    let mut update = serde_json::json!({
+        "title": "Ghost",
+        "memory_type": "project",
+        "scope": "global",
+        "confidence": 0.5,
+        "description": "",
+        "content": "never existed anywhere"
+    });
+    let missing = request_json(&app, "PUT", &slug_url("ghost-topic"), update.clone()).await;
+    assert_eq!(
+        missing.status(),
+        StatusCode::NOT_FOUND,
+        "a global update of a nonexistent slug is not-found"
+    );
+    update["scope"] = serde_json::json!("project");
+    let missing = request_json(&app, "PUT", &slug_url("ghost-topic"), update.clone()).await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    // Unbound narrow-scope writes are refused on the operator path exactly
+    // like the model path: they would be born invisible to every session.
+    let mut unbound = serde_json::json!({
+        "slug": "unbound-trap",
+        "title": "Unbound",
+        "memory_type": "project",
+        "scope": "session",
+        "confidence": 0.5,
+        "description": "",
+        "content": "invisible forever if admitted"
+    });
+    let refused = request_json(&app, "POST", &topic_url, unbound.clone()).await;
+    assert_eq!(
+        refused.status(),
+        StatusCode::BAD_REQUEST,
+        "an unbound session-scoped create is refused"
+    );
+    unbound["scope_session"] = serde_json::json!("session-deliberate");
+    let accepted = request_json(&app, "POST", &topic_url, unbound.clone()).await;
+    assert_eq!(
+        accepted.status(),
+        StatusCode::CREATED,
+        "the same write with a deliberate binding succeeds"
     );
 }
 

@@ -209,6 +209,21 @@ impl MemoryStore {
     /// action. Extraction jobs are not claimed here: executing them needs a
     /// model, which only the host-driven extraction pass can provide.
     pub fn worker_pass(&mut self) -> std::io::Result<WorkerPassReport> {
+        self.worker_pass_scanning(&[])
+    }
+
+    /// One bounded pass whose prose-derivation scan covers additional session
+    /// directories beyond the store's own. A workspace store passes none —
+    /// copies of its memories live in its own session notes — but the
+    /// user-level store needs the union: a global fact quotes into every
+    /// workspace's session notes, so the host supplies the workspace session
+    /// directories it knows about, and erasure of a global memory scans them
+    /// all. Directories that are missing or unreadable contribute nothing —
+    /// one workspace's state must never shield copies in the others.
+    pub fn worker_pass_scanning(
+        &mut self,
+        extra_scan_dirs: &[std::path::PathBuf],
+    ) -> std::io::Result<WorkerPassReport> {
         let mut report = WorkerPassReport::default();
         if let Ok(drained) = self.materialize_pending() {
             report.drained_views = drained;
@@ -218,7 +233,7 @@ impl MemoryStore {
             let Some(job) = self.claim_next_job(now, WorkerJobKind::ErasureCleanup)? else {
                 break;
             };
-            match self.execute_job(&job) {
+            match self.execute_job(&job, extra_scan_dirs) {
                 Ok(()) => {
                     if self.complete_job(job.id, job.attempts)? {
                         report.completed += 1;
@@ -306,9 +321,15 @@ impl MemoryStore {
         }))
     }
 
-    fn execute_job(&mut self, job: &ClaimedJob) -> std::io::Result<()> {
+    fn execute_job(
+        &mut self,
+        job: &ClaimedJob,
+        extra_scan_dirs: &[std::path::PathBuf],
+    ) -> std::io::Result<()> {
         match job.kind {
-            WorkerJobKind::ErasureCleanup => self.execute_erasure_cleanup(&job.payload),
+            WorkerJobKind::ErasureCleanup => {
+                self.execute_erasure_cleanup(&job.payload, extra_scan_dirs)
+            }
             // Unreachable through worker_pass, which only claims erasure jobs;
             // extraction is executed exclusively by the host-driven pass.
             WorkerJobKind::Extraction => Err(Error::new(
@@ -322,7 +343,11 @@ impl MemoryStore {
     /// database transaction already erased content; this job clears the file
     /// view so no partial content survives a publication failure. Idempotent:
     /// a missing file is the desired end state.
-    fn execute_erasure_cleanup(&mut self, payload: &str) -> std::io::Result<()> {
+    fn execute_erasure_cleanup(
+        &mut self,
+        payload: &str,
+        extra_scan_dirs: &[std::path::PathBuf],
+    ) -> std::io::Result<()> {
         let payload: ErasureCleanupPayload = serde_json::from_str(payload).map_err(|_| {
             Error::new(
                 ErrorKind::InvalidData,
@@ -359,7 +384,7 @@ impl MemoryStore {
             }
         }
         management::erase_derived_topic_file(self.directory(), &payload.slug)?;
-        self.scan_prose_derivations(&payload.memory_id)
+        self.scan_prose_derivations(&payload.memory_id, extra_scan_dirs)
     }
 
     /// Scan prose derivations — session notes and summaries — for verbatim
@@ -371,7 +396,11 @@ impl MemoryStore {
     /// that already cleared the view still converges the scan; replay safety
     /// comes from redaction idempotence (the marker never matches) and from
     /// deleting the shingle rows only after every file scanned.
-    fn scan_prose_derivations(&mut self, memory_id: &str) -> std::io::Result<()> {
+    fn scan_prose_derivations(
+        &mut self,
+        memory_id: &str,
+        extra_scan_dirs: &[std::path::PathBuf],
+    ) -> std::io::Result<()> {
         let hashes: std::collections::HashSet<String> = {
             let mut statement = self
                 .connection
@@ -386,16 +415,37 @@ impl MemoryStore {
         if hashes.is_empty() {
             return Ok(());
         }
-        let sessions_dir = self.directory().join("sessions");
-        let entries = match std::fs::read_dir(&sessions_dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                return self.clear_erasure_shingles(memory_id);
+        // The corpus is the union of the store's own session notes and any
+        // additional directories the host supplies. The union matters for
+        // the user-level store: it has no session notes of its own because
+        // sessions belong to workspaces, so without the extras an erasure
+        // there would scan nothing at all. Missing directories contribute
+        // nothing (there is simply nothing to scan); unreadable ones skip
+        // with a warning rather than failing the job — one workspace's
+        // broken state must never shield copies in the others.
+        let mut scan_dirs = vec![self.directory().join("sessions")];
+        scan_dirs.extend(extra_scan_dirs.iter().cloned());
+        let mut seen_dirs = std::collections::HashSet::new();
+        scan_dirs.retain(|dir| seen_dirs.insert(dir.clone()));
+        let mut paths: Vec<std::path::PathBuf> = Vec::new();
+        for scan_dir in &scan_dirs {
+            match std::fs::read_dir(scan_dir) {
+                Ok(entries) => {
+                    paths.extend(entries.flatten().map(|entry| entry.path()));
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => {
+                    tracing::warn!(
+                        path = %scan_dir.display(),
+                        error = %error,
+                        "memory erasure skipped an unreadable session directory"
+                    );
+                }
             }
-            Err(error) => return Err(error),
-        };
-        let mut paths: Vec<std::path::PathBuf> =
-            entries.flatten().map(|entry| entry.path()).collect();
+        }
+        if paths.is_empty() {
+            return self.clear_erasure_shingles(memory_id);
+        }
         // ULID filenames sort in creation order; scanning newest-first makes
         // the file cap cover the most likely carriers of a recent deletion.
         paths.sort_by_key(|path| {

@@ -451,6 +451,45 @@ pub(crate) fn validate_memory_topic_write(topic: &ManagedMemoryTopicWrite) -> st
     {
         return Err(invalid_input("invalid memory supersession target"));
     }
+    // A bound scope with no binding is born invisible: fail-closed recall
+    // hides it from every session forever, so writing it that way is never
+    // what any surface means. Refuse it outright — the model write path
+    // already derives bindings from runtime identity, and operator surfaces
+    // must supply the binding deliberately. Empty bindings are nonsense
+    // identities and equally refused.
+    if topic.scope == MemoryScope::Session
+        && topic
+            .scope_session
+            .as_deref()
+            .is_none_or(|binding| binding.trim().is_empty())
+    {
+        return Err(invalid_input(
+            "a session-scoped memory requires its session binding",
+        ));
+    }
+    if topic.scope == MemoryScope::Agent
+        && topic
+            .scope_agent
+            .as_deref()
+            .is_none_or(|binding| binding.trim().is_empty())
+    {
+        return Err(invalid_input(
+            "an agent-scoped memory requires its agent binding",
+        ));
+    }
+    // Bindings render into single-line frontmatter: control characters or
+    // line breaks would corrupt the document.
+    for binding in [&topic.scope_session, &topic.scope_agent]
+        .into_iter()
+        .flatten()
+    {
+        if binding
+            .chars()
+            .any(|character| character.is_control() || matches!(character, '\r' | '\n'))
+        {
+            return Err(invalid_input("invalid memory scope binding"));
+        }
+    }
     Ok(())
 }
 
@@ -567,6 +606,12 @@ fn existing_matches_write(existing: &ExistingMemoryTopic, topic: &ManagedMemoryT
             == topic.supersedes.as_ref()
         && frontmatter_time("valid_from") == topic.valid_from
         && frontmatter_time("valid_until") == topic.valid_until
+        // Scope bindings participate exactly like the temporal claims: a
+        // binding-only write — the operator's remediation for an unbound,
+        // fail-closed-invisible record — must never collapse into a silent
+        // no-op that leaves the record invisible forever.
+        && existing.frontmatter.get("scope_session") == topic.scope_session.as_ref()
+        && existing.frontmatter.get("scope_agent") == topic.scope_agent.as_ref()
 }
 
 fn render_topic_document(
@@ -593,8 +638,18 @@ fn render_topic_document(
         .as_ref()
         .map(|value| format!("valid_until: {value}\n"))
         .unwrap_or_default();
+    let scope_session = topic
+        .scope_session
+        .as_ref()
+        .map(|value| format!("scope_session: {value}\n"))
+        .unwrap_or_default();
+    let scope_agent = topic
+        .scope_agent
+        .as_ref()
+        .map(|value| format!("scope_agent: {value}\n"))
+        .unwrap_or_default();
     format!(
-        "---\ntitle: {}\ntype: {}\nscope: {}\nsource: product_settings\nsource_kind: user_explicit\n{provenance}status: confirmed\nconfidence: {:.2}\ndescription: {}\n{supersedes}{valid_from}{valid_until}created_at: {created_at}\nupdated_at: {updated_at}\n---\n{}",
+        "---\ntitle: {}\ntype: {}\nscope: {}\nsource: product_settings\nsource_kind: user_explicit\n{provenance}status: confirmed\nconfidence: {:.2}\ndescription: {}\n{supersedes}{valid_from}{valid_until}{scope_session}{scope_agent}created_at: {created_at}\nupdated_at: {updated_at}\n---\n{}",
         topic.title,
         topic.memory_type.as_str(),
         topic.scope.as_str(),

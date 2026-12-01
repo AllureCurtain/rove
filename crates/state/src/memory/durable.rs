@@ -167,16 +167,28 @@ impl ScopeVisibility {
         if self.unrestricted {
             return true;
         }
+        // An empty binding is a nonsense identity: nothing may match it, or
+        // an equally empty caller identity would see the record. Write paths
+        // refuse empty bindings outright; this guard closes the read side
+        // for data that predates or bypasses them.
+        fn non_empty(identity: Option<&str>) -> Option<&str> {
+            identity.filter(|value| !value.trim().is_empty())
+        }
         match scope {
             MemoryScope::Global | MemoryScope::Project => true,
-            MemoryScope::Session => match (scope_session, self.session_id.as_deref()) {
+            MemoryScope::Session => match (
+                non_empty(scope_session),
+                non_empty(self.session_id.as_deref()),
+            ) {
                 (Some(bound), Some(caller)) => bound == caller,
                 _ => false,
             },
-            MemoryScope::Agent => match (scope_agent, self.agent.as_deref()) {
-                (Some(bound), Some(caller)) => bound == caller,
-                _ => false,
-            },
+            MemoryScope::Agent => {
+                match (non_empty(scope_agent), non_empty(self.agent.as_deref())) {
+                    (Some(bound), Some(caller)) => bound == caller,
+                    _ => false,
+                }
+            }
         }
     }
 }
@@ -407,12 +419,21 @@ fn recall_with_policy_from_dir_sync(
     } else {
         opts.limit.min(200)
     };
+    // Composition never depends on the workspace corpus existing: a legacy
+    // workspace with no entries of its own — the default state of a fresh,
+    // unmigrated workspace — still recalls global memory from the user
+    // store. Early returns therefore compose rather than yield empty.
+    let user_only = |opts: &RecallOptions| -> Vec<RecallHit> {
+        let mut hits = Vec::new();
+        compose_user_store_hits(&mut hits, query, opts, include_unconfirmed);
+        hits
+    };
     let Some(content) = read_memory_index_unlocked(memory_dir)? else {
-        return Ok(Vec::new());
+        return Ok(user_only(&opts));
     };
     let entries = parse_memory_index_with_metadata(memory_dir, &content);
     if entries.is_empty() {
-        return Ok(Vec::new());
+        return Ok(user_only(&opts));
     }
 
     // Build corpus and compute IDF.

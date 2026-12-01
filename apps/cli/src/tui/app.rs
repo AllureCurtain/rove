@@ -599,15 +599,34 @@ where
     // command reports the same work loudly.
     {
         let workspace_memory = runtime.config.workspace_bounded_durable_memory_dir().ok();
+        let user_memory = runtime.config.user_memory_durable_dir();
         tokio::task::spawn_blocking(move || {
-            for directory in workspace_memory.into_iter() {
+            // The workspace store first, then the user-level store. The user
+            // pass scans this workspace's session notes as extra corpus:
+            // copies of global facts live in workspace session notes, so a
+            // scan limited to the user store's own sessions directory would
+            // redact nothing. Other workspaces' notes are only covered by
+            // the API host's fleet-wide tick — the documented host-driven
+            // bound of user-store erasure.
+            let stores: Vec<(std::path::PathBuf, Vec<std::path::PathBuf>)> = workspace_memory
+                .iter()
+                .map(|directory| (directory.clone(), Vec::new()))
+                .chain(user_memory.iter().map(|directory| {
+                    let extras = workspace_memory
+                        .iter()
+                        .map(|workspace| workspace.join("sessions"))
+                        .collect();
+                    (directory.clone(), extras)
+                }))
+                .collect();
+            for (directory, scan_extras) in stores {
                 let sqlite_enabled =
                     rove_state::memory::store::sqlite_memory_enabled(&directory).unwrap_or(false);
                 if !sqlite_enabled {
                     continue;
                 }
                 let pass = rove_state::memory::store::MemoryStore::open(&directory)
-                    .and_then(|mut store| store.worker_pass());
+                    .and_then(|mut store| store.worker_pass_scanning(&scan_extras));
                 match pass {
                     Ok(report) if report.completed + report.retried + report.dead_lettered > 0 => {
                         tracing::info!(

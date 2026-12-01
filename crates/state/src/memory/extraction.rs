@@ -94,6 +94,11 @@ pub struct ExtractionCandidate {
     pub slug: String,
     pub title: String,
     pub memory_type: String,
+    /// Ignored entirely: candidates always admit as project scope because
+    /// identityless extraction can never bind a session or agent, and global
+    /// memory is the operator's judgment. The field stays optional so
+    /// transcripts from the older contract still parse.
+    #[serde(default)]
     pub scope: String,
     pub confidence: f32,
     #[serde(default)]
@@ -170,10 +175,11 @@ pub fn extraction_system_prompt() -> &'static str {
      execution experience. Do not extract secrets, transient task state, or \
      anything the user did not actually say or demonstrate. \
      Answer with a single JSON object and no prose: \
-     {\"candidates\": [{\"slug\", \"title\", \"memory_type\", \"scope\", \"confidence\", \
+     {\"candidates\": [{\"slug\", \"title\", \"memory_type\", \"confidence\", \
      \"description\", \"content\", \"evidence\": [{\"source_ref\", \"fragment\"}]}]}. \
-     memory_type is one of user/feedback/project/reference; scope is one of \
-     global/project/session; confidence is 0..1. Every evidence fragment must \
+     memory_type is one of user/feedback/project/reference; confidence is 0..1. \
+     Candidates always admit as project scope — scope narrowing is the \
+     operator's confirmation-time decision, never yours. Every evidence fragment must \
      copy a contiguous part of one transcript message VERBATIM and cite that \
      message's source_ref. Two optional fields may accompany a candidate: \
      \"supersedes\" naming the slug of the existing memory this fact replaces, \
@@ -611,7 +617,14 @@ impl MemoryStore {
             slug: candidate.slug.clone(),
             title: candidate.title,
             memory_type,
-            scope: MemoryScope::parse(&candidate.scope),
+            // Extraction always admits project scope, whatever the model
+            // declared. Identityless extraction can never bind a session or
+            // agent — an admitted narrow-scope candidate would be invisible
+            // forever once confirmed — and global memory is the operator's
+            // cross-workspace judgment, never the extraction model's. Scope
+            // narrowing is the confirmation-time decision, exactly as the
+            // binding comment below says.
+            scope: MemoryScope::Project,
             confidence: if candidate.confidence.is_finite() {
                 candidate.confidence.clamp(0.0, 1.0)
             } else {

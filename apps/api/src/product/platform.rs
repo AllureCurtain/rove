@@ -225,7 +225,24 @@ pub(crate) async fn get_product_memory_topic(
         let workspace_clone = workspace_memory_dir.clone();
         let slug_probe = slug.clone();
         tokio::task::spawn_blocking(move || {
-            resolve_product_memory_store(&workspace_clone, user_dir.as_deref(), &slug_probe)
+            let resolution =
+                resolve_product_memory_slug(&workspace_clone, user_dir.as_deref(), &slug_probe);
+            // Reads and deletes follow the same composition as recall: the
+            // live workspace copy is what the operator sees first, then the
+            // user copy when the workspace store lacks a live record — a
+            // workspace tombstone is "gone from this workspace", never a
+            // claim about the user's global fact, so it neither shadows the
+            // user copy nor shields it from deletion. Unknown slugs resolve
+            // to the workspace store so not-found behavior is unchanged.
+            if resolution.workspace_live {
+                workspace_clone
+            } else if resolution.user_live
+                && let Some(user_dir) = user_dir
+            {
+                user_dir
+            } else {
+                workspace_clone
+            }
         })
         .await
         .map_err(|_| product_memory_internal())?
@@ -284,30 +301,57 @@ pub(crate) async fn update_product_memory_topic(
     let Query(query) = product_memory_query(query)?;
     let request = super::routes::product_json(body)?;
     let workspace_memory_dir = product_memory_dir(&state, &query.workspace_id).await?;
-    let (memory_dir, resolved_in_user_store) = {
+    let global_scope = matches!(request.scope, ProductMemoryScope::Global);
+    let (memory_dir, resolution) = {
         let user_dir = product_user_memory_dir(&state);
         let workspace_clone = workspace_memory_dir.clone();
         let slug_probe = slug.clone();
         tokio::task::spawn_blocking(move || {
-            let resolved =
-                resolve_product_memory_store(&workspace_clone, user_dir.as_deref(), &slug_probe);
-            let in_user = user_dir.as_deref() == Some(resolved.as_path());
-            (resolved, in_user)
+            let resolution =
+                resolve_product_memory_slug(&workspace_clone, user_dir.as_deref(), &slug_probe);
+            // The write scope selects the target store outright: `global`
+            // memory lives only in the user store, everything else only in
+            // the workspace store — placement is the write invariant, so an
+            // update never wanders across the boundary by accident.
+            let target = if global_scope {
+                user_dir.clone()
+            } else {
+                Some(workspace_clone)
+            };
+            (target, resolution)
         })
         .await
         .map_err(|_| product_memory_internal())?
     };
-    // Scope placement is the write invariant: `global` memory lives only in
-    // the user store, everything else only in the workspace store. An update
-    // whose requested scope implies the other store would silently move the
-    // record across the boundary — a delete-plus-recreate per the design,
-    // never a revision — so it is refused loudly instead.
-    if matches!(request.scope, ProductMemoryScope::Global) != resolved_in_user_store {
-        return Err(ApiError::conflict_with_code(
-            ProductErrorCode::ProductMemoryConflict.as_str(),
-            "changing memory scope across the workspace/user store boundary is not a revision; delete the topic and recreate it with the new scope",
-        ));
+    let target_exists = if global_scope {
+        resolution.user_live
+    } else {
+        resolution.workspace_live
+    };
+    let other_exists = if global_scope {
+        resolution.workspace_live
+    } else {
+        resolution.user_live
+    };
+    if target_exists {
+        // The update targets the store the record lives in: a same-store
+        // revision, the one honest kind of memory edit.
+    } else if other_exists {
+        // The record exists only in the other store: rewriting it here
+        // would move it across the boundary, which is a delete-plus-recreate
+        // per the design, never a revision — refused loudly instead.
+        return Err(product_memory_crossing_conflict());
+    } else {
+        // Nothing anywhere: an update of a nonexistent slug is not-found,
+        // never a crossing conflict.
+        return Err(product_memory_not_found());
     }
+    let memory_dir = memory_dir.ok_or_else(|| {
+        ApiError::bad_request_with_code(
+            ProductErrorCode::ProductInvalidInput.as_str(),
+            "global-scoped memory requires a resolved user data root",
+        )
+    })?;
     let expected_updated_at = request.expected_updated_at.clone();
     let content = request.content.clone();
     let supersedes = product_memory_supersedes(request.supersedes.as_ref(), &slug)?;
@@ -379,7 +423,24 @@ pub(crate) async fn delete_product_memory_topic(
         let workspace_clone = workspace_memory_dir.clone();
         let slug_probe = slug.clone();
         tokio::task::spawn_blocking(move || {
-            resolve_product_memory_store(&workspace_clone, user_dir.as_deref(), &slug_probe)
+            let resolution =
+                resolve_product_memory_slug(&workspace_clone, user_dir.as_deref(), &slug_probe);
+            // Reads and deletes follow the same composition as recall: the
+            // live workspace copy is what the operator sees first, then the
+            // user copy when the workspace store lacks a live record — a
+            // workspace tombstone is "gone from this workspace", never a
+            // claim about the user's global fact, so it neither shadows the
+            // user copy nor shields it from deletion. Unknown slugs resolve
+            // to the workspace store so not-found behavior is unchanged.
+            if resolution.workspace_live {
+                workspace_clone
+            } else if resolution.user_live
+                && let Some(user_dir) = user_dir
+            {
+                user_dir
+            } else {
+                workspace_clone
+            }
         })
         .await
         .map_err(|_| product_memory_internal())?
@@ -451,33 +512,50 @@ pub(super) async fn product_memory_dir(
         })
 }
 
-/// Resolve which store owns a slug: the workspace store wins, and workspace
-/// tombstones shadow — deleting or updating a shadowing workspace topic
-/// must never reach into the user copy of the same slug. Unknown slugs
-/// resolve to the workspace so not-found behavior is unchanged.
-fn resolve_product_memory_store(
+/// Where a slug lives across the two stores. Mutation resolution is
+/// deliberately scope-explicit: an update already declares its scope, so it
+/// targets exactly the store that scope implies — `global` the user store,
+/// anything else the workspace store — and the workspace-first ambiguity
+/// never exists. Deletion resolves workspace-live first, then user-live:
+/// one copy per store is one fact per store, and deleting the workspace
+/// copy must not silently take the user copy down with it, nor must the
+/// workspace tombstone shield the user copy — a workspace deletion means
+/// "gone from this workspace", never a claim about the user's global fact.
+/// Reads compose the same way recall does: workspace copy first, falling
+/// through to the user copy when the workspace store lacks a live record —
+/// including when it holds only a tombstone.
+struct MemorySlugResolution {
+    workspace_live: bool,
+    user_live: bool,
+}
+
+fn resolve_product_memory_slug(
     workspace_dir: &std::path::Path,
     user_dir: Option<&std::path::Path>,
     slug: &str,
-) -> std::path::PathBuf {
-    let in_workspace = list_memory_topics_for_product_sync(workspace_dir)
+) -> MemorySlugResolution {
+    let workspace_live = list_memory_topics_for_product_sync(workspace_dir)
         .map(|topics| topics.iter().any(|topic| topic.slug == slug))
-        .unwrap_or(true);
-    if in_workspace {
-        return workspace_dir.to_path_buf();
-    }
-    if let Some(user_dir) = user_dir {
-        let user_enabled =
-            rove_state::memory::store::sqlite_memory_enabled(user_dir).unwrap_or(false);
-        let in_user = user_enabled
-            && list_memory_topics_for_product_sync(user_dir)
+        .unwrap_or(false);
+    let user_live = user_dir
+        .filter(|dir| rove_state::memory::store::sqlite_memory_enabled(dir).unwrap_or(false))
+        .and_then(|dir| {
+            list_memory_topics_for_product_sync(dir)
                 .map(|topics| topics.iter().any(|topic| topic.slug == slug))
-                .unwrap_or(false);
-        if in_user {
-            return user_dir.to_path_buf();
-        }
+                .ok()
+        })
+        .unwrap_or(false);
+    MemorySlugResolution {
+        workspace_live,
+        user_live,
     }
-    workspace_dir.to_path_buf()
+}
+
+fn product_memory_crossing_conflict() -> ApiError {
+    ApiError::conflict_with_code(
+        ProductErrorCode::ProductMemoryConflict.as_str(),
+        "changing memory scope across the workspace/user store boundary is not a revision; delete the topic and recreate it with the new scope",
+    )
 }
 
 fn product_memory_not_found() -> ApiError {

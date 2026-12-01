@@ -1248,17 +1248,27 @@ fn unbound_session_memory_is_fail_closed_invisible_and_operator_visible() {
     let (_temp, directory) = initialized();
     let mut store = MemoryStore::open(&directory).unwrap();
     // A pre-enforcement or mishandled record: session scope, no binding.
+    // Validation refuses this shape on every write path now, so the test
+    // crafts it exactly the way it exists in the wild: written bound, then
+    // stripped in place — precisely what pre-enforcement data looks like.
     store
         .write_user(
             scoped_topic(
                 "unbound",
                 "zephyrine unbound secret",
                 MemoryScope::Session,
-                None,
+                Some("session-alpha"),
                 None,
             ),
             true,
             None,
+        )
+        .unwrap();
+    store
+        .connection
+        .execute(
+            "UPDATE memory_records SET payload=json_remove(payload, '$.scope_session') WHERE slug='unbound'",
+            [],
         )
         .unwrap();
     // Even a caller WITH a session identity cannot see it: the binding side
@@ -1391,5 +1401,104 @@ fn scope_narrowing_removes_the_record_from_other_sessions_recall() {
         )
         .len(),
         1
+    );
+}
+
+#[test]
+fn binding_only_rewrite_is_never_a_silent_noop() {
+    // Regression: same_topic compared neither binding, so the operator's
+    // documented remediation for an unbound, fail-closed-invisible record —
+    // filling in its binding — collapsed into the no-op fast path, reported
+    // success, and stored nothing. The record stayed invisible forever.
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    let mut write = topic("session-bound", "zephyr binding detail");
+    write.scope = MemoryScope::Session;
+    write.scope_session = Some("session-alpha".into());
+    store.write_user(write.clone(), true, None).unwrap();
+    let before = store.read("session-bound").unwrap().unwrap();
+    let revision_before = before.revision;
+    let expected_updated_at = before.updated_at.clone();
+
+    // Simulate the pre-enforcement unbound record: same everything, binding
+    // stripped in place. The remediation write changes ONLY the binding.
+    store
+        .connection
+        .execute(
+            "UPDATE memory_records SET payload=json_remove(payload, '$.scope_session') WHERE slug='session-bound'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        store.read("session-bound").unwrap().unwrap().scope_session,
+        None
+    );
+    store
+        .write_user(write, false, Some(&expected_updated_at))
+        .unwrap();
+    let record = store.read("session-bound").unwrap().unwrap();
+    assert_eq!(
+        record.scope_session.as_deref(),
+        Some("session-alpha"),
+        "the binding-only write must land"
+    );
+    assert!(
+        record.revision > revision_before,
+        "a binding change is a real revision, never a silent no-op"
+    );
+}
+
+#[test]
+fn narrow_scope_writes_without_bindings_are_refused() {
+    // A bound scope with no binding is born invisible to every session —
+    // writing it is never what any surface means, so the shared validation
+    // refuses it on every path.
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    let mut write = topic("unbound-session", "zephyr invisible detail");
+    write.scope = MemoryScope::Session;
+    write.scope_session = None;
+    assert!(
+        store.write_user(write.clone(), true, None).is_err(),
+        "session scope without a binding is refused"
+    );
+    write.scope_session = Some("   ".into());
+    assert!(
+        store.write_user(write.clone(), true, None).is_err(),
+        "whitespace-only bindings are nonsense identities and equally refused"
+    );
+    write.scope = MemoryScope::Agent;
+    write.scope_session = None;
+    write.scope_agent = None;
+    assert!(store.write_user(write, true, None).is_err());
+    assert!(store.read("unbound-session").unwrap().is_none());
+}
+
+#[test]
+fn empty_bindings_never_match_empty_caller_identity() {
+    // Regression: an empty-string binding compared equal to an empty-string
+    // caller identity — a nonsense identity pair granting visibility. The
+    // visibility predicate closes both sides.
+    let visibility = ScopeVisibility {
+        session_id: Some(String::new()),
+        agent: Some(String::new()),
+        unrestricted: false,
+    };
+    assert!(
+        !visibility.permits(MemoryScope::Session, Some(""), Some("agent:x")),
+        "empty binding never matches an empty caller identity"
+    );
+    assert!(
+        !visibility.permits(MemoryScope::Agent, Some("session:x"), Some("   ")),
+        "whitespace bindings never match either"
+    );
+    let real = ScopeVisibility {
+        session_id: Some("session-real".to_string()),
+        agent: None,
+        unrestricted: false,
+    };
+    assert!(
+        real.permits(MemoryScope::Session, Some("session-real"), None),
+        "control: a genuine binding still matches its own identity"
     );
 }

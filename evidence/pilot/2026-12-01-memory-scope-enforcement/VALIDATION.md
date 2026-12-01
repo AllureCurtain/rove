@@ -4,6 +4,67 @@ Date: 2026-12-01
 Branch: `feature/memory-scope-enforcement` (stacked on `feature/memory-temporal-erasure`; experimental, unmerged)
 Stage analysis: `docs/proposal/stage4-scope-enforcement-analysis.md`
 
+## Blind-review response (2026-12-01, post-review revision)
+
+The independent adversarial review of this stage (19 purpose-built
+reproductions, 8 of them breaking the implementation) confirmed the
+enforcement spine — compositional filtering, runtime-bound identity, probe
+coverage, revocation silence — but found defects concentrated at the seams,
+plus eight documentation falsehoods. The body below is updated to post-fix
+truth; the pre-review committed revision preserves the original claims.
+
+**Fixed in the review-response commit:**
+
+- **D1 — binding-only rewrites were silent no-ops.** The write equality
+  checks in BOTH backends compared neither `scope_session` nor `scope_agent`,
+  so the documented remediation for unbound fail-closed-invisible records —
+  filling in the binding — reported success while storing nothing. Both
+  equality checks now compare the bindings; regression tests cover the
+  SQLite path and the legacy path.
+- **D2 — mutation resolution redesigned.** The documented workspace-first
+  resolution with tombstone shadowing was both unimplemented (listings
+  exclude tombstones, so resolution fell through after deletion) and wrong
+  as designed (a permanent workspace tombstone would shadow the user's
+  global fact forever — denial of service with no security benefit, since
+  cross-store reads are no confidentiality boundary). Resolution is now
+  scope-explicit for updates, composition-following for reads and deletes;
+  cross-store mutation leaks are impossible by construction. See
+  `docs/decisions.md` for the reversal record. Updates of slugs existing
+  nowhere now return 404 instead of a spurious crossing conflict.
+- **D3 — legacy writes dropped bindings entirely.** The legacy renderer
+  emitted no `scope_session`/`scope_agent` frontmatter, so narrow-scoped
+  operator writes in Markdown workspaces were born invisible. Legacy now
+  round-trips bindings exactly like temporal claims.
+- **D4 — user-store erasure scanned nothing.** The derivation scan covered
+  only the store's own sessions directory, which for the user store is
+  always empty. The scan corpus is now host-supplied: the API host passes
+  every product workspace's session-notes directory, TUI launch and the CLI
+  worker pass the current workspace's.
+- **D5 — composition never happened in empty legacy workspaces.** The
+  legacy recall path early-returned before composition when the workspace
+  had no entries of its own — the default state of every fresh workspace.
+  Composition now runs on every path.
+- **D6 — extraction minted unbindable records.** Candidates now admit as
+  project scope whatever the extraction model declared: identityless
+  extraction can never bind, and global memory is never the extraction
+  model's to mint.
+- **D7 — unknown scope strings failed open.** The tool input parse was
+  total, turning typos into silent widening; input parsing is now strict.
+- **D8 — empty bindings matched empty caller identities.** The visibility
+  predicate and the SQL filter now treat empty and whitespace-only bindings
+  as the nonsense identities they are.
+- **D9 — operator paths minted unbound invisible records.** Bound-scope
+  writes without bindings are now refused on every write path, matching the
+  documented contract.
+
+**Review observation accepted as design, now documented:** scope enforcement
+governs what reaches model context through recall and memory tools; it is
+not filesystem access control — a shell command reads derived topic files,
+so session isolation is isolation from accidental context, never a boundary
+against a motivated model.
+
+## Report body (updated to post-fix truth)
+
 ## Delivered capability
 
 Scope is enforced as access control across every model-facing memory path:
@@ -17,8 +78,10 @@ Scope is enforced as access control across every model-facing memory path:
    legacy recall corpus exclude non-permitted records before ranking; a
    hidden record never occupies a Top-K slot. `read_memory` reports
    foreign-bound records as absent (tombstone-identical), so denial leaks no
-   existence. NULL bindings and anonymous callers are fail-closed through
-   SQL NULL comparison alone.
+   existence. Fail-closed semantics are total: NULL bindings and anonymous
+   callers fail closed through SQL NULL comparison, and empty or whitespace
+   bindings are nonsense identities that match nothing — write paths refuse
+   them outright.
 3. **Runtime identity threading.** Every kernel host (run loop, tool turns,
    planned steps, delegated subruns) carries a `ScopeVisibility` built from
    the run's session id and resolved agent profile selector; subruns inherit
@@ -36,9 +99,15 @@ Scope is enforced as access control across every model-facing memory path:
    through the same machinery as workspace memory.
 5. **Product/API surface.** Scope bindings on the topic DTO and write
    requests with boundary validation; create routes `global` to the user
-   store; get/update/delete resolve slugs workspace-first with tombstone
-   shadowing; list composes both stores. Cross-boundary scope moves are
-   refused as revisions — delete-plus-recreate is the only honest move.
+   store; list composes both stores. Mutation resolution is scope-explicit —
+   an update targets exactly the store its declared scope implies, a record
+   existing only in the other store is a refused cross-boundary move
+   (delete-plus-recreate is the only honest one), and a record existing
+   nowhere is plain not-found. Reads and deletes follow the recall
+   composition: live workspace copy first, then the user copy — one copy
+   per store is one fact per store, so workspace deletions never reach into
+   the user store and workspace tombstones neither shadow nor shield the
+   user copy.
 6. **CLI.** `rove memory --user <subcommand>` operates on the user store
    (status/permissions/provenance/worker/repair/migrate); the user worker
    drains erasure jobs only, extraction being workspace-scoped.
@@ -78,24 +147,41 @@ Scope is enforced as access control across every model-facing memory path:
 | SQL-level scope filtering incl. unbound fail-closed, selector matching, stale-binding clearing | `rove-state` `memory::store_tests` (5 tests) |
 | Web draft round-trips bindings/temporal fields without losing CAS | `apps/web` `MemorySettings.test.tsx` |
 | Web validators carry temporal and binding keys to the wire | `apps/web` `settings-platform-client.test.ts` |
+| Binding-only rewrites land in both backends (never silent no-ops) | `rove-state` `memory::store_tests::binding_only_rewrite_is_never_a_silent_noop`; `memory_scope::legacy_product_writes_round_trip_scope_bindings_instead_of_destroying_them` |
+| Narrow-scope writes without bindings refused; empty bindings never match | `rove-state` `memory::store_tests` (2 tests) |
+| User-store erasure scans host-supplied workspace session dirs | `rove-state` `memory::worker_tests::user_store_erasure_scans_the_workspace_session_dirs_the_host_supplies` |
+| Extraction admits project scope regardless of declared scope | `rove-state` `memory::extraction_tests::narrow_scope_declarations_admit_as_project_never_unbindable` |
+| Composition reaches empty legacy workspaces | `memory_scope::user_store_recall_composes_even_in_a_workspace_without_entries` |
+| Unknown scope strings fail loudly | `memory_scope::save_memory_rejects_unknown_scope_strings_instead_of_widening` |
+| Cross-store mutation isolation, fall-through reads/deletes, 404-on-missing, unbound-write refusal | `api` `product_memory_cross_store_resolution_never_leaks_mutations` |
 
-Suites run in the isolated worktree target: `cargo test --workspace`,
-`cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all
---check`; web `pnpm test` (1265 passed) and `pnpm typecheck`.
+Suites run in the isolated worktree target after the review-response
+commit: `rove-state` memory 130/130 (275/277 full-lib with the two
+pre-existing macOS `external_commit_guard` `/var`-canonicalization flakes,
+documented in TODO.md and CI-green), `rove-integration-tests` 342 (it,
+including memory_scope 12/12) + 217 (api, including memory 15/15),
+`rove-engine` 129, `rove-api` 263, `rove-cli` 197 isolated, web `pnpm test`
+1265 passed + `pnpm typecheck` clean; `cargo clippy --workspace
+--all-targets -- -D warnings` and `cargo fmt --all --check` clean.
 
 ## Known limits (deliberate)
 
-- **Erasure asymmetry across workspaces**: deleting user-scope memory
-  redacts verbatim derivations only inside the deleting workspace; copies
-  quoted into other workspaces' session notes are outside scan reach —
-  inherent to scope widening, stated in the user guide.
+- **User-store erasure convergence is host-driven**: the API host scans
+  every product workspace's session notes for verbatim copies of deleted
+  global memory; CLI/TUI-only operation scans the current workspace at
+  launch or through `rove memory worker --user`. Copies in workspaces the
+  operator never opens through the API converge only when the host runs —
+  erasure is convergent maintenance, never synchronous deletion.
 - **Pre-enforcement `global` records** in workspace stores do not migrate;
   they remain workspace-confined and — because their scope implies the user
   store — in-place edits are refused as cross-boundary moves. Delete and
   recreate is the remediation path.
-- **Unbound records of bound scopes** are fail-closed invisible to all
-  sessions; the operator surfaces (exempt from filtering) display them as
-  unbound and rebinding is the remediation.
+- **Unbound records of bound scopes** (possible only in pre-enforcement
+  data — writes without bindings are refused on every path now) are
+  fail-closed invisible to all sessions; the operator surfaces display them
+  as unbound, and rebinding is the working remediation — the review-response
+  fixes are what made it work, since the equality checks previously
+  swallowed binding-only writes as silent no-ops.
 - **Team scope is out of scope** — a single-operator product has no
   multi-operator identity to enforce.
 - **Create-time cross-store slug collisions** shadow per the documented

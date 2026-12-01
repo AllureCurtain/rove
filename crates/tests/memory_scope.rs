@@ -758,3 +758,144 @@ fn user_store_epoch_drives_the_invalidation_probe_and_snapshot() {
         "the user-store retrieval revocation wins the intersection"
     );
 }
+
+// ── Review-response regressions (blind review of the scope stage) ───────
+
+#[test]
+fn legacy_product_writes_round_trip_scope_bindings_instead_of_destroying_them() {
+    // Regression: the legacy renderer emitted no binding frontmatter at
+    // all, so a session- or agent-scoped product write in a Markdown
+    // workspace was born unbound — fail-closed invisible everywhere — and
+    // the equality check ignored the fields, so even a manual fix could
+    // never land.
+    let tmp = tempfile::TempDir::new().unwrap();
+    let memory_dir = tmp.path().join("memory");
+    std::fs::create_dir_all(memory_dir.join("topics")).unwrap();
+    std::fs::write(memory_dir.join("MEMORY.md"), "# rove Memory\n").unwrap();
+
+    let write = scoped_write(
+        "session-fact",
+        "the session arrangement",
+        MemoryScope::Session,
+        Some("session-alpha"),
+        None,
+    );
+    rove_state::memory::management::create_memory_topic_for_product_sync(&memory_dir, write)
+        .unwrap();
+    let document = std::fs::read_to_string(memory_dir.join("topics/session-fact.md")).unwrap();
+    assert!(
+        document.contains("scope_session: session-alpha"),
+        "the frontmatter carries the binding: {document}"
+    );
+    let listed = list_memory_topics_for_product_sync(&memory_dir).unwrap();
+    let stored = listed
+        .iter()
+        .find(|topic| topic.slug == "session-fact")
+        .expect("the topic lists");
+    assert_eq!(stored.scope_session.as_deref(), Some("session-alpha"));
+
+    // A binding-only edit — the operator remediation — must write a real
+    // revision instead of collapsing into the silent no-op fast path.
+    let rebound = scoped_write(
+        "session-fact",
+        "the session arrangement",
+        MemoryScope::Session,
+        Some("session-beta"),
+        None,
+    );
+    update_memory_topic_for_product_sync(&memory_dir, rebound, stored.updated_at.as_deref())
+        .unwrap();
+    let relisted = list_memory_topics_for_product_sync(&memory_dir).unwrap();
+    let updated = relisted
+        .iter()
+        .find(|topic| topic.slug == "session-fact")
+        .unwrap();
+    assert_eq!(
+        updated.scope_session.as_deref(),
+        Some("session-beta"),
+        "the binding-only edit lands: {updated:?}"
+    );
+    assert_ne!(
+        updated.updated_at, stored.updated_at,
+        "a binding change is a real write, never a silent no-op"
+    );
+}
+
+#[test]
+fn user_store_recall_composes_even_in_a_workspace_without_entries() {
+    // Regression: the legacy recall path early-returned before composition
+    // whenever the workspace had no memory entries of its own — the default
+    // state of every fresh, unmigrated workspace — so global memory was
+    // invisible exactly where composition matters most.
+    let user_tmp = tempfile::TempDir::new().unwrap();
+    let user_dir = user_tmp.path().join("user-memory");
+    migrate_memory(&user_dir, true).unwrap();
+    permissions::set_permissions(&user_dir, 0, true, true, true, None, None).unwrap();
+    write_confirmed(&user_dir, "fleet-wide-fact", "aurorasaurus fleet wisdom");
+
+    // A legacy workspace with no memory entries at all — not even a
+    // MEMORY.md worth parsing.
+    let tmp = tempfile::TempDir::new().unwrap();
+    let memory_dir = tmp.path().join("memory");
+    std::fs::create_dir_all(memory_dir.join("topics")).unwrap();
+    std::fs::write(memory_dir.join("MEMORY.md"), "# rove Memory\n").unwrap();
+
+    let hits = recall_with_scores_from_dir_sync(
+        &memory_dir,
+        "aurorasaurus",
+        RecallOptions {
+            type_filter: None,
+            limit: 8,
+            visibility: ScopeVisibility::default(),
+            user_memory_dir: Some(user_dir.clone()),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        hits.len(),
+        1,
+        "the user hit composes into an empty workspace: {hits:?}"
+    );
+    assert_eq!(hits[0].slug, "fleet-wide-fact");
+}
+
+#[tokio::test]
+async fn save_memory_rejects_unknown_scope_strings_instead_of_widening() {
+    // Regression: the input parse was total — "sesion" silently stored as
+    // project scope, widening a memory the model meant to confine. Input
+    // boundaries fail loudly instead.
+    let (_tmp, workspace, _directory) = fixture();
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(SaveMemoryTool::new()));
+    let executor = Executor::new(&registry);
+    let visibility = ScopeVisibility {
+        session_id: Some("session-run-1".to_string()),
+        agent: None,
+        unrestricted: false,
+    };
+    let ctx = runtime_tool_context(
+        CallId::new(),
+        &workspace,
+        rove_state::memory::paths::MemoryPaths::from_workspace(&workspace, 8),
+        ApprovalPolicy::Never,
+        None,
+        CancellationToken::new(),
+    )
+    .with_extension(Arc::new(visibility));
+    let result = executor
+        .run(
+            &ctx,
+            "save_memory",
+            serde_json::json!({
+                "topic": "typo-scoped",
+                "content": "zephyrine typo detail",
+                "type": "project",
+                "scope": "sesion",
+            }),
+            CallId::new(),
+        )
+        .await;
+    // The failure is loud at whichever layer catches it — the schema enum
+    // gate or the tool's strict parse — and never silently widens.
+    assert!(result.is_err(), "the typo fails loudly: {result:?}");
+}

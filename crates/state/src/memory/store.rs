@@ -834,8 +834,8 @@ impl MemoryStore {
                AND (json_extract(r.payload, '$.valid_until') IS NULL OR json_extract(r.payload, '$.valid_until') > ?5)
                AND (json_extract(r.payload, '$.valid_from') IS NULL OR json_extract(r.payload, '$.valid_from') <= ?5)
                AND (?8 OR json_extract(r.payload, '$.scope') IN ('global', 'project')
-                    OR (json_extract(r.payload, '$.scope')='session' AND json_extract(r.payload, '$.scope_session')=?6)
-                    OR (json_extract(r.payload, '$.scope')='agent' AND json_extract(r.payload, '$.scope_agent')=?7))
+                    OR (json_extract(r.payload, '$.scope')='session' AND trim(COALESCE(json_extract(r.payload, '$.scope_session'), ''))!='' AND json_extract(r.payload, '$.scope_session')=?6)
+                    OR (json_extract(r.payload, '$.scope')='agent' AND trim(COALESCE(json_extract(r.payload, '$.scope_agent'), ''))!='' AND json_extract(r.payload, '$.scope_agent')=?7))
              ORDER BY rank, r.slug LIMIT ?4"
         ).map_err(database_error)?;
         let rows = statement
@@ -1559,6 +1559,17 @@ fn next_timestamp(previous: Option<&MemoryRecord>) -> String {
 }
 
 fn same_topic(record: &MemoryRecord, topic: &ManagedMemoryTopicWrite) -> bool {
+    // Bindings compare under the same effective-scope rule the write applies:
+    // they exist only under their matching scope. A binding-only write — the
+    // operator's documented remediation for an unbound, fail-closed-invisible
+    // record — must never collapse into a silent no-op here, which was the
+    // exact defect: the write reported success and stored nothing.
+    let effective_session = matches!(topic.scope, super::durable::MemoryScope::Session)
+        .then(|| topic.scope_session.clone())
+        .flatten();
+    let effective_agent = matches!(topic.scope, super::durable::MemoryScope::Agent)
+        .then(|| topic.scope_agent.clone())
+        .flatten();
     record.title == topic.title
         && record.memory_type == topic.memory_type
         && record.scope == topic.scope
@@ -1568,6 +1579,8 @@ fn same_topic(record: &MemoryRecord, topic: &ManagedMemoryTopicWrite) -> bool {
         && record.supersedes == topic.supersedes
         && record.valid_from == topic.valid_from
         && record.valid_until == topic.valid_until
+        && record.scope_session == effective_session
+        && record.scope_agent == effective_agent
 }
 
 fn decode_record(payload: &str) -> std::io::Result<MemoryRecord> {
