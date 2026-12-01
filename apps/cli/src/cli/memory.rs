@@ -51,8 +51,8 @@ pub fn run(cwd: Option<String>, trust_project: bool, command: MemoryCommand) -> 
         MemoryCommand::Status => {
             let _guard = management::management_guard()?;
             if store::sqlite_memory_enabled(&directory)? {
-                let status = MemoryStore::open(&directory)?.status()?;
-                serde_json::json!({"backend": "sqlite", "status": status})
+                let store = MemoryStore::open(&directory)?;
+                serde_json::json!({"backend": "sqlite", "status": store.status()?, "queue": store.worker_status()?})
             } else {
                 serde_json::json!({"backend": "markdown"})
             }
@@ -65,6 +65,15 @@ pub fn run(cwd: Option<String>, trust_project: bool, command: MemoryCommand) -> 
             let mut store = MemoryStore::open(&directory)?;
             let repaired = store.rebuild_views()?;
             serde_json::json!({"repaired_views": repaired, "status": store.status()?})
+        }
+        MemoryCommand::Worker => {
+            let _guard = management::management_guard()?;
+            if !store::sqlite_memory_enabled(&directory)? {
+                anyhow::bail!("memory worker requires an explicitly migrated SQLite store");
+            }
+            let mut store = MemoryStore::open(&directory)?;
+            let report = store.worker_pass()?;
+            serde_json::json!({"pass": report, "queue": store.worker_status()?, "status": store.status()?})
         }
     };
     println!("{}", serde_json::to_string_pretty(&report)?);

@@ -163,6 +163,10 @@ impl MemoryStore {
         })
     }
 
+    pub(super) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     pub fn status(&self) -> std::io::Result<MemoryStoreStatus> {
         let schema_version = self
             .connection
@@ -196,7 +200,7 @@ impl MemoryStore {
             .filter(|record| record.status != MemoryStatus::Tombstone))
     }
 
-    fn current(&self, slug: &str) -> std::io::Result<Option<MemoryRecord>> {
+    pub(super) fn current(&self, slug: &str) -> std::io::Result<Option<MemoryRecord>> {
         if !management::is_valid_memory_topic_slug(slug) {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
@@ -500,6 +504,24 @@ impl MemoryStore {
         )
         .map_err(database_error)?;
         insert_record(&tx, &record)?;
+        // The asynchronous half of erasure commits in the same transaction as
+        // the tombstone: the worker clears the derived topic file even when
+        // this process dies before materialization finishes.
+        super::worker::enqueue_worker_job_tx(
+            &tx,
+            super::worker::WorkerJobKind::ErasureCleanup,
+            &format!("erasure:{}", record.id),
+            &serde_json::to_string(&super::worker::ErasureCleanupPayload {
+                memory_id: record.id.clone(),
+                slug: record.slug.clone(),
+            })
+            .map_err(|_| {
+                Error::new(
+                    ErrorKind::InvalidData,
+                    "memory erasure job serialization failed",
+                )
+            })?,
+        )?;
         tx.execute(
             "UPDATE memory_metadata SET epoch=epoch+1 WHERE singleton=1",
             [],

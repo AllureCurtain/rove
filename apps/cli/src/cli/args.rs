@@ -163,6 +163,8 @@ pub enum MemoryCommand {
     Status,
     /// Retry pending derived Markdown views from the authoritative database.
     Repair,
+    /// Run one bounded memory worker pass: drain due erasure and maintenance jobs.
+    Worker,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]

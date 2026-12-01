@@ -3,7 +3,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use super::store;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 4;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 5;
 const APPLICATION_ID: i64 = 0x524d454d;
 
 pub(super) fn verify(connection: &Connection) -> std::io::Result<()> {
@@ -151,6 +151,43 @@ pub(super) fn migrate(connection: &mut Connection) -> std::io::Result<()> {
         )
         .map_err(store::database_error)?;
         tx.pragma_update(None, "user_version", 4)
+            .map_err(store::database_error)?;
+    }
+    if version < 5 {
+        tx.execute_batch(
+            "CREATE TABLE memory_worker_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL CHECK(kind IN ('erasure_cleanup','extraction')),
+                idempotency_key TEXT NOT NULL UNIQUE CHECK(length(idempotency_key) <= 160),
+                payload TEXT NOT NULL CHECK(length(CAST(payload AS BLOB)) <= 2048 AND json_valid(payload)),
+                state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','running','done','dead')),
+                attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
+                created_at TEXT NOT NULL,
+                available_at TEXT NOT NULL,
+                lease_until TEXT,
+                last_error TEXT CHECK(length(CAST(COALESCE(last_error,'') AS BLOB)) <= 512)
+            );
+            CREATE INDEX memory_worker_jobs_claimable
+                ON memory_worker_jobs(state, available_at);
+            CREATE TABLE memory_worker_cursors (
+                name TEXT PRIMARY KEY CHECK(length(name) <= 64),
+                position TEXT NOT NULL CHECK(length(CAST(position AS BLOB)) <= 512),
+                updated_at TEXT NOT NULL
+            );",
+        )
+        .map_err(store::database_error)?;
+        // Tombstones written before the worker existed owe the same derived-file
+        // erasure. Retroactive jobs share the deterministic key, so a later
+        // duplicate enqueue is a no-op.
+        tx.execute(
+            "INSERT OR IGNORE INTO memory_worker_jobs(kind,idempotency_key,payload,created_at,available_at)
+             SELECT 'erasure_cleanup', 'erasure:'||id, json_object('memory_id', id, 'slug', slug),
+                    strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now')
+             FROM memory_records WHERE status='tombstone'",
+            [],
+        )
+        .map_err(store::database_error)?;
+        tx.pragma_update(None, "user_version", 5)
             .map_err(store::database_error)?;
     }
     tx.commit().map_err(store::database_error)

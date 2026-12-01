@@ -13,6 +13,7 @@ pub(crate) mod export;
 pub(crate) mod files;
 pub(crate) mod mcp;
 pub(crate) mod memory_permissions;
+pub(crate) mod memory_worker;
 pub(crate) mod message_adapter;
 pub(crate) mod migration;
 pub(crate) mod platform;

@@ -1,6 +1,6 @@
 # Memory subsystem: admission foundation and research plan
 
-Updated: 2026-11-30. Experimental branches: `feature/memory-subsystem` (foundation), `feature/memory-sqlite` (stacked storage stage), `feature/memory-permissions` (stacked purpose grants), `feature/memory-session-search` (current-session evidence), `feature/memory-evidence-links` (revision provenance).
+Updated: 2026-11-30. Experimental branches: `feature/memory-subsystem` (foundation), `feature/memory-sqlite` (stacked storage stage), `feature/memory-permissions` (stacked purpose grants), `feature/memory-session-search` (current-session evidence), `feature/memory-evidence-links` (revision provenance), `feature/memory-worker` (durable worker queue).
 Keep this work isolated; it has not been approved for merging into `main`.
 
 ## Implemented boundary
@@ -51,6 +51,14 @@ Memory schema version 4 adds dedicated source-exclusion hashes and requires expl
 
 Inspect metadata without returning memory or source text using `rove -C /path/to/workspace memory provenance <topic> --limit 20` (default one revision, maximum 20). This operator-only path needs no model-purpose grant and cannot fetch a source. Deleted or missing topics return no revisions. `read_memory` and derived topic Markdown include link metadata; Settings confirmation still reviews topic content. No Product API field or UI redesign is introduced.
 
+## Durable worker queue
+
+Schema version 5 adds the asynchronous half of memory lifecycle work: `memory_worker_jobs` with deterministic idempotency keys, leased claiming, bounded retries with capped exponential backoff, dead letters, and `memory_worker_cursors` for incremental scans. An upgrade from version 4 requires explicit `memory migrate --apply`, preserves every grant, revision, epoch and record byte, and backfills erasure jobs for pre-existing tombstones. Older binaries must not open the upgraded store.
+
+Deletion now commits its asynchronous obligation atomically: the tombstone, revision-payload erasure, FTS cleanup, exclusion hashes and the `erasure_cleanup` job land in one transaction, so a crash can never lose the obligation. The worker re-verifies the tombstone at execution time and removes only the regular derived file or a symlink occupant; a foreign directory dead-letters for operator intervention rather than recursive deletion. Claiming fences on the attempt counter, so a stalled worker whose lease expired cannot complete a job another worker re-claimed. Every action is idempotent: a kill between the file removal and the completion commit replays harmlessly. Worker timestamps use fixed-width UTC RFC 3339 because lexicographic lease ordering must match chronological order.
+
+The API host drains the queue for every product workspace every 30 seconds with a bounded pass (32 jobs, at most 32 workspaces per tick); `rove memory worker` runs the same pass manually, and `memory status` reports queue counters without content. Commit-time inline materialization stays: the worker is the convergence path, not the only one. Extraction and consolidation job kinds are schema-reserved but have no producer yet; premature rows dead-letter without touching content. The worker never exposes memory content to a model, so purpose-grant validation does not apply to it; extraction-time grant checks belong to the extraction stage.
+
 ## Coverage of the nine sections
 
 | Article section | Implemented or reused | Work still required |
@@ -59,11 +67,11 @@ Inspect metadata without returning memory or source text using `rove -C /path/to
 | 2. Hierarchy | Existing working/session/durable layers, bounded navigation/recall, full-topic reads and revision-bound evidence links | Explicit L0/L1/L2 contracts and token budgets, progressive L2 loading |
 | 3. Dual-path writing | Synchronous user CRUD/confirmation, CAS; opt-in SQLite identities/revisions, transactions and invocation replay protection | Async extraction, fact-conflict relations, frozen snapshots and correction stream |
 | 4. Active retrieval | Bounded `memory_search`/`read_memory` plus authorized current-session `session_search`/`session_read`; legacy lexical ranking or opt-in CJK FTS5/BM25 with current-state/revision filtering and separate confidence | Richer structured lookup, cross-session consent design, optional embedding evaluation and RRF |
-| 5. Dreaming | Existing deterministic session summary hook | Persistent outbox/worker/cursors, consolidation/reflection/promotion/demotion, derivation graph and feedback-loop prevention |
-| 6. Temporal/forgetting | Timestamps, recorded revisions and point-in-time evidence links; tombstones, revision-body erasure and exact body/invocation/linked-message exclusions in SQLite | Bitemporal valid-time facts, supersedes/invalidation, fragment/derivation-aware exclusion, context cleanup and worker races |
+| 5. Dreaming | Existing deterministic session summary hook; durable leased worker queue with atomic enqueue, idempotent erasure cleanup, backoff and dead letters | Extraction/consolidation/reflection/promotion/demotion producers, derivation graph and feedback-loop prevention |
+| 6. Temporal/forgetting | Timestamps, recorded revisions and point-in-time evidence links; tombstones, revision-body erasure and exact body/invocation/linked-message exclusions in SQLite; crash-safe asynchronous derived-file erasure | Bitemporal valid-time facts, supersedes/invalidation, fragment/derivation-aware exclusion and context cleanup |
 | 7. Governance | Workspace boundary, Project Trust, tool capabilities/approvals; revisioned automatic-recall, model-retrieval, proposal and current-session evidence grants; revocation gates later controlled operations | Enforced User/Agent/Project/Team and session identities, removal from already loaded messages/summaries/tool results before the next model call |
 | 8. Procedures | Existing Procedure Catalog, trust/risk controls and run snapshots | Evidence-backed skill extraction/review/promotion, SQLite effective-version authority linked to Git |
-| 9. Storage | Explicit SQLite authority migration, derived Markdown, FTS5/BM25, transactional view outbox; legacy file mode retained | Automatic worker, optional semantic retrieval and RRF |
+| 9. Storage | Explicit SQLite authority migration, derived Markdown, FTS5/BM25, transactional view outbox, SQLite-backed leased job queue; legacy file mode retained | Extraction worker producer, optional semantic retrieval and RRF |
 
 The admission foundation introduced no schema migration. The stacked storage stage introduces a dedicated versioned memory schema; no embedding backend, sqlite-vec dependency or autonomous worker is introduced. The decision that semantic retrieval must be an optional external capability remains in force. The opt-in authority decision and migration boundary are recorded separately in `docs/decisions.md`.
 
@@ -79,10 +87,10 @@ The admission foundation introduced no schema migration. The stacked storage sta
 
 ## Next implementation stages
 
-1. SQLite storage stage adds identities/revisions and view repair; purpose grants are now in place. Evidence fragments are now linked at admission. Next specify enforced scope identities and derivation-aware revocation epochs. Keep StateIndex and ProductStore responsibilities explicit.
+1. ~~Add an outbox and worker~~ done: durable leased queue, atomic enqueue with commits, idempotent erasure cleanup, crash-window redrive and dead letters. Next add the extraction producer using the existing Engine for model work: validate deletion state and current grants at extraction and commit time, deduplicate by source identity, and test feedback loops.
 2. Current-session evidence retrieval is implemented; next design cross-session consent, broader derivation relations and removal from already loaded context on revocation. Add quality/latency/cost fixtures before choosing optional semantic retrieval.
-3. Add an outbox and worker using the existing Engine for model work. Commit memory changes/jobs together; test idempotency, crash windows, deletion races and feedback loops.
-4. Add temporal facts, derivation-aware erasure and active-context invalidation before claiming immediate revocation across all surfaces.
+3. Add temporal facts, derivation-aware erasure and active-context invalidation before claiming immediate revocation across all surfaces.
+4. Specify enforced scope identities and derivation-aware revocation epochs. Keep StateIndex and ProductStore responsibilities explicit.
 5. Evaluate skill promotion against the current Procedure Catalog.
 
 ## Candidate research experiments
@@ -107,3 +115,5 @@ Storage-stage validation, review findings and remaining local test failures: `ev
 Purpose-grant validation, migration recovery and workspace-switch review fixes: `evidence/pilot/2026-11-30-memory-permissions/VALIDATION.md`.
 
 Evidence-link validation and independent review: `evidence/pilot/2026-11-30-memory-evidence-links/VALIDATION.md`.
+
+Worker-queue validation, crash windows and review: `evidence/pilot/2026-12-01-memory-worker/VALIDATION.md`.
