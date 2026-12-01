@@ -3427,6 +3427,630 @@ async fn product_memory_candidate_confirmation_preserves_evidence_and_checks_rev
     assert!(!sanitized.to_string().contains("/private/user/evidence.md"));
 }
 
+// ─── Memory skill extraction: procedure candidate operator surface ──────────
+//
+// Rows are seeded by direct SQL into `memory_procedure_candidates`, exactly
+// the shape the extraction admission writes, because the admission path
+// itself is pinned by the state crate's regression tests — these tests pin
+// the HTTP contract: what an operator sees, what promotion publishes, and
+// which refusal lands at which status.
+
+struct ProcedureSeed<'a> {
+    slug: &'a str,
+    status: &'a str,
+    revision: i64,
+    title: &'a str,
+    summary: &'a str,
+    body: &'a str,
+    mode: &'a str,
+    risk_level: &'a str,
+    evidence: serde_json::Value,
+    contributing_sessions: serde_json::Value,
+    updated_at: &'a str,
+    status_note: Option<&'a str>,
+    promoted_path: Option<&'a str>,
+}
+
+impl<'a> ProcedureSeed<'a> {
+    fn new(slug: &'a str, status: &'a str) -> Self {
+        Self {
+            slug,
+            status,
+            revision: 1,
+            title: slug,
+            summary: "one-line method summary",
+            body: "1. Inspect the tree.\n2. Run the focused test.\n3. Verify the fix.",
+            mode: "general",
+            risk_level: "low",
+            evidence: serde_json::json!([]),
+            contributing_sessions: serde_json::json!([]),
+            updated_at: "2026-12-01T00:00:00.000Z",
+            status_note: None,
+            promoted_path: None,
+        }
+    }
+}
+
+fn insert_procedure_row(memory_dir: &Path, seed: &ProcedureSeed<'_>) {
+    let connection =
+        rusqlite::Connection::open(memory_dir.join("memory.sqlite")).expect("memory sqlite opens");
+    connection
+        .execute(
+            "INSERT INTO memory_procedure_candidates
+             (slug, status, revision, title, summary, body, mode, risk_level, evidence,
+              contributing_sessions, created_at, updated_at, status_note, promoted_path)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13)",
+            rusqlite::params![
+                seed.slug,
+                seed.status,
+                seed.revision,
+                seed.title,
+                seed.summary,
+                seed.body,
+                seed.mode,
+                seed.risk_level,
+                seed.evidence.to_string(),
+                seed.contributing_sessions.to_string(),
+                seed.updated_at,
+                seed.status_note,
+                seed.promoted_path,
+            ],
+        )
+        .expect("procedure row inserts");
+}
+
+fn procedure_evidence_json(session_id: &str) -> serde_json::Value {
+    serde_json::json!([{
+        "session_id": session_id,
+        "source_ref": format!(
+            "ev1:{}:1:{}",
+            ulid::Ulid::new(),
+            "a".repeat(64)
+        ),
+        "offset": 0,
+        "end": 12,
+        "role": "assistant",
+        "text_sha256": "b".repeat(64)
+    }])
+}
+
+#[tokio::test]
+async fn product_memory_procedures_list_is_metadata_only_and_orders_by_lifecycle() {
+    let server = tempfile::TempDir::new().unwrap();
+    rove_state::memory::store::migrate_memory(&server.path().join("platform-memory"), true)
+        .unwrap();
+    let mut config = test_config();
+    config.memory.durable_dir = "platform-memory".into();
+    let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
+    let workspace = create_product_workspace(&app, server.path()).await;
+    let workspace_id = workspace["id"].as_str().unwrap().to_string();
+    let memory_dir = server.path().join("platform-memory");
+    let list_url = format!("/product/workspaces/{workspace_id}/memory/procedures");
+
+    let empty: serde_json::Value = decode_json(get_response(&app, &list_url).await).await;
+    assert_eq!(empty["total"], 0);
+    assert_eq!(empty["procedures"], serde_json::json!([]));
+
+    let mut corroborated = ProcedureSeed::new("build.fix-clippy", "candidate");
+    corroborated.title = "Fix clippy warnings";
+    corroborated.mode = "remediate";
+    corroborated.risk_level = "medium";
+    corroborated.revision = 4;
+    corroborated.evidence = serde_json::json!([
+        procedure_evidence_json(&ulid::Ulid::new().to_string())[0],
+        procedure_evidence_json(&ulid::Ulid::new().to_string())[0]
+    ]);
+    corroborated.contributing_sessions =
+        serde_json::json!([ulid::Ulid::new().to_string(), ulid::Ulid::new().to_string()]);
+    insert_procedure_row(&memory_dir, &corroborated);
+
+    let mut observation = ProcedureSeed::new("fix-permissions", "observation");
+    observation.title = "Repair file permissions";
+    observation.contributing_sessions = serde_json::json!([ulid::Ulid::new().to_string()]);
+    insert_procedure_row(&memory_dir, &observation);
+
+    let mut retired = ProcedureSeed::new("retired-probe", "retired");
+    retired.status_note = Some("retired by the operator");
+    insert_procedure_row(&memory_dir, &retired);
+
+    let listed_response = get_response(&app, &list_url).await;
+    assert_eq!(listed_response.status(), StatusCode::OK);
+    let listed: serde_json::Value = decode_json(listed_response).await;
+    assert_eq!(listed["total"], 3);
+    let rows = listed["procedures"].as_array().unwrap();
+    // Candidates are the actionable rows and lead; observations follow;
+    // terminal rows trail.
+    assert_eq!(rows[0]["slug"], "build.fix-clippy");
+    assert_eq!(rows[1]["slug"], "fix-permissions");
+    assert_eq!(rows[2]["slug"], "retired-probe");
+    assert_eq!(rows[0]["status"], "candidate");
+    assert_eq!(rows[0]["revision"], 4);
+    assert_eq!(rows[0]["title"], "Fix clippy warnings");
+    assert_eq!(rows[0]["mode"], "remediate");
+    assert_eq!(rows[0]["risk_level"], "medium");
+    assert_eq!(rows[0]["evidence_count"], 2);
+    assert_eq!(rows[0]["contributing_session_count"], 2);
+    assert_eq!(rows[1]["contributing_session_count"], 1);
+    assert_eq!(rows[2]["status_note"], "retired by the operator");
+    assert!(rows[0]["created_at"].is_string());
+    assert!(rows[0]["updated_at"].is_string());
+    // The list never carries the review payload: no bodies, no summaries,
+    // no evidence links — counts are what corroboration needs here.
+    for row in rows {
+        assert!(row.get("body").is_none(), "list rows never carry bodies");
+        assert!(row.get("summary").is_none());
+        assert!(row.get("evidence").is_none());
+        assert!(row.get("contributing_sessions").is_none());
+    }
+    assert!(
+        !listed.to_string().contains("Inspect the tree"),
+        "no distilled body text leaks into the listing"
+    );
+}
+
+#[tokio::test]
+async fn product_memory_procedures_detail_is_verbatim_and_reports_absence_precisely() {
+    let server = tempfile::TempDir::new().unwrap();
+    rove_state::memory::store::migrate_memory(&server.path().join("platform-memory"), true)
+        .unwrap();
+    let mut config = test_config();
+    config.memory.durable_dir = "platform-memory".into();
+    let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
+    let workspace = create_product_workspace(&app, server.path()).await;
+    let workspace_id = workspace["id"].as_str().unwrap().to_string();
+    let memory_dir = server.path().join("platform-memory");
+
+    let session_a = ulid::Ulid::new().to_string();
+    let session_b = ulid::Ulid::new().to_string();
+    let mut seed = ProcedureSeed::new("build.fix-clippy", "candidate");
+    seed.summary = "Resolve clippy warnings without weakening lints.";
+    seed.body = "1. Reproduce the warning.\n2. Fix the cause, never allow the lint.";
+    seed.evidence = serde_json::json!([
+        procedure_evidence_json(&session_a)[0],
+        procedure_evidence_json(&session_b)[0]
+    ]);
+    seed.contributing_sessions = serde_json::json!([session_a, session_b]);
+    insert_procedure_row(&memory_dir, &seed);
+
+    let detail_url =
+        format!("/product/workspaces/{workspace_id}/memory/procedures/build.fix-clippy");
+    let detail_response = get_response(&app, &detail_url).await;
+    assert_eq!(detail_response.status(), StatusCode::OK);
+    let detail: serde_json::Value = decode_json(detail_response).await;
+    // The operator review surface is verbatim: what the operator reads here
+    // is exactly what promotion publishes.
+    assert_eq!(
+        detail["summary"],
+        "Resolve clippy warnings without weakening lints."
+    );
+    assert_eq!(
+        detail["body"],
+        "1. Reproduce the warning.\n2. Fix the cause, never allow the lint."
+    );
+    assert_eq!(detail["status"], "candidate");
+    assert_eq!(detail["mode"], "general");
+    assert_eq!(detail["risk_level"], "low");
+    let evidence = detail["evidence"].as_array().unwrap();
+    assert_eq!(evidence.len(), 2);
+    assert_eq!(evidence[0]["session_id"], session_a);
+    assert_eq!(evidence[0]["offset"], 0);
+    assert_eq!(evidence[0]["end"], 12);
+    assert_eq!(evidence[0]["role"], "assistant");
+    assert_eq!(evidence[0]["text_sha256"], "b".repeat(64));
+    assert!(
+        evidence[0]["source_ref"]
+            .as_str()
+            .unwrap()
+            .starts_with("ev1:")
+    );
+    assert_eq!(detail["contributing_sessions"].as_array().unwrap().len(), 2);
+
+    let missing_response = get_response(
+        &app,
+        &format!("/product/workspaces/{workspace_id}/memory/procedures/never-distilled"),
+    )
+    .await;
+    assert_eq!(missing_response.status(), StatusCode::NOT_FOUND);
+    let missing: serde_json::Value = decode_json(missing_response).await;
+    assert_eq!(missing["code"], "product_memory_not_found");
+
+    // A slash is outside the URL segment grammar itself, so it never reaches
+    // validation; the alphabet rejections below all do.
+    for slug in ["bad--slug", "Uppercase", "..", "-leading"] {
+        let invalid_response = get_response(
+            &app,
+            &format!("/product/workspaces/{workspace_id}/memory/procedures/{slug}"),
+        )
+        .await;
+        assert_eq!(
+            invalid_response.status(),
+            StatusCode::BAD_REQUEST,
+            "slug {slug} is outside the procedure alphabet"
+        );
+        let invalid: serde_json::Value = decode_json(invalid_response).await;
+        assert_eq!(invalid["code"], "product_memory_invalid_slug");
+    }
+
+    let unknown_workspace = get_response(
+        &app,
+        "/product/workspaces/01J00000000000000000000009/memory/procedures",
+    )
+    .await;
+    assert_eq!(unknown_workspace.status(), StatusCode::NOT_FOUND);
+
+    // An unmanaged legacy-memory workspace has no procedure pipeline at all:
+    // the listing is honestly empty rather than an error, and any candidate
+    // is not-found.
+    let legacy_root = tempfile::TempDir::new().unwrap();
+    let legacy_workspace = create_product_workspace(&app, legacy_root.path()).await;
+    let legacy_id = legacy_workspace["id"].as_str().unwrap();
+    let legacy_list: serde_json::Value = decode_json(
+        get_response(
+            &app,
+            &format!("/product/workspaces/{legacy_id}/memory/procedures"),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(legacy_list["total"], 0);
+    let legacy_detail = get_response(
+        &app,
+        &format!("/product/workspaces/{legacy_id}/memory/procedures/build.fix-clippy"),
+    )
+    .await;
+    assert_eq!(legacy_detail.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn product_memory_procedures_promote_publishes_file_authority_convergently() {
+    let server = tempfile::TempDir::new().unwrap();
+    rove_state::memory::store::migrate_memory(&server.path().join("platform-memory"), true)
+        .unwrap();
+    let mut config = test_config();
+    config.memory.durable_dir = "platform-memory".into();
+    let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
+    let workspace = create_product_workspace(&app, server.path()).await;
+    let workspace_id = workspace["id"].as_str().unwrap().to_string();
+    let memory_dir = server.path().join("platform-memory");
+
+    let mut seed = ProcedureSeed::new("build.fix-clippy", "candidate");
+    seed.title = "Fix clippy warnings";
+    seed.summary = "Resolve clippy warnings without weakening lints.";
+    seed.body = "Fix the cause, never allow the lint.";
+    seed.mode = "remediate";
+    seed.risk_level = "medium";
+    seed.evidence = serde_json::json!([procedure_evidence_json(&ulid::Ulid::new().to_string())[0]]);
+    seed.contributing_sessions =
+        serde_json::json!([ulid::Ulid::new().to_string(), ulid::Ulid::new().to_string()]);
+    insert_procedure_row(&memory_dir, &seed);
+
+    let promote_url =
+        format!("/product/workspaces/{workspace_id}/memory/procedures/build.fix-clippy/promote");
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(&promote_url)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let promoted: serde_json::Value = decode_json(response).await;
+    assert_eq!(promoted["path"], "procedures/build.fix-clippy.md");
+    assert_eq!(promoted["already_promoted"], false);
+    assert_eq!(promoted["status"], "promoted");
+
+    // Publication is file authority: the rendered document carries the
+    // procedure frontmatter, the verbatim distilled content, and the evidence
+    // appendix inside the non-instruction HTML comment.
+    let document =
+        std::fs::read_to_string(server.path().join("procedures/build.fix-clippy.md")).unwrap();
+    assert!(document.starts_with("---\nschema_version: 1\nid: build.fix-clippy\n"));
+    assert!(document.contains("status: active"));
+    assert!(document.contains("title: Fix clippy warnings"));
+    assert!(document.contains("mode: remediate"));
+    assert!(document.contains("risk_level: medium"));
+    assert!(document.contains("Resolve clippy warnings without weakening lints."));
+    assert!(document.contains("Fix the cause, never allow the lint."));
+    assert!(document.contains("<!--"));
+    assert!(document.contains("Contributing sessions (2)"));
+    assert!(document.contains("Evidence:"));
+
+    // The ledger links file to admission row.
+    let detail: serde_json::Value = decode_json(
+        get_response(
+            &app,
+            &format!("/product/workspaces/{workspace_id}/memory/procedures/build.fix-clippy"),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(detail["status"], "promoted");
+    assert_eq!(detail["promoted_path"], "procedures/build.fix-clippy.md");
+
+    // Re-promotion of the unchanged candidate converges idempotently.
+    let replay = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(&promote_url)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replay.status(), StatusCode::OK);
+    let replay: serde_json::Value = decode_json(replay).await;
+    assert_eq!(replay["already_promoted"], true);
+    assert_eq!(replay["status"], "promoted");
+
+    // A diverged promoted file refuses: file authority wins ties, and the
+    // operator must read the doctrine, not a sanitized summary of it.
+    std::fs::write(
+        server.path().join("procedures/build.fix-clippy.md"),
+        format!("{document}\noperator edit\n"),
+    )
+    .unwrap();
+    let diverged = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(&promote_url)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(diverged.status(), StatusCode::CONFLICT);
+    let diverged: serde_json::Value = decode_json(diverged).await;
+    assert_eq!(diverged["code"], "product_memory_conflict");
+    assert!(
+        diverged["error"]
+            .as_str()
+            .unwrap()
+            .contains("file authority wins"),
+        "the refusal carries the file-authority doctrine: {}",
+        diverged["error"]
+    );
+
+    // Pre-promotion divergence — a file already at the target path — is the
+    // same refusal on a row that never published.
+    let mut second = ProcedureSeed::new("build.fix-warnings", "candidate");
+    second.contributing_sessions =
+        serde_json::json!([ulid::Ulid::new().to_string(), ulid::Ulid::new().to_string()]);
+    insert_procedure_row(&memory_dir, &second);
+    std::fs::write(
+        server.path().join("procedures/build.fix-warnings.md"),
+        "operator-authored procedure of the same name\n",
+    )
+    .unwrap();
+    let pre_diverged = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/product/workspaces/{workspace_id}/memory/procedures/build.fix-warnings/promote"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pre_diverged.status(), StatusCode::CONFLICT);
+    let pre_diverged: serde_json::Value = decode_json(pre_diverged).await;
+    assert!(
+        pre_diverged["error"]
+            .as_str()
+            .unwrap()
+            .contains("file authority wins")
+    );
+    assert_eq!(
+        std::fs::read_to_string(server.path().join("procedures/build.fix-warnings.md")).unwrap(),
+        "operator-authored procedure of the same name\n",
+        "the existing file is never clobbered"
+    );
+
+    // Retired candidates cannot publish, missing candidates are not-found,
+    // invalid slugs are boundary rejections.
+    insert_procedure_row(&memory_dir, &ProcedureSeed::new("retired-probe", "retired"));
+    for (slug, expected) in [
+        ("retired-probe", StatusCode::CONFLICT),
+        ("never-distilled", StatusCode::NOT_FOUND),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/product/workspaces/{workspace_id}/memory/procedures/{slug}/promote"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected, "promoting {slug}");
+    }
+    let retired_error: serde_json::Value = decode_json(
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/product/workspaces/{workspace_id}/memory/procedures/retired-probe/promote"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(
+        retired_error["error"].as_str().unwrap().contains("retired"),
+        "the retired refusal explains itself: {}",
+        retired_error["error"]
+    );
+    let invalid = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/product/workspaces/{workspace_id}/memory/procedures/bad--slug/promote"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let invalid: serde_json::Value = decode_json(invalid).await;
+    assert_eq!(invalid["code"], "product_memory_invalid_slug");
+}
+
+#[tokio::test]
+async fn product_memory_procedures_retire_is_terminal_and_distinguishes_absence() {
+    let server = tempfile::TempDir::new().unwrap();
+    rove_state::memory::store::migrate_memory(&server.path().join("platform-memory"), true)
+        .unwrap();
+    let mut config = test_config();
+    config.memory.durable_dir = "platform-memory".into();
+    let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
+    let workspace = create_product_workspace(&app, server.path()).await;
+    let workspace_id = workspace["id"].as_str().unwrap().to_string();
+    let memory_dir = server.path().join("platform-memory");
+    let retire_url =
+        |slug: &str| format!("/product/workspaces/{workspace_id}/memory/procedures/{slug}/retire");
+
+    let mut seed = ProcedureSeed::new("fix-permissions", "candidate");
+    seed.contributing_sessions = serde_json::json!([ulid::Ulid::new().to_string()]);
+    insert_procedure_row(&memory_dir, &seed);
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(retire_url("fix-permissions"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let retired: serde_json::Value = decode_json(response).await;
+    assert_eq!(retired["status"], "retired");
+    assert_eq!(retired["slug"], "fix-permissions");
+    assert_eq!(retired["revision"], 2);
+    assert_eq!(retired["status_note"], "retired by the operator");
+    // The body is returned verbatim even for the terminal row: the operator
+    // adjudicated against exactly this content.
+    assert_eq!(retired["body"], seed.body);
+
+    // Retirement is terminal: the same act against the now-terminal row is a
+    // conflict that names the status, not a silent replay.
+    let repeat = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(retire_url("fix-permissions"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(repeat.status(), StatusCode::CONFLICT);
+    let repeat: serde_json::Value = decode_json(repeat).await;
+    assert_eq!(repeat["code"], "product_memory_conflict");
+    assert!(
+        repeat["error"].as_str().unwrap().contains("retired"),
+        "the conflict names the terminal status: {}",
+        repeat["error"]
+    );
+
+    // A promoted row cannot retire — the file is already authority.
+    insert_procedure_row(
+        &memory_dir,
+        &ProcedureSeed::new("published-probe", "promoted"),
+    );
+    let promoted = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(retire_url("published-probe"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(promoted.status(), StatusCode::CONFLICT);
+    let promoted: serde_json::Value = decode_json(promoted).await;
+    assert!(
+        promoted["error"].as_str().unwrap().contains("promoted"),
+        "the conflict names the promoted status: {}",
+        promoted["error"]
+    );
+
+    // Absence is not-found, and an invalid slug never reaches the store.
+    let missing = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(retire_url("never-distilled"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    let missing: serde_json::Value = decode_json(missing).await;
+    assert_eq!(missing["code"], "product_memory_not_found");
+
+    let invalid = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(retire_url("bad--slug"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let invalid: serde_json::Value = decode_json(invalid).await;
+    assert_eq!(invalid["code"], "product_memory_invalid_slug");
+
+    // An unmanaged legacy workspace answers not-found, not corrupt-storage.
+    let legacy_root = tempfile::TempDir::new().unwrap();
+    let legacy_workspace = create_product_workspace(&app, legacy_root.path()).await;
+    let legacy_id = legacy_workspace["id"].as_str().unwrap();
+    let legacy = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/product/workspaces/{legacy_id}/memory/procedures/fix-permissions/retire"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(legacy.status(), StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn product_memory_delete_succeeds_for_an_unindexed_topic_file() {
     let server = tempfile::TempDir::new().unwrap();

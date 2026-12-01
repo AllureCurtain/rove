@@ -180,6 +180,23 @@ pub enum MemoryCommand {
         #[arg(long)]
         redrive_dead: bool,
     },
+    /// List procedure candidates as lifecycle metadata, candidates first; never distilled content (SQLite only).
+    Procedures,
+    /// Inspect one procedure candidate in full, including the distilled body and evidence exactly as promotion would publish them (SQLite only).
+    ProcedureShow {
+        /// Procedure candidate slug, for example `build.fix-clippy`.
+        slug: String,
+    },
+    /// Publish one procedure candidate into the workspace `procedures/` root as file authority (operator only).
+    ProcedurePromote {
+        /// Procedure candidate slug, for example `build.fix-clippy`.
+        slug: String,
+    },
+    /// Retire one procedure candidate terminally; the row stops learning (operator only).
+    ProcedureRetire {
+        /// Procedure candidate slug, for example `build.fix-clippy`.
+        slug: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]

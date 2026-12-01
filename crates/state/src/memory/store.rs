@@ -810,7 +810,12 @@ impl MemoryStore {
         // echoes, so exact-identity cascade cannot reach them — but their
         // bodies quote transcript spans that quote memory, which is exactly
         // what shingles recognize. A match retires the draft inside this
-        // transaction with the reason recorded.
+        // transaction with the reason recorded. The cascade reads the raw
+        // staged shingles, never the coverage-sheltered active set, for the
+        // same reason the session-note scan does: it is a one-shot cleanup
+        // nothing re-runs when the covering memory is edited away, and a
+        // sheltered retirement that never fired would leave erased-memory
+        // echoes promotable forever.
         super::procedure::cascade_deletion_to_procedure_candidates(
             &tx,
             &staged_shingles,

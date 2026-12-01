@@ -903,3 +903,150 @@ fn narrow_scope_declarations_admit_as_project_never_unbindable() {
     assert_eq!(record.scope_session, None);
     assert_eq!(record.scope_agent, None);
 }
+
+/// Canned procedure output: one entry whose fragment copies the cited
+/// message verbatim, exactly like `canned_model` does for candidates.
+fn procedure_output(
+    prompt: &ExtractionPrompt,
+    slug: &str,
+    extra_entries: &str,
+) -> std::io::Result<String> {
+    let message = &prompt.transcript[0];
+    let fragment = message.text[..30.min(message.text.len())].to_string();
+    Ok(format!(
+        "{{\"candidates\": [], \"procedures\": [{{\"slug\": {}, \"title\": \"Format before lint\", \"summary\": \"Run cargo fmt ahead of clippy.\", \"body\": \"1. Run cargo fmt.\\n2. Then clippy.\", \"mode\": \"remediate\", \"risk_level\": \"low\", \"evidence\": [{{\"source_ref\": \"{}\", \"fragment\": {}}}]}}{}]}}",
+        serde_json::to_string(slug).unwrap(),
+        message.source_ref,
+        serde_json::to_string(&fragment).unwrap(),
+        extra_entries
+    ))
+}
+
+#[test]
+fn procedures_ride_the_same_pass_and_ripen_only_across_sessions() {
+    let fixture = Fixture::new();
+    fixture.grant_and_seed();
+    fixture.run(&["next time always run cargo fmt before clippy"], true);
+    fixture.scan();
+
+    let mut model = |prompt: &ExtractionPrompt| procedure_output(prompt, "build.fix-clippy", "");
+
+    // The first session's sighting admits as an observation — never more,
+    // because corroboration cannot exist inside one admission.
+    let report = fixture.pass(&mut model);
+    assert_eq!(report.procedures_observed, 1);
+    assert_eq!(report.procedures_ripened, 0);
+    let row = fixture.with_memory(|memory| {
+        memory
+            .read_procedure_candidate("build.fix-clippy")
+            .unwrap()
+            .unwrap()
+    });
+    assert_eq!(
+        row.status,
+        crate::memory::procedure::ProcedureCandidateStatus::Observation
+    );
+    assert_eq!(row.contributing_sessions.len(), 1);
+    assert_eq!(row.revision, 1);
+
+    // A second, distinct session distilling the same method under a
+    // typographically different slug corroborates: case and whitespace fold,
+    // so the model cannot escape corroboration — or fake a distinct method —
+    // through typography.
+    fixture.run(
+        &["remember: cargo fmt first, then clippy, every time"],
+        true,
+    );
+    fixture.scan();
+    let mut model = |prompt: &ExtractionPrompt| procedure_output(prompt, "Build.FIX-clippy", "");
+    let report = fixture.pass(&mut model);
+    assert_eq!(report.procedures_observed, 0);
+    assert_eq!(report.procedures_corroborated, 1);
+    assert_eq!(report.procedures_ripened, 1);
+    let row = fixture.with_memory(|memory| {
+        memory
+            .read_procedure_candidate("build.fix-clippy")
+            .unwrap()
+            .unwrap()
+    });
+    assert_eq!(
+        row.status,
+        crate::memory::procedure::ProcedureCandidateStatus::Candidate,
+        "two distinct sessions cross the corroboration threshold"
+    );
+    assert_eq!(row.contributing_sessions.len(), 2);
+    assert_eq!(row.evidence.len(), 2);
+}
+
+#[test]
+fn malformed_procedure_entries_skip_themselves_without_touching_candidates() {
+    // Procedure strictness is auxiliary: a malformed entry, a forged
+    // fragment and an unknown mode each skip themselves — they neither fail
+    // the job nor block the memory candidates riding the same output.
+    let fixture = Fixture::new();
+    fixture.grant_and_seed();
+    fixture.run(&["use the rebase workflow for stacked branches"], true);
+    fixture.scan();
+
+    let mut model = |prompt: &ExtractionPrompt| {
+        let message = &prompt.transcript[0];
+        let fragment = message.text[..20.min(message.text.len())].to_string();
+        let fragment_json = serde_json::to_string(&fragment).unwrap();
+        Ok(format!(
+            "{{\"candidates\": [{{\"slug\": \"stacked-rebase\", \"title\": \"t\", \"memory_type\": \"project\", \"scope\": \"project\", \"confidence\": 0.8, \"description\": \"\", \"content\": \"Use the rebase workflow.\", \"evidence\": [{{\"source_ref\": \"{}\", \"fragment\": {fragment_json}}}]}}], \"procedures\": [{{\"slug\": \"git.rebase-stacked\", \"title\": \"t\", \"summary\": \"s\", \"body\": \"b\", \"mode\": \"bogus-mode\", \"risk_level\": \"low\", \"evidence\": [{{\"source_ref\": \"{}\", \"fragment\": {fragment_json}}}]}}, {{\"slug\": \"git.forged-evidence\", \"title\": \"t\", \"summary\": \"s\", \"body\": \"b\", \"mode\": \"verify\", \"risk_level\": \"low\", \"evidence\": [{{\"source_ref\": \"{}\", \"fragment\": \"this fragment never appeared in the transcript\"}}]}}, {{\"title\": \"missing the slug entirely\"}}]}}",
+            message.source_ref, message.source_ref, message.source_ref
+        ))
+    };
+    let report = fixture.pass(&mut model);
+    assert_eq!(
+        report.committed_candidates, 1,
+        "the memory candidate commits"
+    );
+    assert_eq!(report.procedures_observed, 0);
+    // Two entries reach admission and skip there (unknown mode, forged
+    // fragment); the slug-less entry never parses into an admission input at
+    // all — malformed entries drop at parse time and count in neither ledger.
+    assert_eq!(report.procedures_skipped, 2);
+    assert_eq!(
+        fixture.extraction_job_state(),
+        vec![("done".to_string(), None)],
+        "skips are not failures: the job completes"
+    );
+    assert!(
+        fixture
+            .with_memory(|memory| memory.list_procedure_candidates().unwrap())
+            .is_empty(),
+        "skipped entries leave no rows"
+    );
+}
+
+#[test]
+fn procedure_revocation_blocks_admission_and_completed_rows_stay_terminal() {
+    let fixture = Fixture::new();
+    fixture.grant_and_seed();
+    fixture.run(&["next time always run cargo fmt before clippy"], true);
+    fixture.scan();
+
+    // Revoking the proposals grant between scan and pass must skip the
+    // admission inside the transaction — the same fencing memory candidates
+    // obey.
+    permissions::set_permissions(
+        &fixture.memory_directory,
+        1,
+        false,
+        false,
+        false,
+        None,
+        Some(true),
+    )
+    .unwrap();
+    let mut model = |prompt: &ExtractionPrompt| procedure_output(prompt, "build.fix-clippy", "");
+    let report = fixture.pass(&mut model);
+    assert_eq!(report.procedures_observed, 0);
+    assert!(
+        fixture
+            .with_memory(|memory| memory.list_procedure_candidates().unwrap())
+            .is_empty(),
+        "revocation admits nothing"
+    );
+}

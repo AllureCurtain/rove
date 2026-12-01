@@ -18,6 +18,7 @@ pub(crate) mod message_adapter;
 pub(crate) mod migration;
 pub(crate) mod platform;
 pub(crate) mod preview;
+pub(crate) mod procedures;
 pub(crate) mod provider_catalog;
 pub(crate) mod provider_onboarding;
 pub(crate) mod provider_test;
