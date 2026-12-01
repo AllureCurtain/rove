@@ -41,6 +41,20 @@ use rove_state::memory::management::normalize_memory_topic_name;
 /// steer messages append behind it.
 pub const DURABLE_MEMORY_PREFIX: &str = "Durable memory:\n";
 
+/// Body marker of the rendered recall index. The repair requires both the
+/// prefix and this marker: an agent instruction or resumption artifact that
+/// merely starts with the prefix must never be rewritten in place of the real
+/// memory section, or the real one would stay live and unrepaired.
+pub const DURABLE_MEMORY_INDEX_MARKER: &str = "# rove Memory";
+
+fn is_durable_memory_message(message: &Message) -> bool {
+    message.role == rove_models::Role::System
+        && message
+            .content
+            .strip_prefix(DURABLE_MEMORY_PREFIX)
+            .is_some_and(|body| body.starts_with(DURABLE_MEMORY_INDEX_MARKER))
+}
+
 const REDACTED_TOPIC_RESULT: &str = "[memory content redacted: this topic was deleted or memory retrieval was revoked — the operator withdrew it, so it must not be used]";
 const REDACTED_RETRIEVAL_RESULT: &str = "[memory content redacted: memory retrieval was revoked — the operator withdrew it, so it must not be used]";
 const SEARCH_HEADER: &str = "Memory search results (inspect status before relying on a result):";
@@ -59,9 +73,11 @@ pub struct ActiveMemoryGuard {
     /// `None` until the first successful capture; a capture failure retries
     /// at the next probe change instead of disabling enforcement.
     snapshot: Option<MemorySnapshot>,
-    /// Whether the current snapshot has already repaired working memory and
-    /// emitted its notice, so a steady state does not re-append per turn.
-    repaired_for_epoch: bool,
+    /// Observability state for the event gate: the working-memory repair runs
+    /// unconditionally every turn (it is idempotent and cheap), so the only
+    /// per-turn question left is whether anything the model can SEE changed.
+    last_redacted_tool_results: usize,
+    last_notice: Option<String>,
 }
 
 /// What one invalidation event changed, for observability.
@@ -86,7 +102,8 @@ impl ActiveMemoryGuard {
             recall_limit,
             token: None,
             snapshot: None,
-            repaired_for_epoch: false,
+            last_redacted_tool_results: 0,
+            last_notice: None,
         };
         guard.capture();
         guard
@@ -108,7 +125,6 @@ impl ActiveMemoryGuard {
                 // next poll still sees a change and retries instead of
                 // wedging enforcement on a stale snapshot.
                 self.token = Some(token);
-                self.repaired_for_epoch = false;
             }
             Err(error) => {
                 tracing::warn!(error = %error, "memory invalidation snapshot failed");
@@ -116,37 +132,36 @@ impl ActiveMemoryGuard {
         }
     }
 
-    /// Poll the backend once. Returns `true` when the working-memory repair
-    /// and correction notice must (re)apply this turn: either the probe
-    /// detected a change and the snapshot was refreshed, or the current
-    /// snapshot has never been applied (the first turn of the run, repairing
-    /// cross-turn deletions and revocations). History projection does not
-    /// depend on this answer — it re-derives from the pristine history every
-    /// turn the snapshot exists.
-    pub fn poll(&mut self) -> bool {
-        let changed = match probe_memory_backend(&self.memory_dir) {
+    /// Poll the backend once, refreshing the snapshot when the probe token
+    /// moved. The repair itself is unconditional — callers must not gate it
+    /// on probe state, because working memory can be a fresh copy of an
+    /// unrepaired original (planned steps clone it per step) even when the
+    /// backend never changed.
+    pub fn poll(&mut self) {
+        match probe_memory_backend(&self.memory_dir) {
             Ok(token) => {
-                if self.token.as_ref() == Some(&token) {
-                    false
-                } else {
+                if self.token.as_ref() != Some(&token) {
                     self.capture();
-                    true
                 }
             }
             Err(error) => {
                 tracing::warn!(error = %error, "memory invalidation probe failed");
-                false
             }
-        };
-        changed || !self.repaired_for_epoch
-    }
-
-    pub fn mark_applied(&mut self) {
-        self.repaired_for_epoch = true;
+        }
     }
 
     pub fn snapshot(&self) -> Option<&MemorySnapshot> {
         self.snapshot.as_ref()
+    }
+
+    /// Record this turn's projected redaction count; returns true when it
+    /// changed. Redaction is re-derived from pristine history every turn, so
+    /// a constant count is steady state — the observability event fires on
+    /// the change edge, not on every turn a redaction exists.
+    pub fn record_redaction_turn(&mut self, count: usize) -> bool {
+        let changed = count != self.last_redacted_tool_results;
+        self.last_redacted_tool_results = count;
+        changed
     }
 }
 
@@ -174,10 +189,7 @@ pub fn repair_working_memory(
     } else {
         None
     };
-    let position = working_memory.iter().position(|message| {
-        message.role == rove_models::Role::System
-            && message.content.starts_with(DURABLE_MEMORY_PREFIX)
-    });
+    let position = working_memory.iter().position(is_durable_memory_message);
     let outcome = match (position, recall_index) {
         (Some(position), Some(index)) => {
             let refreshed = format!("{DURABLE_MEMORY_PREFIX}{}", index.trim_end());
@@ -207,21 +219,34 @@ pub fn repair_working_memory(
     outcome
 }
 
-fn correction_notice(report: &InvalidationReport) -> Option<String> {
+/// Compose the correction notice as a pure function of what is true right
+/// now: current grants, the redactions visible in this turn's projected
+/// history, and the transition this turn's repair just made. Recomputing —
+/// rather than accumulating and superseding — is what makes a stale notice
+/// impossible: when the operator re-grants a purpose or recreates a topic,
+/// the fact that warranted the notice is gone, so the notice is gone, and the
+/// prompt never asserts a withdrawal next to the very content it describes.
+/// Transition facts (refresh, removal) hold for the turn they happen on and
+/// then expire: once the section is rewritten, the superseded text is nowhere
+/// in the prompt, so nothing needs narrating anymore. Redaction and
+/// revocation facts persist exactly as long as they are true.
+fn correction_notice(
+    snapshot: &MemorySnapshot,
+    outcome: RepairOutcome,
+    redacted_tool_results: usize,
+) -> Option<String> {
     let mut facts = Vec::new();
-    if report.recall_revoked {
-        facts.push(
-            "automatic memory recall was revoked; no memory content is part of this prompt anymore",
-        );
-    } else if report.recall_removed {
-        facts.push("all recalled memory topics were removed; earlier memory content in this conversation is withdrawn");
-    } else if report.recall_updated {
+    if !snapshot.automatic_recall_allowed() {
+        facts.push("automatic memory recall is revoked; no memory content is part of this prompt");
+    } else if outcome == RepairOutcome::Removed {
+        facts.push("the durable memory section was removed; earlier memory content in this conversation is withdrawn");
+    } else if outcome == RepairOutcome::Refreshed {
         facts.push("the durable memory section was refreshed to its current state; earlier versions of it are superseded");
     }
-    if report.retrieval_revoked {
-        facts.push("memory retrieval was revoked; any memory content quoted in earlier tool results is redacted and must not be used");
-    } else if report.redacted_tool_results > 0 {
-        facts.push("some memory content quoted in earlier tool results was redacted because its topic was deleted; it must not be used");
+    if !snapshot.tool_retrieval_allowed() && redacted_tool_results > 0 {
+        facts.push("memory retrieval is revoked; memory content quoted in earlier tool results is redacted and must not be used");
+    } else if redacted_tool_results > 0 {
+        facts.push("some memory content quoted in earlier tool results is redacted because its topic was deleted; it must not be used");
     }
     if facts.is_empty() {
         return None;
@@ -374,8 +399,10 @@ pub struct InvalidationApplication {
     /// same order; `None` entries mean the original applies unchanged.
     pub projected_histories: Vec<Option<Vec<Message>>>,
     pub report: InvalidationReport,
-    /// True when the working-memory repair and notice were (re)applied this
-    /// turn — the correction notice is emitted once per change, not per turn.
+    /// True when anything the model can see changed this turn: the memory
+    /// section moved, the correction notice changed, or the redaction count
+    /// changed. Steady-state turns — including turns where redactions exist
+    /// but nothing new happened — report false.
     pub repaired: bool,
 }
 
@@ -384,7 +411,7 @@ pub fn apply_memory_invalidation(
     working_memory: &mut Vec<Message>,
     histories: &[&[Message]],
 ) -> InvalidationApplication {
-    let must_repair = guard.poll();
+    guard.poll();
     let mut application = InvalidationApplication {
         projected_histories: Vec::new(),
         report: InvalidationReport::default(),
@@ -397,52 +424,61 @@ pub fn apply_memory_invalidation(
         return application;
     };
     project_histories(snapshot, histories, &mut application);
-    if must_repair {
-        let recall_allowed = snapshot.automatic_recall_allowed();
-        let outcome = repair_working_memory(working_memory, snapshot);
-        match outcome {
-            RepairOutcome::Refreshed => {
-                application.report.recall_updated = true;
-            }
-            RepairOutcome::Removed => {
-                if recall_allowed {
-                    application.report.recall_removed = true;
-                } else {
-                    application.report.recall_revoked = true;
-                }
-            }
-            RepairOutcome::Injected => {
-                application.report.recall_updated = true;
-            }
-            RepairOutcome::Unchanged => {}
+    // The repair is unconditional, not gated on probe state. Working memory
+    // is the caller's copy — a planned step clones the plan loop's original,
+    // which a mid-step repair never wrote back — so the snapshot converging
+    // with the backend says nothing about the copy in front of us. The repair
+    // is idempotent: in steady state it compares equal and reports Unchanged,
+    // which is exactly what keeps the no-change steady state byte-identical.
+    let recall_allowed = snapshot.automatic_recall_allowed();
+    let outcome = repair_working_memory(working_memory, snapshot);
+    match outcome {
+        RepairOutcome::Refreshed => {
+            application.report.recall_updated = true;
         }
-        // Correction notices explain withdrawals and supersession. The
-        // notice is a statement about current facts, not an event log: any
-        // superseding repair first clears earlier notices, so a revocation
-        // followed by a re-grant never leaves a stale "recall was revoked"
-        // line contradicting the re-injected section. An injection is
-        // self-evident — the new section carries its own content — and an
-        // unchanged section means nothing happened worth narrating, so a
-        // steady-state first turn produces no notice. Redaction placeholders
-        // carry their own do-not-use instruction, so pruning the notice never
-        // strands the withdrawal explanation.
-        let supersedes =
-            outcome != RepairOutcome::Unchanged || application.report.redacted_tool_results > 0;
-        if supersedes {
-            working_memory.retain(|message| {
-                !(message.role == rove_models::Role::System
-                    && message.content.starts_with(CORRECTION_NOTICE_PREFIX))
-            });
+        RepairOutcome::Removed => {
+            if recall_allowed {
+                application.report.recall_removed = true;
+            } else {
+                application.report.recall_revoked = true;
+            }
         }
-        let meaningful = matches!(outcome, RepairOutcome::Refreshed | RepairOutcome::Removed)
-            || application.report.redacted_tool_results > 0;
-        if meaningful && let Some(notice) = correction_notice(&application.report) {
+        RepairOutcome::Injected => {
+            application.report.recall_updated = true;
+        }
+        RepairOutcome::Unchanged => {}
+    }
+    // Reconcile the correction notice against current facts: at most one
+    // notice exists, and it is exactly the notice those facts compose.
+    // Byte-stability matters — the steady state must not churn — so when the
+    // facts change nothing, the existing notice is left untouched rather than
+    // cleared and re-appended.
+    let desired = correction_notice(snapshot, outcome, application.report.redacted_tool_results);
+    let existing: Vec<&String> = working_memory
+        .iter()
+        .filter(|message| {
+            message.role == rove_models::Role::System
+                && message.content.starts_with(CORRECTION_NOTICE_PREFIX)
+        })
+        .map(|message| &message.content)
+        .collect();
+    if !(existing.len() == 1 && Some(existing[0].as_str()) == desired.as_deref()) {
+        working_memory.retain(|message| {
+            !(message.role == rove_models::Role::System
+                && message.content.starts_with(CORRECTION_NOTICE_PREFIX))
+        });
+        if let Some(notice) = desired.clone() {
             working_memory.push(Message::system(notice));
         }
-        guard.mark_applied();
-        application.repaired =
-            outcome != RepairOutcome::Unchanged || application.report.redacted_tool_results > 0;
     }
+    // The observability event answers "did anything the model can see
+    // change", not "did this subsystem do work": redaction is re-derived
+    // from pristine history every turn, so a constant count is steady state
+    // and must not emit per-turn noise.
+    application.repaired = outcome != RepairOutcome::Unchanged || desired != guard.last_notice;
+    application.repaired = guard.record_redaction_turn(application.report.redacted_tool_results)
+        || application.repaired;
+    guard.last_notice = desired;
     application
 }
 
@@ -479,7 +515,6 @@ pub fn project_memory_invalidation(
     histories: &[&[Message]],
 ) -> InvalidationApplication {
     guard.poll();
-    guard.mark_applied();
     let mut application = InvalidationApplication {
         projected_histories: Vec::new(),
         report: InvalidationReport::default(),
@@ -492,6 +527,7 @@ pub fn project_memory_invalidation(
         return application;
     };
     project_histories(snapshot, histories, &mut application);
+    application.repaired = guard.record_redaction_turn(application.report.redacted_tool_results);
     application
 }
 
@@ -719,34 +755,38 @@ mod tests {
     }
 
     #[test]
-    fn correction_notice_names_revocation_removal_and_redaction() {
-        let revoked = InvalidationReport {
-            recall_revoked: true,
-            ..InvalidationReport::default()
-        };
-        let notice = correction_notice(&revoked).expect("a withdrawal explains itself");
-        assert!(notice.contains("recall was revoked"), "{notice}");
+    fn correction_notice_is_a_pure_function_of_current_facts() {
+        // Revoked recall is a current fact: it persists exactly as long as
+        // the grant is off, whatever the repair outcome was.
+        let revoked = snapshot(&[], false, true);
+        let notice = correction_notice(&revoked, RepairOutcome::Unchanged, 0)
+            .expect("a withdrawal explains itself");
+        assert!(notice.contains("recall is revoked"), "{notice}");
         assert!(notice.starts_with("Memory correction"));
 
-        let removed = InvalidationReport {
-            recall_removed: true,
-            ..InvalidationReport::default()
-        };
-        assert!(
-            correction_notice(&removed)
-                .unwrap()
-                .contains("were removed")
-        );
+        // Removal is a transition fact: it narrates the turn it happens on.
+        let live = snapshot(&[], true, true);
+        let notice = correction_notice(&live, RepairOutcome::Removed, 0).unwrap();
+        assert!(notice.contains("was removed"), "{notice}");
+        // …and expires the next turn, when the withdrawn content is no longer
+        // anywhere in the prompt.
+        assert!(correction_notice(&live, RepairOutcome::Unchanged, 0).is_none());
 
-        let redacted = InvalidationReport {
-            redacted_tool_results: 2,
-            ..InvalidationReport::default()
-        };
-        let notice = correction_notice(&redacted).unwrap();
+        // Redactions persist exactly as long as they exist in the projection.
+        let notice = correction_notice(&live, RepairOutcome::Unchanged, 2).unwrap();
         assert!(notice.contains("redacted"), "{notice}");
         assert!(notice.contains("deleted"), "{notice}");
 
-        assert!(correction_notice(&InvalidationReport::default()).is_none());
+        // Revoked retrieval with visible redactions names both facts.
+        let retrieval_revoked = snapshot(&[], true, false);
+        let notice = correction_notice(&retrieval_revoked, RepairOutcome::Unchanged, 1).unwrap();
+        assert!(notice.contains("retrieval is revoked"), "{notice}");
+        // Revoked retrieval with nothing redacted narrates nothing: there is
+        // no quoted content to warn about.
+        assert!(correction_notice(&retrieval_revoked, RepairOutcome::Unchanged, 0).is_none());
+
+        // A healthy snapshot in steady state produces no notice.
+        assert!(correction_notice(&live, RepairOutcome::Unchanged, 0).is_none());
     }
 
     /// A revocation followed by a re-grant must not leave the stale "recall
@@ -822,7 +862,7 @@ mod tests {
         assert!(
             working
                 .iter()
-                .any(|m| m.content.contains("recall was revoked"))
+                .any(|m| m.content.contains("recall is revoked"))
         );
         assert!(!working.iter().any(|m| m.content.contains("Aurora")));
 
@@ -853,6 +893,155 @@ mod tests {
         assert!(!application.repaired, "steady state repairs nothing");
         let after: Vec<String> = working.iter().map(|m| m.content.clone()).collect();
         assert_eq!(before, after, "steady state is byte-identical");
+    }
+
+    /// The finding-2 contradiction: retrieval revoked mid-run, then re-granted
+    /// with recall untouched. Neither transition changes the memory section,
+    /// so the old supersede-driven clearing never fired and the withdrawal
+    /// notice contradicted the re-visible content forever. With fact-recomputed
+    /// notices the notice disappears exactly when its facts stop being true.
+    #[test]
+    fn regranted_retrieval_clears_the_withdrawal_notice() {
+        use rove_state::memory::durable::{MemoryScope, MemoryType};
+        use rove_state::memory::management::ManagedMemoryTopicWrite;
+        use rove_state::memory::permissions;
+        use rove_state::memory::store::{MemoryStore, migrate_memory};
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let memory_dir = temp.path().join("memory");
+        migrate_memory(&memory_dir, true).unwrap();
+        {
+            let mut store = MemoryStore::open(&memory_dir).unwrap();
+            store
+                .write_user(
+                    ManagedMemoryTopicWrite {
+                        slug: "database-rules".into(),
+                        title: "Database rules".into(),
+                        memory_type: MemoryType::Project,
+                        scope: MemoryScope::Project,
+                        confidence: 0.95,
+                        description: String::new(),
+                        content: "Use Aurora database".into(),
+                    },
+                    true,
+                    None,
+                )
+                .unwrap();
+        }
+        permissions::set_permissions(&memory_dir, 0, true, true, true, None, None).unwrap();
+
+        let mut guard = ActiveMemoryGuard::new(memory_dir.clone(), "database", 8);
+        let mut working: Vec<Message> = Vec::new();
+        // History quotes the live topic through a read_memory round.
+        let history = vec![
+            Message::assistant_with_tool_calls(
+                "checking",
+                vec![rove_models::ToolCallRef {
+                    id: "call-1".to_string(),
+                    name: "read_memory".to_string(),
+                    args: serde_json::json!({"name": "database rules"}),
+                }],
+            ),
+            {
+                let mut message = Message::tool(
+                    "topic body: Use Aurora database".to_string(),
+                    Some("call-1".to_string()),
+                );
+                message.tool_name = Some("read_memory".to_string());
+                message
+            },
+        ];
+        let first = apply_memory_invalidation(&mut guard, &mut working, &[&history]);
+        assert_eq!(first.report.redacted_tool_results, 0, "live and granted");
+        assert!(
+            !working
+                .iter()
+                .any(|m| m.content.starts_with(CORRECTION_NOTICE_PREFIX))
+        );
+
+        // Revoke retrieval only: recall is untouched, so the section does not
+        // move — the exact case the old supersede-driven clearing missed.
+        {
+            let mut store = MemoryStore::open(&memory_dir).unwrap();
+            let revision = store.permissions().unwrap().revision;
+            store
+                .set_permissions(revision, true, false, true, None, None)
+                .unwrap();
+        }
+        let revoked = apply_memory_invalidation(&mut guard, &mut working, &[&history]);
+        assert_eq!(revoked.report.redacted_tool_results, 1);
+        assert!(
+            working
+                .iter()
+                .any(|m| m.content.contains("retrieval is revoked")),
+            "the withdrawal explains itself: {working:?}"
+        );
+        // Steady state under revocation: the notice stays exactly once, and
+        // the observability signal goes quiet — redaction re-derived every
+        // turn is not a change.
+        let application = apply_memory_invalidation(&mut guard, &mut working, &[&history]);
+        assert!(!application.repaired, "steady redaction state is not news");
+        let notices = working
+            .iter()
+            .filter(|m| m.content.starts_with(CORRECTION_NOTICE_PREFIX))
+            .count();
+        assert_eq!(notices, 1, "one notice, byte-stable: {working:?}");
+
+        // Re-grant retrieval: nothing in the section moved and the redaction
+        // lifts, so the notice has no facts left. It must disappear — it can
+        // never contradict the re-visible content.
+        {
+            let mut store = MemoryStore::open(&memory_dir).unwrap();
+            let revision = store.permissions().unwrap().revision;
+            store
+                .set_permissions(revision, true, true, true, None, None)
+                .unwrap();
+        }
+        let application = apply_memory_invalidation(&mut guard, &mut working, &[&history]);
+        assert_eq!(application.report.redacted_tool_results, 0);
+        assert!(
+            !working
+                .iter()
+                .any(|m| m.content.starts_with(CORRECTION_NOTICE_PREFIX)),
+            "the notice dies with its facts: {working:?}"
+        );
+        assert!(application.repaired, "the lifting of redaction IS news");
+    }
+
+    /// An agent instruction or resumption artifact that merely starts with
+    /// the durable-memory prefix must never be treated as the memory section:
+    /// rewriting it in place of the real section would leave the real one
+    /// live and unrepaired. The repair requires the recall-index body marker.
+    #[test]
+    fn prefix_alike_messages_do_not_hijack_the_repair() {
+        let with_hit = snapshot_with_recall(&["database"], "database", "Database", "use aurora");
+        let mut working = vec![
+            // The lookalike: same prefix, but its body is not the recall
+            // index — it must survive every repair untouched.
+            Message::system(format!("{DURABLE_MEMORY_PREFIX}an impostor instruction")),
+        ];
+        let outcome = repair_working_memory(&mut working, &with_hit);
+        assert_eq!(outcome, RepairOutcome::Injected);
+        assert!(
+            working[0].content.contains("impostor"),
+            "the lookalike is never rewritten"
+        );
+        assert_eq!(working.len(), 2, "the real section is injected separately");
+
+        // Removal finds the real section even with the lookalike ahead of it.
+        let dead = snapshot(&[], true, true);
+        let outcome = repair_working_memory(&mut working, &dead);
+        assert_eq!(outcome, RepairOutcome::Removed);
+        assert!(
+            working.iter().any(|m| m.content.contains("impostor")),
+            "the lookalike still survives"
+        );
+        assert!(
+            !working
+                .iter()
+                .any(|m| m.content.contains("use aurora") && m.content.contains("# rove Memory")),
+            "the real section is gone: {working:?}"
+        );
     }
 
     #[test]

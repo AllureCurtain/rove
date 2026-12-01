@@ -505,6 +505,86 @@ async fn planned_step_prompts_drop_deleted_memory_mid_step() {
     );
 }
 
+/// The cross-step leak: the plan loop hands each step a fresh clone of the
+/// original working memory, so a repair applied inside step 1 never propagates
+/// to step 2's copy. If the repair only ran on probe transitions, the shared
+/// guard's latch would already be consumed and step 2 would retransmit the
+/// deleted memory section on every one of its turns. Deleting in step 1 must
+/// keep every prompt of step 2 clean.
+#[tokio::test]
+async fn planned_run_never_retransmits_deleted_memory_in_later_steps() {
+    let fixture = MemoryFixture::new();
+    let (model, prompts) = RecordingModel::new(FakeModelClient::with_turns(
+        "done".to_string(),
+        vec![
+            // The planner call: two steps — read+delete in the first, finish
+            // in the second.
+            FakeTurn::Text(
+                r#"{"goal":"check memory","steps":[{"id":"1","title":"read and delete"},{"id":"2","title":"finish up"}]}"#
+                    .to_string(),
+            ),
+            // Step 1 turn 1: read the topic and delete it mid-step.
+            FakeTurn::ToolBatch(vec![
+                (
+                    "call-read".to_string(),
+                    "read_memory".to_string(),
+                    serde_json::json!({"name": "database rules"}),
+                ),
+                (
+                    "call-delete".to_string(),
+                    "operator_delete_memory".to_string(),
+                    serde_json::json!({}),
+                ),
+            ]),
+            // Step 1 turn 2: finish the step.
+            FakeTurn::Text("step one finished".to_string()),
+            // Step 2 turn 1: finish the step, completing the plan.
+            FakeTurn::Text("step two finished".to_string()),
+            FakeTurn::Text("run finished".to_string()),
+        ],
+    ));
+    let engine = build_engine_with_planning(
+        Box::new(model),
+        fixture.workspace.clone(),
+        vec![Box::new(OperatorDeleteTool {
+            memory_dir: fixture.memory_dir.clone(),
+            slug: "database-rules".to_string(),
+        })],
+        true,
+    );
+    let events = run_and_collect(&engine, "what database should the service use").await;
+    let finished = events
+        .iter()
+        .any(|event| matches!(event, StreamEvent::RunCompleted { .. }));
+    assert!(finished, "the planned run must complete: {events:?}");
+    let step_starts = events
+        .iter()
+        .filter(|event| matches!(event, StreamEvent::PlanStepStarted { .. }))
+        .count();
+    assert_eq!(
+        step_starts, 2,
+        "both steps must run for the test to mean anything"
+    );
+
+    let prompts = prompts.lock().expect("prompt recorder poisoned");
+    // Exactly one step prompt may carry the content: the first turn of step
+    // one, assembled before the deletion. Everything after it — every later
+    // turn of step one AND every turn of step two — must be clean.
+    let contaminated: Vec<usize> = prompts
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter(|(_, prompt)| prompt_contains(prompt, "Use Aurora database"))
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(
+        contaminated.len(),
+        1,
+        "deleted memory reappeared in prompt(s) {contaminated:?} of {} total",
+        prompts.len()
+    );
+}
+
 /// Delegated subruns receive no automatic recall, but memory content they
 /// quoted through their tools is the operator's to withdraw mid-child: the
 /// projection-only path must redact the child's history before its next model

@@ -236,7 +236,17 @@ fn capture_legacy_snapshot(
     )?;
     let mut live_slugs = HashSet::new();
     let topics_dir = memory_dir.join("topics");
-    if let Ok(entries) = std::fs::read_dir(&topics_dir) {
+    // A missing topics directory is a valid empty snapshot; any other read
+    // failure must propagate. Swallowing it here would capture an empty
+    // liveness set as a SUCCESSFUL snapshot and redact every memory tool
+    // result until the backend next changed — fail-closed in a subsystem
+    // whose contract is fail-open except for the documented per-file case.
+    let entries = match std::fs::read_dir(&topics_dir) {
+        Ok(entries) => Some(entries),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    if let Some(entries) = entries {
         for entry in entries.flatten().take(4_096) {
             let path = entry.path();
             if path.extension().and_then(|ext| ext.to_str()) != Some("md") {

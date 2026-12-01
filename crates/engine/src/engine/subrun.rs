@@ -369,7 +369,7 @@ impl AgentKernelHost for SubagentKernelHost {
                 &mut self.memory_guard,
                 &[&state.history],
             );
-            if application.report.redacted_tool_results > 0 {
+            if application.repaired {
                 yield KernelBeforeModelTurnItem::Event(StreamEvent::ModelStatus {
                     status: "memory_invalidation".to_string(),
                     message: crate::run_loop::memory_invalidation_message(&application.report),

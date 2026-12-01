@@ -107,8 +107,30 @@ memory series.
 
 ## Independent review
 
-TBD — a fresh adversarial review runs against the stage diff after commit;
-findings and resolutions are recorded here.
+A fresh adversarial review (blind brief: 17 invariants, instructed to doubt
+every claim) ran against the stage diff. Verdicts and resolutions:
+
+| Finding | Verdict | Resolution |
+| --- | --- | --- |
+| 1. Working-memory repairs never survive a planned-step boundary: each step receives a fresh clone of the plan loop's original working memory, so a mid-step repair never reaches later steps, and the probe-transition latch then suppresses re-repair forever — deleted memory re-leaks in every subsequent step's prompts | CONFIRMED — critical, release-blocking; the reviewer reproduced the leak end to end in a two-step planned run | FIXED: the repair now converges working memory unconditionally every turn (idempotent, byte-comparing in steady state), so convergence never depends on which copy a host assembles from; the latch is removed entirely. Regression test `planned_run_never_retransmits_deleted_memory_in_later_steps` covers the exact two-step scenario end to end |
+| 2. Correction notices go stale on re-grant, contradicting visible content: retrieval revoke-then-regrant (or topic recreation) leaves the withdrawal notice next to the re-visible content it declares unusable, because clearing only fired on superseding repairs and those transitions change nothing in the section | CONFIRMED — medium | FIXED: the notice is recomputed as a pure function of current facts (grants, this turn's visible redactions, this turn's transition) and reconciled in place every turn — it cannot contradict facts because it is a function of facts. Regression test `regranted_retrieval_clears_the_withdrawal_notice` pins scenario A, including steady-state byte stability under revocation and the re-grant lift |
+| 3. `memory_invalidation` observability event fires every turn while any redaction is active — identical noise per turn for the rest of the run | CONFIRMED — low | FIXED: the event now fires only when something the model can see changed — section movement, notice change, or redaction-count change — in all three kernel hosts |
+| 4. Legacy capture swallowed `read_dir` failure into a successful empty-liveness snapshot, redacting every memory tool result until the backend next changed — fail-closed against the subsystem's contract | CONFIRMED — low | FIXED: non-`NotFound` `read_dir` errors now propagate as capture failure, which retries next turn; only a missing directory yields an empty snapshot |
+| 5. Memory-section detection is prefix-hijackable by an agent instruction opening with the same prefix — the lookalike would be rewritten in place of the real section, which would stay live and unrepaired | PLAUSIBLE — low | FIXED: detection now requires the recall-index body marker (`# rove Memory`) after the prefix; regression test `prefix_alike_messages_do_not_hijack_the_repair` pins both injection and removal with a lookalike present |
+| Note: capture takes the memory barrier briefly while its reads are pure queries that could use the probe's read-only connection | observation, not a defect | kept as the documented follow-up — unchanged from the blocking-bounds section |
+
+The review verified invariants 1–17 as claimed apart from the findings
+above, including the token-advances-only-with-capture ordering, byte-identical
+steady-state composition, bounded pairing scan, exact line pruning,
+compaction-aligned in-place redaction, probe barrier-freedom, fail-open
+capture posture, provider-serialization reachability of redaction, and the
+content-free shape of notices, events and placeholders.
+
+Post-fix validation (same commands as the table above, isolated target):
+state 242 + 2 environmental failures unchanged, engine 124+14+2+4+1+2
+(including 10 invalidation unit tests), integration 216+325+1 including the
+new cross-step regression test, CLI 197/197 under `ROVE_CONFIG_ROOT`
+isolation, fmt/clippy clean.
 
 ## Known limits carried forward
 
