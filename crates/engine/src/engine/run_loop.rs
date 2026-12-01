@@ -836,10 +836,27 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                 let compaction = self
                     .compaction
                     .get_or_insert_with(|| self.ctx.compaction.clone());
+                // The compaction input projects through the erasure-shingle
+                // lens before the summary model ever reads it: structural
+                // projection withdraws memory tool results, but prose copies
+                // of deleted memory are plain text nothing structural
+                // recognizes, and a summary model reading them re-copies them
+                // into fresh prose every time the prefix drops. This is not
+                // live-context rewriting — the transcript is a one-shot
+                // serialization to a separate summarizer, and erased content
+                // must never reach any model. With no shingles outstanding
+                // the projection returns the input unchanged.
+                let compaction_input = self.ctx.memory_guard.as_ref().map_or_else(
+                    || prompt_history[..compacted_count].to_vec(),
+                    |guard| {
+                        let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
+                        guard.project_compaction_input(&prompt_history[..compacted_count])
+                    },
+                );
                 if let Ok(update) = maybe_compact_history(
                     compaction,
                     self.ctx.model,
-                    &prompt_history[..compacted_count],
+                    &compaction_input,
                     flush_notes,
                     CompactionTrigger::Automatic,
                     chrono::Utc::now(),
@@ -869,7 +886,7 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                     let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
                     self.compact_summary
                         .as_deref()
-                        .map(|summary| guard.project_summary_text(summary))
+                        .map(|summary| guard.project_erasure_text(summary))
                 });
                 context = self.ctx.context_manager.build_with_checkpoint(
                     &self.user_message,

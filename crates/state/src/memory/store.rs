@@ -649,30 +649,25 @@ impl MemoryStore {
         )
         .map_err(database_error)?;
         insert_record(&tx, &record)?;
-        // Operator-attested re-creation lifts the erasure shingles its own
-        // windows cover. Permanent shingles without this eviction would
-        // censor the RE-ATTESTED fact — now legitimately live content — out
-        // of every summary that quotes it for the rest of the store's life,
-        // which is deletion poisoning the operator's own restatement. Only
-        // operator attestation evicts: machine-authored candidates and
-        // proposals never touch shingle state, so extraction cannot
-        // un-redact what the operator deleted, and the exact-echo exclusion
-        // already keeps the byte-identical erased text from re-entering at
-        // all. Eviction is monotone in the safe direction: if the fact is
-        // deleted again, the delete path re-stages the windows the coverage
-        // filter does not already exclude.
-        if record.status == MemoryStatus::Confirmed
-            && record.source_kind == MemorySourceKind::UserExplicit
-        {
-            // Position-independent coverage, exactly like the scan: the
-            // staged generation windows land at arbitrary offsets inside the
-            // re-attested content, so stride-aligned hashing here would miss
-            // everything the scan itself would have matched.
-            for hash in super::erasure::coverage_shingle_hashes(&record.content) {
-                tx.execute("DELETE FROM memory_erasure_shingles WHERE hash=?1", [hash])
-                    .map_err(database_error)?;
-            }
-        }
+        // Live confirmed content shelters the erasure shingles its own
+        // windows cover — dynamically, at every scan and projection, never by
+        // mutating the shingle rows. Static eviction (deleting covered rows
+        // at attestation) and static coverage filtering (never staging them
+        // at deletion) both proved unreversible the moment the covering
+        // memory was EDITED rather than deleted: shingles are permanent
+        // state derived from content the tombstone no longer carries, so a
+        // window suppressed for coverage could never be re-staged, and
+        // editing the cover away re-opened the erased content forever.
+        // Dynamic coverage is the only reversible design: rows stage in
+        // full at deletion and never leave, while the scan, the prompt
+        // projection and the derivation cascades subtract whatever a
+        // CURRENTLY confirmed record states. Redaction then follows the
+        // live attested state in both directions — covering content pauses
+        // it, editing or deleting the cover resumes it. Only confirmed
+        // records count as coverage: candidates are unattested machine
+        // output and must never un-redact anything, and the exact-echo
+        // exclusion already keeps the byte-identical erased text from
+        // re-entering at all.
         tx.execute(
             "UPDATE memory_metadata SET epoch=epoch+1 WHERE singleton=1",
             [],
@@ -707,52 +702,24 @@ impl MemoryStore {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(database_error)?
         };
-        // Live-confirmed coverage: a window of the deleted content that an
-        // operator-attested live memory already states is not a copy the
-        // deletion can erase — erasing it would censor the LIVE fact in every
-        // summary that quotes it, which is the inverse of what deletion means.
-        // Coverage is computed from confirmed records only: candidates are
-        // unattested machine output and must never un-redact anything. The
-        // same recognition applies at attestation time (see the eviction in
-        // the commit path), so a fact re-created after this deletion lifts
-        // the shingles its own windows cover. Cross-store overlap is out of
-        // reach — each store is an independent authority — so a global memory
-        // duplicating a workspace fact still over-redacts; documented in
-        // docs/memory-subsystem.md.
-        let live_coverage = {
-            let mut statement = tx
-                .prepare(
-                    "SELECT json_extract(payload,'$.content') FROM memory_records
-                     WHERE status='confirmed' AND id != ?1",
-                )
-                .map_err(database_error)?;
-            let contents = statement
-                .query_map([&record.id], |row| row.get::<_, String>(0))
-                .map_err(database_error)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(database_error)?;
-            let mut coverage = std::collections::HashSet::new();
-            for content in contents {
-                coverage.extend(super::erasure::coverage_shingle_hashes(&content));
-            }
-            coverage
-        };
         // Derivation erasure input: shingle hashes of every revision's
         // content, captured before the versions below are blanked. The scan
         // side reads hashes, never content, so this table is not itself a
         // copy of what erasure removes. Revisions scan newest-first with a
-        // per-memory cap — the newest content is the most quoted. Windows the
-        // live coverage already attests are never staged: they were never the
-        // deleted memory's alone.
+        // per-memory cap — the newest content is the most quoted. EVERY
+        // window stages, including windows a live confirmed memory currently
+        // states: coverage shelter is dynamic (see the commit path) because
+        // tombstones no longer carry the content a static suppression would
+        // need to re-derive when the cover changes. Cross-store overlap is
+        // out of reach — each store is an independent authority — so a
+        // global memory duplicating a workspace fact still over-redacts;
+        // documented in docs/memory-subsystem.md.
         let mut shingle_count = 0usize;
         for payload in &history {
             let previous = decode_record(payload)?;
             for hash in super::erasure::shingle_hashes(&previous.content) {
                 if shingle_count >= super::erasure::MAX_SHINGLES_PER_MEMORY {
                     break;
-                }
-                if live_coverage.contains(&hash) {
-                    continue;
                 }
                 let inserted = tx
                     .execute(
@@ -1689,6 +1656,74 @@ fn bounded_snippet(content: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The ACTIVE erasure shingle set: every staged hash minus the windows a
+/// currently confirmed memory states. Shingle rows are permanent and never
+/// mutate after staging; shelter is dynamic because static suppression
+/// (eviction at attestation, filtering at deletion) cannot reverse when the
+/// covering memory is edited rather than deleted — the tombstone no longer
+/// carries the content needed to re-stage. Confirmed records only, exactly
+/// the attestation rule the superseded static design used: candidates are
+/// unattested machine output and never shelter anything. Superseded but
+/// still-confirmed records count — they remain operator-attested facts of
+/// record until tombstoned, mirroring what recall treats as visible. When
+/// `memory_id` is given, only that deletion's shingles load (the worker's
+/// per-job scan); `None` unions every memory's shingles (the prompt-assembly
+/// projection). Position-independent coverage hashing matches the scan's
+/// own recognition: generation windows land at arbitrary offsets inside a
+/// copy, so stride-aligned coverage would miss everything the scan matches.
+pub(crate) fn active_erasure_shingles(
+    connection: &rusqlite::Connection,
+    memory_id: Option<&str>,
+) -> std::io::Result<std::collections::HashSet<String>> {
+    let mut staged = std::collections::HashSet::new();
+    match memory_id {
+        Some(memory_id) => {
+            let mut statement = connection
+                .prepare("SELECT hash FROM memory_erasure_shingles WHERE memory_id=?1")
+                .map_err(database_error)?;
+            let rows = statement
+                .query_map([memory_id], |row| row.get::<_, String>(0))
+                .map_err(database_error)?;
+            for row in rows {
+                staged.insert(row.map_err(database_error)?);
+            }
+        }
+        None => {
+            let mut statement = connection
+                .prepare("SELECT DISTINCT hash FROM memory_erasure_shingles")
+                .map_err(database_error)?;
+            let rows = statement
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(database_error)?;
+            for row in rows {
+                staged.insert(row.map_err(database_error)?);
+            }
+        }
+    }
+    if staged.is_empty() {
+        // No deletions outstanding: skip the coverage read entirely. This is
+        // the dominant steady state, and it keeps the position-independent
+        // hashing below off the capture path until erasure actually exists.
+        return Ok(staged);
+    }
+    let contents: Vec<String> = {
+        let mut statement = connection
+            .prepare("SELECT json_extract(payload,'$.content') FROM memory_records WHERE status='confirmed'")
+            .map_err(database_error)?;
+        statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(database_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(database_error)?
+    };
+    for content in contents {
+        for hash in super::erasure::coverage_shingle_hashes(&content) {
+            staged.remove(&hash);
+        }
+    }
+    Ok(staged)
 }
 
 pub(super) fn database_error(error: rusqlite::Error) -> Error {

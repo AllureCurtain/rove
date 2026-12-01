@@ -603,9 +603,16 @@ impl Engine {
         };
         let mut compacted = Vec::with_capacity(history.len() + 1);
         if let Some(previous) = previous.as_ref() {
-            compacted.push(Message::assistant(guard.project_summary_text(previous)));
+            compacted.push(Message::assistant(guard.project_erasure_text(previous)));
         }
         compacted.extend(history);
+        // Prose copies of deleted memory inside the replayed history are
+        // plain text the structural projection cannot recognize, and the
+        // summary model would re-copy them into the fresh summary — the one
+        // leak the in-run compaction input projection closes there and must
+        // close here. The previous summary was already projected above, so
+        // this pass is idempotent over it and decisive over the transcript.
+        let compacted = guard.project_compaction_input(&compacted);
 
         let update = match maybe_compact_history(
             &mut runtime,

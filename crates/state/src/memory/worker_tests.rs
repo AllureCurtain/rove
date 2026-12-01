@@ -933,3 +933,49 @@ fn user_store_erasure_scans_the_workspace_session_dirs_the_host_supplies() {
         assert!(redacted.contains(crate::memory::erasure::REDACTION_MARKER));
     }
 }
+
+#[test]
+fn the_scan_redacts_copies_even_while_a_live_memory_shelters_them() {
+    // The scan reads the raw staged rows, never the coverage-sheltered
+    // active set: it is a one-shot derivation cleanup, and sheltering it
+    // would leak the file copies forever once the covering memory is edited
+    // away — dynamic coverage can reactivate a projection turn by turn, but
+    // nothing re-runs a completed scan. The live fact itself stays readable
+    // in its own memory; what redacts is the pre-existing COPY.
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    let shared = "use the aurora database for every service in this workspace because it scales horizontally across regions";
+    let victim_text = format!("{shared}, and replication lag must stay under one second");
+    let survivor_text = format!("{shared}, with automated failover across availability zones");
+    store
+        .write_user(topic("victim", &victim_text), true, None)
+        .unwrap();
+    store
+        .write_user(topic("survivor", &survivor_text), true, None)
+        .unwrap();
+    let sessions = directory.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        sessions.join("01JYZ000000000000000000000BB.md"),
+        format!("# notes\n\nWe decided: {victim_text}.\n"),
+    )
+    .unwrap();
+    store.delete("victim").unwrap();
+    // The projection shelters the survivor's own text — the scan must not.
+    let projected = crate::memory::invalidation::load_erasure_shingles_for_test(&store);
+    assert!(
+        crate::memory::erasure::find_redaction_spans(&survivor_text, &projected).is_empty(),
+        "the projection shelters the live attestation"
+    );
+    store.worker_pass().unwrap();
+    let redacted =
+        std::fs::read_to_string(sessions.join("01JYZ000000000000000000000BB.md")).unwrap();
+    assert!(
+        redacted.contains(crate::memory::erasure::REDACTION_MARKER),
+        "the scan redacts the copy despite the shelter: {redacted}"
+    );
+    assert!(
+        !redacted.contains("scales horizontally"),
+        "the copied span is gone from the note: {redacted}"
+    );
+}
