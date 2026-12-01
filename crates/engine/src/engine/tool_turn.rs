@@ -171,6 +171,10 @@ pub(crate) struct ToolTurnContext<'a> {
     /// rich result can retain its payloads.
     pub tool_artifacts: Option<Arc<ToolArtifactStore>>,
     pub session_evidence: Option<rove_state::state::session_evidence::SessionEvidenceSource>,
+    /// The run's scope visibility for memory tools — runtime-bound session
+    /// and agent identity, attached to every tool context so save binds and
+    /// search/read filter with the same facts.
+    pub memory_visibility: rove_state::memory::durable::ScopeVisibility,
     pub agent_profile: Option<Arc<AgentRuntimeProfile>>,
     pub run_mode: rove_foundation::types::RunMode,
     /// Live model client, present whenever the engine has one at run time.
@@ -329,6 +333,7 @@ impl<'a> ToolTurnContext<'a> {
         {
             tool_context = tool_context.with_extension(Arc::new(source.clone()));
         }
+        tool_context = tool_context.with_extension(Arc::new(self.memory_visibility.clone()));
         if let Some(spawner) = self.build_subrun_spawner(call.call_id, subagent_events) {
             let spawner: Arc<dyn SubRunSpawn> = Arc::new(spawner);
             tool_context = tool_context.with_extension(Arc::new(spawner));
@@ -415,6 +420,7 @@ impl<'a> ToolTurnContext<'a> {
             self.subagent_depth.saturating_add(1),
             Arc::clone(&self.subagent_usage_ledger),
             self.subagents.clone(),
+            self.memory_visibility.clone(),
         ))
     }
 
@@ -980,6 +986,7 @@ mod tests {
             cancel_token: CancellationToken::new(),
             tool_artifacts: None,
             session_evidence: None,
+            memory_visibility: Default::default(),
             agent_profile: None,
             run_mode: rove_foundation::types::RunMode::Normal,
             model: None,
@@ -1026,6 +1033,7 @@ mod tests {
             cancel_token: CancellationToken::new(),
             tool_artifacts: None,
             session_evidence: None,
+            memory_visibility: Default::default(),
             agent_profile: None,
             run_mode: rove_foundation::types::RunMode::Normal,
             model: None,
@@ -1069,6 +1077,7 @@ mod tests {
             cancel_token: CancellationToken::new(),
             tool_artifacts: None,
             session_evidence: None,
+            memory_visibility: Default::default(),
             agent_profile: None,
             run_mode: rove_foundation::types::RunMode::Normal,
             model: None,
@@ -1123,6 +1132,7 @@ mod tests {
             cancel_token: CancellationToken::new(),
             tool_artifacts: Some(Arc::clone(&store)),
             session_evidence: None,
+            memory_visibility: Default::default(),
             agent_profile: None,
             run_mode: rove_foundation::types::RunMode::Normal,
             model: None,

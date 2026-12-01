@@ -13,8 +13,8 @@ use rove_core::ToolDescriptor;
 use rove_core::{Tool, ToolContext, ToolError, ToolOutput};
 use rove_state::memory::admission::{MemorySourceKind, MemoryStatus};
 use rove_state::memory::durable::{
-    MemoryScope, MemoryType, RecallOptions, parse_frontmatter, read_topic_for_model_sync,
-    recall_with_candidates_from_dir_sync,
+    MemoryScope, MemoryType, RecallOptions, ScopeVisibility, parse_frontmatter,
+    read_topic_for_model_sync, recall_with_candidates_from_dir_sync,
 };
 use rove_state::memory::evidence::{MAX_EVIDENCE_LINKS, MemoryEvidenceInput};
 use rove_state::memory::management::ManagedMemoryTopicWrite;
@@ -72,9 +72,9 @@ impl Tool for SaveMemoryTool {
                     },
                     "scope": {
                         "type": "string",
-                        "enum": ["global", "project", "session"],
+                        "enum": ["global", "project", "session", "agent"],
                         "default": "project",
-                        "description": "Scope of the memory: global (all projects), project (current project), session (current conversation)"
+                        "description": "Scope of the memory: project (current project, the default), session (this conversation only, bound automatically), agent (this agent profile only, bound automatically), global (all projects)"
                     },
                     "confidence": {
                         "type": "number",
@@ -159,6 +159,39 @@ impl Tool for SaveMemoryTool {
                 reason: "a memory cannot supersede itself".to_string(),
             });
         }
+        // Scope bindings are runtime facts: the model chooses the scope but
+        // never supplies the identity it binds to — the same authority
+        // posture as session evidence. A bound scope with no binding
+        // available is refused: writing it unbound would make it fail-closed
+        // invisible everywhere, and the operator cannot remediate a record
+        // that was never written.
+        let visibility = memory_visibility(ctx);
+        let scope_session = if scope == MemoryScope::Session {
+            Some(
+                visibility
+                    .session_id
+                    .clone()
+                    .ok_or_else(|| ToolError::InvalidInput {
+                        reason: "session-scoped memory requires an active session identity"
+                            .to_string(),
+                    })?,
+            )
+        } else {
+            None
+        };
+        let scope_agent = if scope == MemoryScope::Agent {
+            Some(
+                visibility
+                    .agent
+                    .clone()
+                    .ok_or_else(|| ToolError::InvalidInput {
+                        reason: "agent-scoped memory requires a resolved agent identity"
+                            .to_string(),
+                    })?,
+            )
+        } else {
+            None
+        };
 
         let memory_dir = memory_dir(ctx)?;
         let evidence = match args.get("evidence") {
@@ -197,6 +230,8 @@ impl Tool for SaveMemoryTool {
                     supersedes: supersedes.as_deref(),
                     valid_from: valid_from.as_deref(),
                     valid_until: valid_until.as_deref(),
+                    scope_session: scope_session.as_deref(),
+                    scope_agent: scope_agent.as_deref(),
                     evidence,
                 },
             )
@@ -301,9 +336,10 @@ impl Tool for ReadMemoryTopicTool {
         let raw_name = required_string(&args, "name")?;
         let slug = normalize_topic(raw_name)?;
         let memory_dir = memory_dir(ctx)?;
+        let visibility = memory_visibility(ctx);
         let requested_slug = slug.clone();
         let content = tokio::task::spawn_blocking(move || {
-            read_topic_for_model_sync(&memory_dir, &requested_slug)
+            read_topic_for_model_sync(&memory_dir, &requested_slug, &visibility)
         })
         .await
         .map_err(memory_task_failed)?
@@ -379,6 +415,7 @@ impl Tool for SearchMemoryTool {
                 })?,
         };
         let memory_dir = memory_dir(ctx)?;
+        let visibility = memory_visibility(ctx);
         let hits = tokio::task::spawn_blocking(move || {
             recall_with_candidates_from_dir_sync(
                 &memory_dir,
@@ -386,6 +423,7 @@ impl Tool for SearchMemoryTool {
                 RecallOptions {
                     type_filter: None,
                     limit,
+                    visibility,
                 },
             )
         })
@@ -429,6 +467,15 @@ fn memory_dir(ctx: &ToolContext<'_>) -> Result<PathBuf, ToolError> {
     Ok(runtime_tool_services(ctx)?.memory_paths.durable_dir.clone())
 }
 
+/// The run's scope visibility, attached by the engine per run. A host that
+/// never attaches one is an identityless caller: project/global only — the
+/// fail-closed direction, since widened visibility can never be a default.
+fn memory_visibility(ctx: &ToolContext<'_>) -> ScopeVisibility {
+    ctx.extension::<ScopeVisibility>()
+        .map(|visibility| (*visibility).clone())
+        .unwrap_or_default()
+}
+
 async fn rebuild_memory_index(memory_dir: &Path) -> Result<(), ToolError> {
     let memory_dir = memory_dir.to_path_buf();
     tokio::task::spawn_blocking(move || rebuild_memory_index_sync(&memory_dir))
@@ -449,6 +496,8 @@ struct MemoryTopicWrite<'a> {
     supersedes: Option<&'a str>,
     valid_from: Option<&'a str>,
     valid_until: Option<&'a str>,
+    scope_session: Option<&'a str>,
+    scope_agent: Option<&'a str>,
     evidence: Option<(SessionEvidenceSource, Vec<MemoryEvidenceInput>)>,
 }
 
@@ -472,6 +521,8 @@ fn save_memory_topic_sync(memory_dir: &Path, topic: MemoryTopicWrite<'_>) -> std
                 supersedes: topic.supersedes.map(str::to_string),
                 valid_from: topic.valid_from.map(str::to_string),
                 valid_until: topic.valid_until.map(str::to_string),
+                scope_session: topic.scope_session.map(str::to_string),
+                scope_agent: topic.scope_agent.map(str::to_string),
             },
             topic.source_ref.into(),
             fragments,
@@ -492,6 +543,8 @@ fn save_memory_topic_sync(memory_dir: &Path, topic: MemoryTopicWrite<'_>) -> std
                 supersedes: topic.supersedes.map(str::to_string),
                 valid_from: topic.valid_from.map(str::to_string),
                 valid_until: topic.valid_until.map(str::to_string),
+                scope_session: topic.scope_session.map(str::to_string),
+                scope_agent: topic.scope_agent.map(str::to_string),
             },
             topic.source_ref.into(),
         )?;
@@ -559,6 +612,8 @@ fn save_memory_topic_sync(memory_dir: &Path, topic: MemoryTopicWrite<'_>) -> std
         ("supersedes", topic.supersedes),
         ("valid_from", topic.valid_from),
         ("valid_until", topic.valid_until),
+        ("scope_session", topic.scope_session),
+        ("scope_agent", topic.scope_agent),
     ]
     .iter()
     .filter_map(|(key, value)| value.map(|value| format!("{key}: {value}\n")))
@@ -967,6 +1022,8 @@ mod tests {
                     supersedes: None,
                     valid_from: None,
                     valid_until: None,
+                    scope_session: None,
+                    scope_agent: None,
                     evidence: None,
                 },
             )

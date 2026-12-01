@@ -1,4 +1,6 @@
-use crate::memory::durable::{recall_durable_memory_from_dir_sync, recall_durable_memory_sync};
+use crate::memory::durable::{
+    ScopeVisibility, recall_durable_memory_from_dir_sync, recall_durable_memory_sync,
+};
 use crate::memory::paths::MemoryPaths;
 use crate::memory::session::{read_session_summary_from_dir_sync, read_session_summary_sync};
 use rove_foundation::{SessionId, Workspace};
@@ -15,14 +17,16 @@ pub fn load_prompt_memory_sync(
     resume_summary: Option<&str>,
     query: &str,
     durable_recall_limit: usize,
+    visibility: ScopeVisibility,
 ) -> std::io::Result<PromptMemory> {
-    let durable_index = match recall_durable_memory_sync(workspace, query, durable_recall_limit) {
-        Ok(index) => index,
-        Err(err) => {
-            tracing::warn!(error = %err, "failed to recall durable memory");
-            None
-        }
-    };
+    let durable_index =
+        match recall_durable_memory_sync(workspace, query, durable_recall_limit, visibility) {
+            Ok(index) => index,
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to recall durable memory");
+                None
+            }
+        };
 
     let session_summary = if let Some(summary) = resume_summary {
         Some(summary.to_string())
@@ -47,11 +51,13 @@ pub fn load_prompt_memory_from_paths_sync(
     session_id: SessionId,
     resume_summary: Option<&str>,
     query: &str,
+    visibility: ScopeVisibility,
 ) -> std::io::Result<PromptMemory> {
     let durable_index = match recall_durable_memory_from_dir_sync(
         &memory_paths.durable_dir,
         query,
         memory_paths.recall_limit,
+        visibility,
     ) {
         Ok(index) => index,
         Err(err) => {

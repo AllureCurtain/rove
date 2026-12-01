@@ -2102,6 +2102,7 @@ pub enum ProductMemoryScope {
     Global,
     Project,
     Session,
+    Agent,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -2178,6 +2179,14 @@ pub struct ProductMemoryTopic {
     /// cascade), cleared by the next write.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_note: Option<String>,
+    /// Session identity binding for session-scoped topics. Runtime-bound for
+    /// model writes; operator writes may set it deliberately — including to
+    /// remediate an unbound pre-enforcement record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_session: Option<String>,
+    /// Agent-selector binding (`<source>:<agent_id>`) for agent-scoped topics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -2212,6 +2221,13 @@ pub struct CreateProductMemoryTopicRequest {
     pub valid_from: Option<String>,
     #[serde(default)]
     pub valid_until: Option<String>,
+    /// Scope bindings for session/agent scoped topics. Operator-owned: a
+    /// session- or agent-scoped write without its binding is fail-closed
+    /// invisible on model-facing recall until rebound.
+    #[serde(default)]
+    pub scope_session: Option<String>,
+    #[serde(default)]
+    pub scope_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -2232,6 +2248,10 @@ pub struct UpdateProductMemoryTopicRequest {
     pub valid_from: Option<String>,
     #[serde(default)]
     pub valid_until: Option<String>,
+    #[serde(default)]
+    pub scope_session: Option<String>,
+    #[serde(default)]
+    pub scope_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

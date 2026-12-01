@@ -1163,11 +1163,17 @@ impl Engine {
                 let resume_summary = resume_state
                     .as_ref()
                     .and_then(|state| state.summary.as_deref());
+                let memory_visibility = rove_state::memory::durable::ScopeVisibility {
+                    session_id: Some(session_id.to_string()),
+                    agent: Some(resolved_agent.identity.selector.to_string()),
+                    unrestricted: false,
+                };
                 let prompt_memory = load_prompt_memory_from_paths_sync(
                     &self.memory_paths,
                     session_id,
                     resume_summary,
                     &user_message,
+                    memory_visibility.clone(),
                 )
                 .unwrap_or_default();
                 // Active memory invalidation: the guard snapshots the backend
@@ -1181,6 +1187,7 @@ impl Engine {
                         self.memory_paths.durable_dir.clone(),
                         &user_message,
                         self.memory_paths.recall_limit,
+                        memory_visibility.clone(),
                     ),
                 ));
                 let mut working_memory: Vec<Message> = resolved_agent.prompt.messages.clone();
@@ -1295,6 +1302,7 @@ impl Engine {
                     )),
                     subagents: self.subagents.clone(),
                     memory_guard: Some(memory_guard),
+                    memory_visibility,
                 };
 
                 let mut runtime: BoxStream<'_, LoopItem> = match execution_policy.strategy {

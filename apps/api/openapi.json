@@ -1003,6 +1003,19 @@
           "scope": {
             "$ref": "#/components/schemas/ProductMemoryScope"
           },
+          "scope_agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope_session": {
+            "description": "Scope bindings for session/agent scoped topics. Operator-owned: a\nsession- or agent-scoped write without its binding is fail-closed\ninvisible on model-facing recall until rebound.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "slug": {
             "type": "string"
           },
@@ -4832,7 +4845,8 @@
         "enum": [
           "global",
           "project",
-          "session"
+          "session",
+          "agent"
         ],
         "type": "string"
       },
@@ -4890,6 +4904,20 @@
           },
           "scope": {
             "$ref": "#/components/schemas/ProductMemoryScope"
+          },
+          "scope_agent": {
+            "description": "Agent-selector binding (`<source>:<agent_id>`) for agent-scoped topics.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope_session": {
+            "description": "Session identity binding for session-scoped topics. Runtime-bound for\nmodel writes; operator writes may set it deliberately — including to\nremediate an unbound pre-enforcement record.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "slug": {
             "type": "string"
@@ -12042,6 +12070,18 @@
           },
           "scope": {
             "$ref": "#/components/schemas/ProductMemoryScope"
+          },
+          "scope_agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope_session": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "supersedes": {
             "type": [

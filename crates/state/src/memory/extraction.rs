@@ -607,6 +607,11 @@ impl MemoryStore {
                 .filter(|slug| management::is_valid_memory_topic_slug(slug)),
             valid_from: canonical_time(candidate.valid_from),
             valid_until: canonical_time(candidate.valid_until),
+            // Background extraction is identityless: it runs outside any
+            // session, so extracted candidates never carry scope bindings.
+            // Scope narrowing is the operator's confirmation-time decision.
+            scope_session: None,
+            scope_agent: None,
         };
         if management::validate_memory_topic_write(&topic).is_err() {
             return Ok(false);

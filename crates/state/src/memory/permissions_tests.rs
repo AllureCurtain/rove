@@ -16,6 +16,8 @@ fn topic(slug: &str) -> ManagedMemoryTopicWrite {
         supersedes: None,
         valid_from: None,
         valid_until: None,
+        scope_session: None,
+        scope_agent: None,
     }
 }
 
@@ -68,7 +70,7 @@ fn grants_are_independent_and_revocation_affects_every_fresh_controlled_read() {
     let grant = set_permissions(&directory, 0, true, false, false, None, None).unwrap();
     assert_eq!(grant.revision, 1);
     assert!(
-        durable::recall_durable_memory_from_dir_sync(&directory, "Aurora", 8)
+        durable::recall_durable_memory_from_dir_sync(&directory, "Aurora", 8, Default::default())
             .unwrap()
             .is_some()
     );
@@ -85,13 +87,18 @@ fn grants_are_independent_and_revocation_affects_every_fresh_controlled_read() {
         )
         .is_err()
     );
-    assert!(durable::read_topic_for_model_sync(&directory, "approved").is_err());
+    assert!(
+        durable::read_topic_for_model_sync(&directory, "approved", &Default::default()).is_err()
+    );
     let grant = set_permissions(&directory, 1, false, true, false, None, None).unwrap();
     assert_eq!(grant.revision, 2);
-    assert!(durable::recall_durable_memory_from_dir_sync(&directory, "Aurora", 8).is_err());
+    assert!(
+        durable::recall_durable_memory_from_dir_sync(&directory, "Aurora", 8, Default::default())
+            .is_err()
+    );
     assert!(durable::read_memory_index_from_dir_sync(&directory).is_err());
     assert!(
-        durable::read_topic_for_model_sync(&directory, "approved")
+        durable::read_topic_for_model_sync(&directory, "approved", &Default::default())
             .unwrap()
             .is_some()
     );
@@ -125,7 +132,9 @@ fn grants_are_independent_and_revocation_affects_every_fresh_controlled_read() {
     );
     drop(store);
     set_permissions(&directory, 3, false, false, false, None, None).unwrap();
-    assert!(durable::read_topic_for_model_sync(&directory, "approved").is_err());
+    assert!(
+        durable::read_topic_for_model_sync(&directory, "approved", &Default::default()).is_err()
+    );
     assert!(
         durable::read_topic_file_sync(&directory, "approved")
             .unwrap()
@@ -279,7 +288,9 @@ fn missing_authority_never_reopens_legacy_grants() {
     std::fs::remove_file(directory.join("memory.sqlite")).unwrap();
     assert!(read_permissions(&directory).is_err());
     assert!(set_permissions(&directory, 1, false, false, false, None, None).is_err());
-    assert!(durable::read_topic_for_model_sync(&directory, "approved").is_err());
+    assert!(
+        durable::read_topic_for_model_sync(&directory, "approved", &Default::default()).is_err()
+    );
 }
 
 #[test]

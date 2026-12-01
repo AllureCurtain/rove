@@ -41,6 +41,13 @@ pub struct TopicMetadata {
     pub source_kind: MemorySourceKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_ref: Option<String>,
+    /// Session binding for session-scoped topics; round-trips through legacy
+    /// frontmatter so the legacy recall path can enforce isolation too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_session: Option<String>,
+    /// Agent-selector binding for agent-scoped topics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_agent: Option<String>,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
 }
@@ -87,6 +94,8 @@ pub enum MemoryScope {
     Project,
     /// Applies to a specific session/conversation only.
     Session,
+    /// Applies to a specific agent profile only.
+    Agent,
 }
 
 impl MemoryScope {
@@ -95,6 +104,7 @@ impl MemoryScope {
             Self::Global => "global",
             Self::Project => "project",
             Self::Session => "session",
+            Self::Agent => "agent",
         }
     }
 
@@ -102,7 +112,71 @@ impl MemoryScope {
         match s.trim().to_ascii_lowercase().as_str() {
             "global" => Self::Global,
             "session" => Self::Session,
+            "agent" => Self::Agent,
             _ => Self::Project,
+        }
+    }
+}
+
+/// The visibility context a recall or search enforces. Scope filtering is
+/// compositional: it participates in candidate selection, never post-filters
+/// a retrieved window, so a hidden record cannot occupy a Top-K slot.
+///
+/// `None` bindings mean the caller carries no such identity — a non-session
+/// caller (background extraction, housekeeping) — and therefore cannot see
+/// bound records of that scope. Records of a bound scope whose binding is
+/// absent (written before enforcement) are fail-closed: invisible on
+/// model-facing surfaces until an operator rebinds them. Operator inspection
+/// surfaces bypass visibility by construction and are the remediation path.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScopeVisibility {
+    /// The current run's session identity; matches `scope_session` bindings.
+    pub session_id: Option<String>,
+    /// The current run's resolved agent selector (`<source>:<agent_id>`);
+    /// matches `scope_agent` bindings.
+    pub agent: Option<String>,
+    /// Operator inspection bypass. Not reachable through the identity
+    /// fields — a caller either is the operator surface or it is not.
+    pub unrestricted: bool,
+}
+
+impl ScopeVisibility {
+    /// Visibility for a caller with no run identity at all: sees only
+    /// project- and global-scope records.
+    pub fn anonymous() -> Self {
+        Self::default()
+    }
+
+    /// Unrestricted visibility for operator inspection surfaces. Never use
+    /// on a model-facing path: it sees every scope, every binding.
+    pub fn operator() -> Self {
+        Self {
+            session_id: None,
+            agent: None,
+            unrestricted: true,
+        }
+    }
+
+    /// Whether a record with the given scope and bindings is visible.
+    pub fn permits(
+        &self,
+        scope: MemoryScope,
+        scope_session: Option<&str>,
+        scope_agent: Option<&str>,
+    ) -> bool {
+        if self.unrestricted {
+            return true;
+        }
+        match scope {
+            MemoryScope::Global | MemoryScope::Project => true,
+            MemoryScope::Session => match (scope_session, self.session_id.as_deref()) {
+                (Some(bound), Some(caller)) => bound == caller,
+                _ => false,
+            },
+            MemoryScope::Agent => match (scope_agent, self.agent.as_deref()) {
+                (Some(bound), Some(caller)) => bound == caller,
+                _ => false,
+            },
         }
     }
 }
@@ -126,6 +200,9 @@ pub struct RecallHit {
 pub struct RecallOptions {
     pub type_filter: Option<MemoryType>,
     pub limit: usize,
+    /// Scope visibility enforced at candidate selection. The default
+    /// (no identities) sees only project- and global-scope records.
+    pub visibility: ScopeVisibility,
 }
 
 // ── Public API ────────────────────────────────────────────────────────
@@ -194,8 +271,14 @@ pub fn recall_durable_memory_sync(
     workspace: &Workspace,
     query: &str,
     limit: usize,
+    visibility: ScopeVisibility,
 ) -> std::io::Result<Option<String>> {
-    recall_durable_memory_from_dir_sync(&workspace.state_dir.join("memory"), query, limit)
+    recall_durable_memory_from_dir_sync(
+        &workspace.state_dir.join("memory"),
+        query,
+        limit,
+        visibility,
+    )
 }
 
 /// Automatic recall receives the full task, which commonly contains newlines
@@ -221,6 +304,7 @@ pub fn recall_durable_memory_from_dir_sync(
     memory_dir: &Path,
     query: &str,
     limit: usize,
+    visibility: ScopeVisibility,
 ) -> std::io::Result<Option<String>> {
     let query: String = sanitize_automatic_recall_query(query);
     let hits = recall_with_scores_from_dir_sync(
@@ -229,6 +313,7 @@ pub fn recall_durable_memory_from_dir_sync(
         RecallOptions {
             limit,
             type_filter: None,
+            visibility,
         },
     )?;
     if hits.is_empty() {
@@ -338,6 +423,11 @@ fn recall_with_policy_from_dir_sync(
             || opts
                 .type_filter
                 .is_some_and(|filter| entry.metadata.memory_type != filter)
+            || !opts.visibility.permits(
+                entry.metadata.scope,
+                entry.metadata.scope_session.as_deref(),
+                entry.metadata.scope_agent.as_deref(),
+            )
         {
             continue;
         }
@@ -535,18 +625,30 @@ pub fn list_memory_topics_from_dir_sync(
 
 /// Read a topic file's full content (including frontmatter).
 pub fn read_topic_file_sync(memory_dir: &Path, slug: &str) -> std::io::Result<Option<String>> {
-    read_topic_with_purpose_sync(memory_dir, slug, None)
+    // Operator inspection bypasses scope visibility: the operator owns every
+    // scope and this read is the remediation path for unbound records.
+    read_topic_with_purpose_sync(memory_dir, slug, None, &ScopeVisibility::operator())
 }
 
 /// Model reads require explicit retrieval permission; operator inspection remains available.
-pub fn read_topic_for_model_sync(memory_dir: &Path, slug: &str) -> std::io::Result<Option<String>> {
-    read_topic_with_purpose_sync(memory_dir, slug, Some(MemoryPurpose::ToolRetrieval))
+pub fn read_topic_for_model_sync(
+    memory_dir: &Path,
+    slug: &str,
+    visibility: &ScopeVisibility,
+) -> std::io::Result<Option<String>> {
+    read_topic_with_purpose_sync(
+        memory_dir,
+        slug,
+        Some(MemoryPurpose::ToolRetrieval),
+        visibility,
+    )
 }
 
 fn read_topic_with_purpose_sync(
     memory_dir: &Path,
     slug: &str,
     purpose: Option<MemoryPurpose>,
+    visibility: &ScopeVisibility,
 ) -> std::io::Result<Option<String>> {
     let _guard = management_guard()?;
     if store::sqlite_memory_enabled(memory_dir)? {
@@ -554,7 +656,16 @@ fn read_topic_with_purpose_sync(
         if let Some(purpose) = purpose {
             store.require_purpose(purpose)?;
         }
-        return Ok(store.read(slug)?.map(|record| record.document()));
+        return Ok(store
+            .read(slug)?
+            .filter(|record| {
+                visibility.permits(
+                    record.scope,
+                    record.scope_session.as_deref(),
+                    record.scope_agent.as_deref(),
+                )
+            })
+            .map(|record| record.document()));
     }
     recover_interrupted_topic_replacements(memory_dir)?;
     let Some(content) = read_topic_document_unlocked(memory_dir, slug)? else {
@@ -566,10 +677,16 @@ fn read_topic_with_purpose_sync(
         .and_then(|value| MemoryStatus::parse(value))
         == Some(MemoryStatus::Tombstone)
     {
-        Ok(None)
-    } else {
-        Ok(Some(content))
+        return Ok(None);
     }
+    if !visibility.permits(
+        MemoryScope::parse(metadata.get("scope").map(String::as_str).unwrap_or("")),
+        metadata.get("scope_session").map(String::as_str),
+        metadata.get("scope_agent").map(String::as_str),
+    ) {
+        return Ok(None);
+    }
+    Ok(Some(content))
 }
 
 fn read_topic_document_unlocked(memory_dir: &Path, slug: &str) -> std::io::Result<Option<String>> {
@@ -709,6 +826,8 @@ fn read_topic_metadata(
         status,
         source_kind,
         source_ref,
+        scope_session: fm.get("scope_session").cloned(),
+        scope_agent: fm.get("scope_agent").cloned(),
         created_at,
         updated_at,
     })
@@ -1025,6 +1144,7 @@ mod tests {
             RecallOptions {
                 limit: 8,
                 type_filter: None,
+                visibility: Default::default(),
             },
         )
         .unwrap();
@@ -1050,6 +1170,7 @@ mod tests {
             RecallOptions {
                 limit: 8,
                 type_filter: None,
+                visibility: Default::default(),
             },
         )
         .unwrap();
@@ -1074,6 +1195,7 @@ mod tests {
             RecallOptions {
                 limit: 8,
                 type_filter: None,
+                visibility: Default::default(),
             },
         )
         .unwrap();
@@ -1129,6 +1251,7 @@ mod tests {
             RecallOptions {
                 limit: 8,
                 type_filter: None,
+                visibility: Default::default(),
             },
         )
         .unwrap();
@@ -1172,6 +1295,7 @@ mod tests {
             RecallOptions {
                 limit: 8,
                 type_filter: Some(MemoryType::User),
+                visibility: Default::default(),
             },
         )
         .unwrap();
@@ -1214,6 +1338,7 @@ mod tests {
             RecallOptions {
                 limit: 8,
                 type_filter: None,
+                visibility: Default::default(),
             },
         )
         .unwrap();
@@ -1244,6 +1369,7 @@ mod tests {
             RecallOptions {
                 limit: 8,
                 type_filter: None,
+                visibility: Default::default(),
             },
         )
         .unwrap();
@@ -1276,6 +1402,7 @@ mod tests {
         let options = RecallOptions {
             limit: 8,
             type_filter: None,
+            visibility: Default::default(),
         };
 
         let prompt_hits =
@@ -1334,7 +1461,9 @@ mod tests {
         write_topic(&dir, "test-entry", "Test Entry", "project", "Test content");
         write_index(&dir, &[("test-entry", "Test Entry", "project")]);
 
-        let result = recall_durable_memory_from_dir_sync(&dir, "test content", 8).unwrap();
+        let result =
+            recall_durable_memory_from_dir_sync(&dir, "test content", 8, Default::default())
+                .unwrap();
         assert!(result.is_some());
         let text = result.unwrap();
         assert!(text.contains("# rove Memory"));
@@ -1353,6 +1482,7 @@ mod tests {
             RecallOptions {
                 limit: 8,
                 type_filter: None,
+                visibility: Default::default(),
             },
         )
         .unwrap();
@@ -1404,6 +1534,7 @@ mod tests {
             RecallOptions {
                 limit: 8,
                 type_filter: None,
+                visibility: Default::default(),
             },
         )
         .unwrap();

@@ -142,6 +142,8 @@ async fn sqlite_tools_and_product_reads_share_confirmation_deletion_and_repair()
             supersedes: None,
             valid_from: None,
             valid_until: None,
+            scope_session: None,
+            scope_agent: None,
         },
         candidate.updated_at.as_deref(),
     )
@@ -298,6 +300,7 @@ async fn memory_search_surfaces_candidates_without_adding_them_to_prompt_recall(
         RecallOptions {
             limit: 8,
             type_filter: None,
+            visibility: Default::default(),
         },
     )
     .unwrap();
@@ -350,6 +353,8 @@ async fn confirmation_preserves_provenance_and_models_cannot_overwrite_or_resurr
         supersedes: None,
         valid_from: None,
         valid_until: None,
+        scope_session: None,
+        scope_agent: None,
     };
     let stale =
         update_memory_topic_for_product_sync(&memory_dir, user_write.clone(), Some("stale"));

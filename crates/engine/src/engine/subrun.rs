@@ -98,6 +98,11 @@ pub(crate) struct SubRunSpawner {
     /// into while it runs, so an embedding's per-subagent stop can find and
     /// cancel exactly this child without touching the parent run.
     subagents: SubagentRegistry,
+    /// The parent run's memory scope visibility. A delegate shares the
+    /// parent's session and resolved agent profile, so bindings mean the
+    /// same inside it; scoping memory to a sub-run's own identity would be
+    /// meaningless since sub-runs have no session of their own.
+    memory_visibility: rove_state::memory::durable::ScopeVisibility,
 }
 
 impl SubRunSpawner {
@@ -112,6 +117,7 @@ impl SubRunSpawner {
         depth: u8,
         usage_ledger: Arc<std::sync::Mutex<SubUsageLedger>>,
         subagents: SubagentRegistry,
+        memory_visibility: rove_state::memory::durable::ScopeVisibility,
     ) -> Self {
         Self {
             model,
@@ -123,6 +129,7 @@ impl SubRunSpawner {
             depth,
             usage_ledger,
             subagents,
+            memory_visibility,
         }
     }
 
@@ -188,6 +195,7 @@ impl SubRunSpawner {
             approval: self.approval.clone(),
             depth: self.depth,
             subagents: self.subagents.clone(),
+            memory_visibility: self.memory_visibility.clone(),
             // A child reads the same workspace memory through its tools, so a
             // deletion or revocation mid-child applies to it exactly like the
             // parent. The query is the child's own prompt — it never received
@@ -196,6 +204,7 @@ impl SubRunSpawner {
                 self.services.memory_paths.durable_dir.clone(),
                 &request.prompt,
                 self.services.memory_paths.recall_limit,
+                self.memory_visibility.clone(),
             ),
         };
         let state = KernelState::new(vec![
@@ -318,6 +327,8 @@ struct SubagentKernelHost {
     /// Per-child invalidation state: children are short and bounded, but a
     /// deleted topic must leave their next prompt all the same.
     memory_guard: crate::context::memory_invalidation::ActiveMemoryGuard,
+    /// Inherited parent visibility for the child's memory tools.
+    memory_visibility: rove_state::memory::durable::ScopeVisibility,
 }
 
 impl SubagentKernelHost {
@@ -335,6 +346,7 @@ impl SubagentKernelHost {
             cancel_token,
             tool_artifacts: self.services.tool_artifacts.clone(),
             session_evidence: None,
+            memory_visibility: self.memory_visibility.clone(),
             agent_profile: None,
             run_mode: self.approval.run_mode,
             // No model on the child's own tool context: even if the child
@@ -548,6 +560,7 @@ mod tests {
             depth,
             Arc::clone(&ledger),
             subagents.clone(),
+            Default::default(),
         );
         (spawner, ledger, subagents)
     }

@@ -76,6 +76,10 @@ pub struct ManagedMemoryTopicInfo {
     /// Machine-authored explanation of the current status, when the system
     /// itself changed it (derivation cascade).
     pub status_note: Option<String>,
+    /// Session identity binding for session-scoped topics.
+    pub scope_session: Option<String>,
+    /// Agent-selector binding for agent-scoped topics.
+    pub scope_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +108,12 @@ pub struct ManagedMemoryTopicWrite {
     /// (microseconds, `Z` suffix). Absent means the fact is not time-bounded.
     pub valid_from: Option<String>,
     pub valid_until: Option<String>,
+    /// Scope bindings. Runtime surfaces bind them from run identity — model
+    /// tool arguments never carry them; operator writes may set them
+    /// deliberately. `None` with the matching scope leaves the record
+    /// fail-closed invisible on model-facing recall.
+    pub scope_session: Option<String>,
+    pub scope_agent: Option<String>,
 }
 
 /// Normalize a user-supplied topic name into the slug the memory tools store
@@ -1078,6 +1088,8 @@ fn list_memory_topics_unlocked(memory_dir: &Path) -> std::io::Result<Vec<Managed
             valid_from: frontmatter.get("valid_from").cloned(),
             valid_until: frontmatter.get("valid_until").cloned(),
             status_note: frontmatter.get("status_note").cloned(),
+            scope_session: frontmatter.get("scope_session").cloned(),
+            scope_agent: frontmatter.get("scope_agent").cloned(),
         });
     }
     Ok(topics)
@@ -1634,6 +1646,8 @@ mod tests {
             supersedes: None,
             valid_from: None,
             valid_until: None,
+            scope_session: None,
+            scope_agent: None,
         }
     }
 

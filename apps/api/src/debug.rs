@@ -168,6 +168,11 @@ pub(super) async fn test_recall(
     let opts = RecallOptions {
         type_filter,
         limit: req.limit.clamp(1, 50),
+        // Recall introspection shows what an identityless caller sees:
+        // project/global records only. Scope-bound recall is
+        // identity-dependent by design, so the debug surface cannot
+        // meaningfully preview it without a run identity.
+        visibility: Default::default(),
     };
     let hits = tokio::task::spawn_blocking(move || {
         recall_with_scores_from_dir_sync(&memory_dir, &query, opts)

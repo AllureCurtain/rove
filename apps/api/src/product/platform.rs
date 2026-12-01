@@ -138,6 +138,8 @@ pub(crate) async fn create_product_memory_topic(
         supersedes,
         valid_from,
         valid_until,
+        scope_session: product_memory_scope_binding(request.scope_session)?,
+        scope_agent: product_memory_scope_binding(request.scope_agent)?,
     });
     let topic = tokio::task::spawn_blocking(move || {
         create_memory_topic_for_product_sync(&memory_dir, topic)
@@ -259,6 +261,8 @@ pub(crate) async fn update_product_memory_topic(
         supersedes,
         valid_from,
         valid_until,
+        scope_session: product_memory_scope_binding(request.scope_session)?,
+        scope_agent: product_memory_scope_binding(request.scope_agent)?,
     });
     let topic = tokio::task::spawn_blocking(move || {
         update_memory_topic_for_product_sync(&memory_dir, topic, expected_updated_at.as_deref())
@@ -491,6 +495,7 @@ fn product_memory_topic(topic: ManagedMemoryTopicInfo) -> ProductMemoryTopic {
             MemoryScope::Global => ProductMemoryScope::Global,
             MemoryScope::Project => ProductMemoryScope::Project,
             MemoryScope::Session => ProductMemoryScope::Session,
+            MemoryScope::Agent => ProductMemoryScope::Agent,
         },
         source: match topic.source {
             ManagedMemorySource::ProductSettings => ProductMemorySource::ProductSettings,
@@ -527,6 +532,8 @@ fn product_memory_topic(topic: ManagedMemoryTopicInfo) -> ProductMemoryTopic {
         valid_from: topic.valid_from,
         valid_until: topic.valid_until,
         status_note: topic.status_note,
+        scope_session: topic.scope_session,
+        scope_agent: topic.scope_agent,
     }
 }
 
@@ -544,6 +551,8 @@ struct ProductMemoryWriteInput {
     supersedes: Option<String>,
     valid_from: Option<String>,
     valid_until: Option<String>,
+    scope_session: Option<String>,
+    scope_agent: Option<String>,
 }
 
 fn product_memory_write(input: ProductMemoryWriteInput) -> ManagedMemoryTopicWrite {
@@ -560,6 +569,7 @@ fn product_memory_write(input: ProductMemoryWriteInput) -> ManagedMemoryTopicWri
             ProductMemoryScope::Global => MemoryScope::Global,
             ProductMemoryScope::Project => MemoryScope::Project,
             ProductMemoryScope::Session => MemoryScope::Session,
+            ProductMemoryScope::Agent => MemoryScope::Agent,
         },
         confidence: input.confidence,
         description: input.description,
@@ -567,6 +577,10 @@ fn product_memory_write(input: ProductMemoryWriteInput) -> ManagedMemoryTopicWri
         supersedes: input.supersedes,
         valid_from: input.valid_from,
         valid_until: input.valid_until,
+        // Scope bindings apply only under their matching scope; the record
+        // builder clears mismatched ones, so passing input verbatim is safe.
+        scope_session: input.scope_session,
+        scope_agent: input.scope_agent,
     }
 }
 
@@ -574,6 +588,24 @@ fn product_memory_write(input: ProductMemoryWriteInput) -> ManagedMemoryTopicWri
 /// UTC form the store validates and compares lexicographically. Unparseable
 /// input is rejected at the boundary rather than dropped — a dropped bound
 /// would recall a time-limited fact forever.
+/// Boundary validation for operator-supplied scope bindings: single-line,
+/// bounded, no control characters — the same shape the record validator
+/// enforces, surfaced as a 400 rather than a store error.
+fn product_memory_scope_binding(raw: Option<String>) -> Result<Option<String>, ApiError> {
+    match raw {
+        None => Ok(None),
+        Some(value)
+            if value.len() <= 256 && !value.is_empty() && !value.chars().any(char::is_control) =>
+        {
+            Ok(Some(value))
+        }
+        Some(_) => Err(ApiError::bad_request_with_code(
+            ProductErrorCode::ProductInvalidInput.as_str(),
+            "memory scope bindings must be non-empty single-line values of at most 256 bytes",
+        )),
+    }
+}
+
 fn product_memory_valid_time(raw: Option<&String>) -> Result<Option<String>, ApiError> {
     match raw {
         None => Ok(None),

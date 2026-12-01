@@ -799,6 +799,9 @@ impl MemoryStore {
                AND json_extract(r.payload, '$.superseded_by') IS NULL
                AND (json_extract(r.payload, '$.valid_until') IS NULL OR json_extract(r.payload, '$.valid_until') > ?5)
                AND (json_extract(r.payload, '$.valid_from') IS NULL OR json_extract(r.payload, '$.valid_from') <= ?5)
+               AND (?8 OR json_extract(r.payload, '$.scope') IN ('global', 'project')
+                    OR (json_extract(r.payload, '$.scope')='session' AND json_extract(r.payload, '$.scope_session')=?6)
+                    OR (json_extract(r.payload, '$.scope')='agent' AND json_extract(r.payload, '$.scope_agent')=?7))
              ORDER BY rank, r.slug LIMIT ?4"
         ).map_err(database_error)?;
         let rows = statement
@@ -813,6 +816,9 @@ impl MemoryStore {
                         options.limit.min(200)
                     },
                     now,
+                    options.visibility.session_id.as_deref(),
+                    options.visibility.agent.as_deref(),
+                    options.visibility.unrestricted,
                 ],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?)),
             )
@@ -1222,6 +1228,8 @@ fn import_records(directory: &Path) -> std::io::Result<Vec<(PathBuf, String, Mem
                 .get("status_note")
                 .filter(|value| value.len() <= 512 && !value.chars().any(char::is_control))
                 .cloned(),
+            scope_session: fm.get("scope_session").cloned(),
+            scope_agent: fm.get("scope_agent").cloned(),
             created_at: timestamp("created_at"),
             updated_at: timestamp("updated_at"),
         };
@@ -1467,6 +1475,19 @@ fn record_from_write(
         // Machine-authored status explanations describe a state the write
         // itself replaces; the next write never carries one forward.
         status_note: None,
+        // Scope bindings apply only under their matching scope: a scope
+        // change away clears the stale binding rather than letting a
+        // project-scoped revision carry a session binding it no longer means.
+        scope_session: if matches!(topic.scope, super::durable::MemoryScope::Session) {
+            topic.scope_session
+        } else {
+            None
+        },
+        scope_agent: if matches!(topic.scope, super::durable::MemoryScope::Agent) {
+            topic.scope_agent
+        } else {
+            None
+        },
     }
 }
 

@@ -179,6 +179,8 @@ async fn linked_memory_admission_read_confirmation_and_delete_use_the_real_execu
             supersedes: None,
             valid_from: None,
             valid_until: None,
+            scope_session: None,
+            scope_agent: None,
         },
         Some(&record.updated_at),
     )

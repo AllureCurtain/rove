@@ -160,6 +160,7 @@ pub fn capture_memory_snapshot(
     memory_dir: &Path,
     query: &str,
     recall_limit: usize,
+    visibility: &durable::ScopeVisibility,
 ) -> std::io::Result<MemorySnapshot> {
     // The refresh must hit the same terms the run-start recall hit: store
     // search rejects control characters and over-long input, while the run
@@ -168,26 +169,43 @@ pub fn capture_memory_snapshot(
     let query = durable::sanitize_automatic_recall_query(query);
     let query = query.as_str();
     if store::sqlite_memory_enabled(memory_dir)? {
-        return capture_sqlite_snapshot(memory_dir, query, recall_limit);
+        return capture_sqlite_snapshot(memory_dir, query, recall_limit, visibility);
     }
-    capture_legacy_snapshot(memory_dir, query, recall_limit)
+    capture_legacy_snapshot(memory_dir, query, recall_limit, visibility)
 }
 
 fn capture_sqlite_snapshot(
     memory_dir: &Path,
     query: &str,
     recall_limit: usize,
+    visibility: &durable::ScopeVisibility,
 ) -> std::io::Result<MemorySnapshot> {
     let store = MemoryStore::open(memory_dir)?;
     let permissions = store.permissions()?;
     let mut live_slugs = HashSet::new();
     {
+        // Liveness is visibility-relative: a record scope-narrowed away from
+        // this run must redact out of its in-flight tool results exactly as a
+        // deletion does. SQL NULL semantics make unbound records and
+        // identity-less callers fail-closed without a special case.
         let mut statement = store
             .connection
-            .prepare("SELECT slug FROM memory_records WHERE status!='tombstone'")
+            .prepare(
+                "SELECT slug FROM memory_records WHERE status!='tombstone'
+                   AND (?3 OR json_extract(payload, '$.scope') IN ('global', 'project')
+                        OR (json_extract(payload, '$.scope')='session' AND json_extract(payload, '$.scope_session')=?1)
+                        OR (json_extract(payload, '$.scope')='agent' AND json_extract(payload, '$.scope_agent')=?2))",
+            )
             .map_err(store::database_error)?;
         let rows = statement
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map(
+                rusqlite::params![
+                    visibility.session_id.as_deref(),
+                    visibility.agent.as_deref(),
+                    visibility.unrestricted,
+                ],
+                |row| row.get::<_, String>(0),
+            )
             .map_err(store::database_error)?;
         for slug in rows {
             live_slugs.insert(slug.map_err(store::database_error)?);
@@ -202,6 +220,7 @@ fn capture_sqlite_snapshot(
             RecallOptions {
                 limit: recall_limit,
                 type_filter: None,
+                visibility: visibility.clone(),
             },
             false,
         )?
@@ -219,6 +238,7 @@ fn capture_legacy_snapshot(
     memory_dir: &Path,
     query: &str,
     recall_limit: usize,
+    visibility: &durable::ScopeVisibility,
 ) -> std::io::Result<MemorySnapshot> {
     // Legacy file mode has no purpose grants; recall and retrieval are always
     // on, and liveness is the topic file existing without a tombstone status.
@@ -232,6 +252,7 @@ fn capture_legacy_snapshot(
         RecallOptions {
             limit: recall_limit,
             type_filter: None,
+            visibility: visibility.clone(),
         },
     )?;
     let mut live_slugs = HashSet::new();
@@ -264,20 +285,37 @@ fn capture_legacy_snapshot(
             // deletion is the operator's erasure primitive, so between
             // hiding possibly-live content and leaking possibly-deleted
             // content the projection chooses erasure.
-            let is_tombstone = std::fs::File::open(&path)
-                .ok()
-                .map(|file| {
-                    use std::io::Read;
-                    let mut buffer = Vec::new();
-                    let _ = file.take(8 * 1_024u64).read_to_end(&mut buffer);
-                    let text = String::from_utf8_lossy(&buffer);
-                    durable::parse_frontmatter(&text)
-                        .get("status")
+            let frontmatter = std::fs::File::open(&path).ok().map(|file| {
+                use std::io::Read;
+                let mut buffer = Vec::new();
+                let _ = file.take(8 * 1_024u64).read_to_end(&mut buffer);
+                let text = String::from_utf8_lossy(&buffer);
+                durable::parse_frontmatter(&text)
+            });
+            let is_tombstone = frontmatter
+                .as_ref()
+                .map(|fm| {
+                    fm.get("status")
                         .and_then(|value| super::admission::MemoryStatus::parse(value))
                         == Some(super::admission::MemoryStatus::Tombstone)
                 })
                 .unwrap_or(true);
-            if !is_tombstone {
+            // Liveness is visibility-relative in file mode exactly as in
+            // SQLite: a session- or agent-scoped topic bound elsewhere reads
+            // as dead for this run. An unreadable file stays fail-closed.
+            let visible = frontmatter
+                .as_ref()
+                .map(|fm| {
+                    visibility.permits(
+                        durable::MemoryScope::parse(
+                            fm.get("scope").map(String::as_str).unwrap_or(""),
+                        ),
+                        fm.get("scope_session").map(String::as_str),
+                        fm.get("scope_agent").map(String::as_str),
+                    )
+                })
+                .unwrap_or(false);
+            if !is_tombstone && visible {
                 live_slugs.insert(slug.to_string());
             }
         }
@@ -316,6 +354,8 @@ mod tests {
                     supersedes: None,
                     valid_from: None,
                     valid_until: None,
+                    scope_session: None,
+                    scope_agent: None,
                 },
                 true,
                 None,
@@ -335,7 +375,8 @@ mod tests {
         assert_ne!(token, token_after, "every mutation bumps the epoch");
 
         permissions::set_permissions(&memory_dir, 0, true, true, false, None, None).unwrap();
-        let snapshot = capture_memory_snapshot(&memory_dir, "Aurora", 8).unwrap();
+        let snapshot =
+            capture_memory_snapshot(&memory_dir, "Aurora", 8, &Default::default()).unwrap();
         assert_eq!(snapshot.permissions.map(|p| p.automatic_recall), Some(true));
         assert!(snapshot.is_live("database"));
         assert!(!snapshot.is_live("missing"));
@@ -346,7 +387,8 @@ mod tests {
         // Recall revoked: the snapshot still knows liveness for enforcement
         // but produces no recall hits.
         permissions::set_permissions(&memory_dir, 1, false, true, false, None, None).unwrap();
-        let snapshot = capture_memory_snapshot(&memory_dir, "Aurora", 8).unwrap();
+        let snapshot =
+            capture_memory_snapshot(&memory_dir, "Aurora", 8, &Default::default()).unwrap();
         assert!(snapshot.recall_hits.is_empty());
         assert!(snapshot.recall_index().is_none());
         assert!(
@@ -374,7 +416,8 @@ mod tests {
         .unwrap();
         let token = probe_memory_backend(&memory_dir).unwrap();
         assert!(matches!(token, MemoryProbeToken::Legacy { .. }));
-        let snapshot = capture_memory_snapshot(&memory_dir, "Aurora", 8).unwrap();
+        let snapshot =
+            capture_memory_snapshot(&memory_dir, "Aurora", 8, &Default::default()).unwrap();
         assert!(snapshot.permissions.is_none());
         assert!(
             snapshot.automatic_recall_allowed(),

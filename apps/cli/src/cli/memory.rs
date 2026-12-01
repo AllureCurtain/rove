@@ -240,6 +240,8 @@ mod tests {
                     supersedes: None,
                     valid_from: None,
                     valid_until: None,
+                    scope_session: None,
+                    scope_agent: None,
                 },
                 true,
                 None,

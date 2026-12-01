@@ -104,6 +104,9 @@ pub(crate) struct LoopContext<'a> {
     /// Durable Tool Artifact authority for this run.
     pub tool_artifacts: Option<Arc<ToolArtifactStore>>,
     pub session_evidence: Option<rove_state::state::session_evidence::SessionEvidenceSource>,
+    /// The run's memory scope visibility — bound once at run start from the
+    /// session identity and resolved agent selector.
+    pub memory_visibility: rove_state::memory::durable::ScopeVisibility,
     /// Exact Agent snapshot for capability filtering and resume identity.
     pub agent_profile: Option<Arc<AgentRuntimeProfile>>,
     /// Content-free Agent/procedure summary supplied to the Planner.
@@ -140,6 +143,7 @@ impl<'a> LoopContext<'a> {
             cancel_token,
             tool_artifacts: self.tool_artifacts.clone(),
             session_evidence: self.session_evidence.clone(),
+            memory_visibility: self.memory_visibility.clone(),
             agent_profile: self.agent_profile.clone(),
             run_mode: self.run_mode,
             model: self.model_shared.clone(),

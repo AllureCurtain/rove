@@ -49,6 +49,15 @@ pub struct MemoryRecord {
     /// and model writes never carry it, so the next write clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_note: Option<String>,
+    /// Session identity binding for session-scoped records. Runtime-bound at
+    /// write time — the model never supplies it; operator writes may rebind
+    /// deliberately (the remediation path for unbound legacy records).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_session: Option<String>,
+    /// Agent-selector binding (`<source>:<agent_id>`) for agent-scoped
+    /// records, bound by the runtime from the resolved run profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_agent: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -134,6 +143,14 @@ impl MemoryRecord {
                 .status_note
                 .as_ref()
                 .is_some_and(|note| !single_line(note, 512))
+            || self
+                .scope_session
+                .as_ref()
+                .is_some_and(|binding| !single_line(binding, 64))
+            || self
+                .scope_agent
+                .as_ref()
+                .is_some_and(|binding| !single_line(binding, 256))
         {
             return Err(Error::new(
                 ErrorKind::InvalidData,
@@ -170,6 +187,8 @@ impl MemoryRecord {
             ("valid_from", &self.valid_from),
             ("valid_until", &self.valid_until),
             ("status_note", &self.status_note),
+            ("scope_session", &self.scope_session),
+            ("scope_agent", &self.scope_agent),
         ]
         .iter()
         .filter_map(|(key, value)| value.as_ref().map(|value| format!("{key}: {value}\n")))
@@ -210,6 +229,8 @@ impl MemoryRecord {
             valid_from: self.valid_from.clone(),
             valid_until: self.valid_until.clone(),
             status_note: self.status_note.clone(),
+            scope_session: self.scope_session.clone(),
+            scope_agent: self.scope_agent.clone(),
             metadata_truncated: false,
             source: match self.source.as_str() {
                 "llm_tool" => ManagedMemorySource::LlmTool,

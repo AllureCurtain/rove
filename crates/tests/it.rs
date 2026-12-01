@@ -36,6 +36,8 @@ mod mcp_streamable_http;
 mod memory_invalidation;
 #[path = "memory_layered.rs"]
 mod memory_layered;
+#[path = "memory_scope.rs"]
+mod memory_scope;
 #[path = "memory_temporal.rs"]
 mod memory_temporal;
 #[path = "memory_tool.rs"]

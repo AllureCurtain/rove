@@ -1,6 +1,7 @@
 //! Regression tests for the memory authority transition and durability boundary.
 
 use super::*;
+use crate::memory::durable::ScopeVisibility;
 
 fn topic(slug: &str, content: &str) -> ManagedMemoryTopicWrite {
     ManagedMemoryTopicWrite {
@@ -14,6 +15,8 @@ fn topic(slug: &str, content: &str) -> ManagedMemoryTopicWrite {
         supersedes: None,
         valid_from: None,
         valid_until: None,
+        scope_session: None,
+        scope_agent: None,
     }
 }
 
@@ -37,6 +40,7 @@ fn search(store: &MemoryStore, query: &str, candidates: bool) -> Vec<RecallHit> 
             RecallOptions {
                 type_filter: None,
                 limit: 8,
+                visibility: Default::default(),
             },
             candidates,
         )
@@ -315,6 +319,7 @@ fn full_text_search_crosses_navigation_limit_and_handles_cjk_without_fts_syntax_
             RecallOptions {
                 type_filter: Some(MemoryType::User),
                 limit: 1,
+                visibility: Default::default(),
             },
             true,
         )
@@ -374,6 +379,7 @@ fn automatic_prompt_recall_accepts_multiline_and_long_tasks_without_relaxing_sea
             rove_foundation::SessionId::new(),
             None,
             &query,
+            Default::default(),
         )
         .unwrap();
         assert!(memory.durable_index.unwrap().contains("Aurora"));
@@ -992,4 +998,251 @@ fn history_at_resolves_point_in_time_revisions() {
     assert_eq!(at_end.status, MemoryStatus::Tombstone);
     // Non-timestamps never reach the query.
     assert!(store.history_at("evolving", "not a time").is_err());
+}
+
+fn scoped_topic(
+    slug: &str,
+    content: &str,
+    scope: MemoryScope,
+    scope_session: Option<&str>,
+    scope_agent: Option<&str>,
+) -> ManagedMemoryTopicWrite {
+    let mut write = topic(slug, content);
+    write.scope = scope;
+    write.scope_session = scope_session.map(str::to_string);
+    write.scope_agent = scope_agent.map(str::to_string);
+    write
+}
+
+fn search_visible(
+    store: &MemoryStore,
+    query: &str,
+    candidates: bool,
+    visibility: ScopeVisibility,
+) -> Vec<RecallHit> {
+    store
+        .search(
+            query,
+            RecallOptions {
+                type_filter: None,
+                limit: 8,
+                visibility,
+            },
+            candidates,
+        )
+        .unwrap()
+}
+
+fn visibility(session: Option<&str>, agent: Option<&str>) -> ScopeVisibility {
+    ScopeVisibility {
+        session_id: session.map(str::to_string),
+        agent: agent.map(str::to_string),
+        unrestricted: false,
+    }
+}
+
+#[test]
+fn session_scoped_memory_is_visible_only_to_its_owning_session() {
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    store
+        .write_user(
+            scoped_topic(
+                "session-secret",
+                "zephyrine tokens configured",
+                MemoryScope::Session,
+                Some("session-alpha"),
+                None,
+            ),
+            true,
+            None,
+        )
+        .unwrap();
+    store
+        .write_user(
+            topic("shared-fact", "zephyrine tokens documented"),
+            true,
+            None,
+        )
+        .unwrap();
+
+    // The owning session sees both; any other session sees only the project fact.
+    let own = search_visible(
+        &store,
+        "zephyrine",
+        false,
+        visibility(Some("session-alpha"), None),
+    );
+    assert_eq!(own.len(), 2, "{own:?}");
+    let other = search_visible(
+        &store,
+        "zephyrine",
+        false,
+        visibility(Some("session-beta"), None),
+    );
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].slug, "shared-fact");
+    // An identityless caller (extraction, housekeeping) never sees it.
+    let anonymous = search_visible(&store, "zephyrine", false, ScopeVisibility::anonymous());
+    assert_eq!(anonymous.len(), 1);
+    assert_eq!(anonymous[0].slug, "shared-fact");
+    // Candidate review surfaces filter identically: hidden means hidden.
+    let candidates = search_visible(
+        &store,
+        "zephyrine",
+        true,
+        visibility(Some("session-beta"), None),
+    );
+    assert_eq!(candidates.len(), 1);
+}
+
+#[test]
+fn unbound_session_memory_is_fail_closed_invisible_and_operator_visible() {
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    // A pre-enforcement or mishandled record: session scope, no binding.
+    store
+        .write_user(
+            scoped_topic(
+                "unbound",
+                "zephyrine unbound secret",
+                MemoryScope::Session,
+                None,
+                None,
+            ),
+            true,
+            None,
+        )
+        .unwrap();
+    // Even a caller WITH a session identity cannot see it: the binding side
+    // of the comparison is missing, and fail-closed is the erasure direction.
+    let hits = search_visible(
+        &store,
+        "zephyrine",
+        false,
+        visibility(Some("session-alpha"), None),
+    );
+    assert!(hits.is_empty(), "{hits:?}");
+    // The operator surface still sees it — that is the remediation path.
+    let operator = search_visible(&store, "zephyrine", false, ScopeVisibility::operator());
+    assert_eq!(operator.len(), 1);
+}
+
+#[test]
+fn agent_scoped_memory_matches_the_resolved_selector_only() {
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    store
+        .write_user(
+            scoped_topic(
+                "reviewer-notes",
+                "zephyrine review style",
+                MemoryScope::Agent,
+                None,
+                Some("builtin:reviewer"),
+            ),
+            true,
+            None,
+        )
+        .unwrap();
+    let same_agent = search_visible(
+        &store,
+        "zephyrine",
+        false,
+        visibility(None, Some("builtin:reviewer")),
+    );
+    assert_eq!(same_agent.len(), 1);
+    let other_agent = search_visible(
+        &store,
+        "zephyrine",
+        false,
+        visibility(None, Some("workspace:implementer")),
+    );
+    assert!(other_agent.is_empty());
+    let no_agent = search_visible(
+        &store,
+        "zephyrine",
+        false,
+        visibility(Some("session-alpha"), None),
+    );
+    assert!(no_agent.is_empty());
+}
+
+#[test]
+fn scope_change_away_clears_stale_bindings() {
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    store
+        .write_user(
+            scoped_topic(
+                "narrowed",
+                "zephyrine narrowing",
+                MemoryScope::Session,
+                Some("session-alpha"),
+                None,
+            ),
+            true,
+            None,
+        )
+        .unwrap();
+    // Widening back to project scope drops the session binding rather than
+    // letting a project-scoped record carry one it no longer means.
+    let current = store.read("narrowed").unwrap().unwrap();
+    let mut widened = topic("narrowed", "zephyrine narrowing");
+    widened.scope = MemoryScope::Project;
+    store
+        .write_user(widened, false, Some(&current.updated_at))
+        .unwrap();
+    let record = store.read("narrowed").unwrap().unwrap();
+    assert_eq!(record.scope, MemoryScope::Project);
+    assert_eq!(record.scope_session, None, "stale binding must be cleared");
+    // And the record is now visible to everyone, as project scope means.
+    let hits = search_visible(&store, "zephyrine", false, ScopeVisibility::anonymous());
+    assert_eq!(hits.len(), 1);
+}
+
+#[test]
+fn scope_narrowing_removes_the_record_from_other_sessions_recall() {
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    store
+        .write_user(topic("narrowing", "zephyrine narrowing target"), true, None)
+        .unwrap();
+    assert_eq!(
+        search_visible(
+            &store,
+            "zephyrine",
+            false,
+            visibility(Some("session-beta"), None)
+        )
+        .len(),
+        1
+    );
+    // The operator narrows it to one session: every other session loses it.
+    let current = store.read("narrowing").unwrap().unwrap();
+    let mut narrowed = topic("narrowing", "zephyrine narrowing target");
+    narrowed.scope = MemoryScope::Session;
+    narrowed.scope_session = Some("session-alpha".to_string());
+    store
+        .write_user(narrowed, false, Some(&current.updated_at))
+        .unwrap();
+    assert!(
+        search_visible(
+            &store,
+            "zephyrine",
+            false,
+            visibility(Some("session-beta"), None)
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        search_visible(
+            &store,
+            "zephyrine",
+            false,
+            visibility(Some("session-alpha"), None)
+        )
+        .len(),
+        1
+    );
 }
