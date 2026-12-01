@@ -4,6 +4,84 @@ Date: 2026-12-01
 Branch: `feature/memory-scope-enforcement` (stacked on `feature/memory-temporal-erasure`; experimental, unmerged)
 Stage analysis: `docs/proposal/stage4-scope-enforcement-analysis.md`
 
+## Delta-review response (2026-12-01, second adversarial pass)
+
+The delta review of the review-response commit (`edf4370`) ran five fresh
+live reproductions against the fixed tree and confirmed the fix's targets
+resolved — while surfacing five defects the fix itself introduced or left
+standing, two of them HIGH and live-reproduced. All five are corrected in
+the follow-up commit on the same branch; regression tests pin each one.
+
+**Fixed in the delta-response commit:**
+
+- **R1 (HIGH) — resolution errors redirected mutations into the other
+  store.** `resolve_product_memory_slug` read a workspace-store listing
+  error as absence; with the workspace store corrupted, DELETE of a slug
+  live in both stores resolved into the user store and destroyed the
+  operator's global copy with a 204. Resolution now propagates listing
+  errors from both stores: the mutation fails loudly (the standard memory
+  error mapping) and never touches either copy. Reproduction pinned in
+  `product_memory_resolution_errors_never_redirect_mutations_into_the_other_store`.
+- **R2 (HIGH) — erasure completed on zero or partial scan coverage.**
+  Enumeration errors were skip-with-warning, so a corpus that could not be
+  read completed the job with nothing scanned and the shingles consumed —
+  verbatim copies finalized in place forever. Completion now requires
+  coverage: invalid UTF-8 stays a documented permanent exclusion, while
+  enumeration, metadata, read/write and contention failures are coverage
+  gaps that fail the job AFTER the healthy files are redacted — retry
+  heals transient gaps, permanent gaps dead-letter with the reason in
+  `last_error`. The user-level drain asserts corpus completeness whenever
+  the fleet is non-empty, so even a mid-tick-created job cannot complete
+  against an empty corpus. Pinned by
+  `unenumerable_scan_directories_fail_the_job_instead_of_completing_empty`,
+  `repeated_coverage_gaps_dead_letter_with_the_scan_gap_recorded` and
+  `require_nonempty_corpus_refuses_vacuous_completion`.
+- **R3 — the user-store drain cost scaled with the whole fleet every
+  tick.** Scan-corpus resolution ran for every workspace every 30 seconds —
+  trust-database scans, config parses and agents-tree hash walks — on async
+  executor threads, and the window pass re-resolved everything. The tick
+  now probes for outstanding erasure first (correctness never depends on
+  the probe: the scan itself refuses vacuous completion), resolves only
+  what the tick needs, in parallel with bounded concurrency on blocking
+  threads, and reuses each resolution for the window pass. A listing
+  failure skips the user drain rather than completing against a corpus
+  that was never assembled.
+- **R4 — shadowed-copy updates were CAS-frozen with a misleading error.**
+  A global-scoped update of a slug shadowed by the workspace copy targets
+  the user copy whose revision token reads can never expose; the bare 409
+  read as "changed since it was loaded" against a record that never
+  changed. The conflict now names the shadowing and its remedy; the write
+  path itself stays legitimate for correct tokens. Pinned by
+  `product_memory_shadowed_copy_cas_conflict_names_the_shadowing`.
+- **R5 — CJK fragment copies leaked up to one stride at each edge.**
+  Making every spaceless-script glyph a snap boundary fixed the wholesale
+  over-redaction defect but left fragment edges unrecovered: 11 of 32
+  characters of a contiguous fragment survived verbatim in the live
+  reproduction. Spans now extend through up to `SHINGLE_STRIDE-1`
+  normalized bytes of CJK/kana/hangul glyphs — never through spaces,
+  stopping at sentence punctuation rather than consuming it — which is
+  exactly the recall-complete bound. Pinned by
+  `cjk_fragment_copies_redact_through_the_boundary_margin`. The review's
+  related Latin-fragment observation (multi-word edge pieces leak past the
+  first interior space) is accepted as a documented limit: snapping already
+  recovers the edge word, and wider margins would redact the operator's
+  sentences around every quotation.
+- **R6/R7 — validation seams.** The web console now validates required
+  bindings locally before save or confirm and names the unbound-candidate
+  dead end instead of advising refresh-and-retry; the e2e mock enforces
+  the same narrow-scope invariant the server does. Binding length caps at
+  the API boundary match the record layer (64-byte session, 256-byte
+  agent) as 400 input errors rather than surfacing as storage-conflict
+  409s.
+
+**Accepted as documented limits:** composition-completeness beyond the
+supplied corpus is the host's responsibility — the API host is the
+authoritative fleet-wide completer, and TUI/CLI drains are documented as
+partial-corpus; multi-word Latin fragment-edge leakage (see R5); the
+binding-length layer mismatch is fixed, while the legacy renderer's
+cosmetic frontmatter emission for mismatched scopes is a nitpick left
+standing.
+
 ## Blind-review response (2026-12-01, post-review revision)
 
 The independent adversarial review of this stage (19 purpose-built

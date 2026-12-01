@@ -80,6 +80,22 @@ export function createEmptyMemoryTopicDraft(): MemoryTopicDraft {
   };
 }
 
+/// Narrow scopes are invisible without their binding — a session-scoped
+/// memory with no session identity matches no session at all — and the
+/// server refuses them outright. Validate locally so the operator learns
+/// this before the write rather than from a generic failure afterwards:
+/// pre-enforcement extraction candidates can still carry the shape, and
+/// replaying their detail verbatim is otherwise a dead end.
+export function memoryTopicDraftNeedsBinding(draft: MemoryTopicDraft): boolean {
+  if (draft.scope === "session") {
+    return draft.scopeSession.trim().length === 0;
+  }
+  if (draft.scope === "agent") {
+    return draft.scopeAgent.trim().length === 0;
+  }
+  return false;
+}
+
 export function memoryTopicDraftFromDetail(
   detail: ProductMemoryTopicContentResponse,
 ): MemoryTopicDraft {
@@ -472,6 +488,11 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
     detailAbortRef.current?.abort();
     detailAbortRef.current = null;
 
+    if (memoryTopicDraftNeedsBinding(draft)) {
+      setSaveError("memory.scopeBindingRequired");
+      return;
+    }
+
     const generation = saveGenerationRef.current + 1;
     saveGenerationRef.current = generation;
     const controller = new AbortController();
@@ -544,6 +565,16 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
     detailAbortRef.current?.abort();
     detailAbortRef.current = null;
 
+    const confirmDraft = memoryTopicDraftFromDetail(detail);
+    if (memoryTopicDraftNeedsBinding(confirmDraft)) {
+      // Pre-enforcement candidates can carry a narrow scope without its
+      // binding; the server refuses that shape on every write, so confirming
+      // verbatim can never succeed. The operator's path is the editor, where
+      // the binding can be supplied — say exactly that instead of the
+      // misleading refresh-and-retry.
+      setSaveError("memory.confirmNeedsBinding");
+      return;
+    }
     const generation = saveGenerationRef.current + 1;
     saveGenerationRef.current = generation;
     const controller = new AbortController();
@@ -551,7 +582,7 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
     setSaving(true);
     setSaveError(null);
     try {
-      const draft = memoryTopicDraftFromDetail(detail);
+      const draft = confirmDraft;
       const response = await client.updateMemoryTopic(
         workspaceId,
         draft.slug,
