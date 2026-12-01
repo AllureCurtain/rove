@@ -100,13 +100,20 @@ The design, restated against the implementation:
 | --- | --- | --- |
 | `rove-state` memory unit tests (incl. 10 procedure store tests, 3 pipeline extraction tests, worker scan doctrine pin) | 149 | pass |
 | `rove-state` full lib | 294 pass, 2 known-fail | pass except `external_commit_guard_*` (macOS `/var` canonicalization flake, CI-green, unrelated) |
-| `rove-engine` full lib | 138 | pass |
+| `rove-engine` all test targets | 182 | pass |
 | Integration `it` suite | 342 | pass |
 | Integration API suite (incl. 4 procedure endpoint tests) | 223 | pass |
 | CLI tests (isolated `ROVE_CONFIG_ROOT`, incl. 8 procedure surface tests) | 205 | pass |
 | Web unit + typecheck | 1265 + tsc | pass |
 | OpenAPI snapshot sync | in api suite | pass (regenerated, 4 endpoints + schemas) |
 | `cargo fmt --all --check` / `cargo clippy --workspace --all-targets -- -D warnings` | — | clean |
+
+A real-binary smoke exercised the full operator lifecycle against a scratch
+workspace (migrated store, SQL-seeded candidate): list metadata, verbatim
+show, promote writing `procedures/build.fix-clippy.md` with the evidence
+appendix, idempotent re-promotion, divergence refusal carrying the
+file-authority message, and the terminal-state retirement refusal — all
+through the compiled `rove` binary, not test fixtures.
 
 Fixtures worth noting: the web mock contract test (`product-api-mock.contract.test.ts`)
 enumerates the four procedure routes in `UNMOCKED_PRODUCT_PATHS` because the
