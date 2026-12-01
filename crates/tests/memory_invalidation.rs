@@ -586,6 +586,48 @@ async fn planned_run_never_retransmits_deleted_memory_in_later_steps() {
         "deleted memory reappeared in prompt(s) {contaminated:?} of {} total",
         prompts.len()
     );
+
+    // The step boundary must not multiply the observability event: the
+    // deletion is visible news exactly once — on the turn it happens — while
+    // step 2's re-converged clone is byte-identical visible state, not a
+    // change. The correction notice stays stable rather than oscillating in
+    // and out at every step boundary.
+    let invalidation_events = events
+        .iter()
+        .filter(|event| {
+            matches!(event, StreamEvent::ModelStatus { status, .. } if status == "memory_invalidation")
+        })
+        .count();
+    assert_eq!(
+        invalidation_events, 1,
+        "one deletion is one visible change across the whole run: {events:?}"
+    );
+    let step_two_prompts: Vec<&Vec<rove_models::Message>> = prompts
+        .iter()
+        .skip(1)
+        .filter(|prompt| prompt_contains(prompt, "finish up"))
+        .collect();
+    assert!(
+        !step_two_prompts.is_empty(),
+        "step two must have assembled at least one prompt"
+    );
+    let notices_per_prompt: Vec<usize> = step_two_prompts
+        .iter()
+        .map(|prompt| {
+            prompt
+                .iter()
+                .filter(|message| {
+                    message
+                        .content
+                        .starts_with("Memory correction (operator decision, not an error):")
+                })
+                .count()
+        })
+        .collect();
+    assert!(
+        notices_per_prompt.iter().all(|count| *count == 1),
+        "every step-two prompt carries exactly one stable notice, got {notices_per_prompt:?}"
+    );
 }
 
 /// Delegated subruns receive no automatic recall, but memory content they

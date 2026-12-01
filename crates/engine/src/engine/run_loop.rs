@@ -346,10 +346,9 @@ pub(crate) fn memory_invalidation_message(
 ) -> String {
     let mut facts = Vec::new();
     if report.recall_revoked {
-        facts.push(
-            "automatic memory recall was revoked; the memory section was removed from the prompt"
-                .to_string(),
-        );
+        // Accurate whether or not a memory section existed to remove: the
+        // visible change may be the correction notice alone.
+        facts.push("automatic memory recall was revoked by the operator".to_string());
     } else if report.recall_removed {
         facts.push(
             "all recalled memory topics were removed; the memory section was dropped".to_string(),
@@ -369,7 +368,7 @@ pub(crate) fn memory_invalidation_message(
         ));
     }
     if facts.is_empty() {
-        "memory state changed without prompt impact".to_string()
+        "the memory correction state visible in the prompt changed".to_string()
     } else {
         facts.join("; ")
     }
