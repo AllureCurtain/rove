@@ -108,5 +108,81 @@ completion with no shingle consumption is thereby pinned from both sides.
   records, never re-injected, never in erasure scope.
 - Fragment-edge coverage follows the script-aware margin geometry of the
   temporal stage: multi-word Latin fragment edges still leak, documented.
-- The projection applies to the injected summary text; everything else in
-  the prompt the scan already covers or the doctrine excludes.
+- Independently authored prose that collides with a staged shingle (96+
+  normalized verbatim bytes) redacts permanently with no eviction path:
+  rare by the width argument, accepted because consuming shingles would
+  re-admit verbatim copies forever. Cross-store overlap likewise
+  over-redacts — stores are independent authorities.
+
+## Delta-review response (2026-12-01, adversarial review of 5187814)
+
+The blind review ran live end-to-end probes and found the feature
+incomplete on its mainline path. All seven findings processed; five
+produced code changes, one produced a doctrinal decision with mechanism,
+one was comment debt. Decisions recorded in `docs/decisions.md` under
+"Compaction-erasure delta review".
+
+- **F1 CRITICAL — the `Session summary:` channel bypassed projection
+  entirely** (live-reproduced: redacted and unredacted copies of the same
+  bytes side by side in one prompt). `TaskState.summary` carries the
+  compaction summary verbatim, the resume path prefers it over the
+  session file, and nothing projected that message. Fixed: the pristine
+  text travels in run state beside the working memory it seeded (both
+  loops, plan loop included), and `apply_memory_invalidation` rewrites
+  the prompt-visible message from that pristine every turn — recognized
+  by exact pristine match or the repair's own redaction marker, never by
+  the prefix alone, so impostor instructions survive byte-identically.
+  The channel covers every resumed session, compacted or not, because
+  end-of-run truncated output rides the same field. Regression:
+  `session_summary_redacts_in_place_and_explains_itself`,
+  `session_summary_rewrite_never_touches_impostor_messages`.
+- **F2 — manual compaction fed the raw prior summary (and unprojected
+  history) to the summary model.** Fixed: `compact_resume_state`
+  constructs a capture guard for the one transmission it makes, projects
+  the previous summary through the shingle lens and the replayed history
+  through the invalidation lens with session-only, agent-less visibility
+  (documented: compacted histories span agents; erasure beats
+  availability).
+- **F3 — permanent shingles permanently censored live and independently
+  authored content** (recreation incoherence live-reproduced). Fixed as
+  doctrine: deletion-time coverage filtering never stages windows a
+  surviving confirmed memory already states, and operator attestation
+  (write or confirmation, never machine proposals) evicts the shingles
+  its content covers. Both are position-independent — byte-by-byte
+  coverage exactly like the scan — because generation windows land at
+  arbitrary offsets inside copies; the first delta implementation hashed
+  stride-aligned positions and the regression test caught it missing
+  exactly the tail window. Independent-authorship false positives have no
+  eviction path and are documented as the accepted cost of permanence.
+  Regression: `operator_attestation_evicts_and_live_coverage_filter_skips_shingles`
+  (including machine-candidate non-eviction, confirm-time eviction and
+  re-deletion re-staging), plus the engine-level restore assertion in the
+  F1 test.
+- **F4 — compaction turnover refired the observability event** because
+  the fingerprint hashed the original summary. Fixed: the fingerprint
+  mixes the withdrawn fragment set, namespaced per surface (compact vs
+  session), so reworded prose with the same redactions is no event,
+  lifting fires exactly once, and identical fragments on two surfaces
+  cannot XOR-cancel. Regression:
+  `summary_redaction_fingerprint_tracks_withdrawn_fragments_not_prose`,
+  `summary_fingerprints_are_namespaced_per_surface`.
+- **F5 — the correction notice never mentioned summary redaction** on
+  exactly the path where it is the only visible evidence. Fixed: a
+  summary-redaction fact composes into the notice while redaction is
+  present.
+- **F6 — merge-resolution comment debt** (permanence wording) corrected.
+- **F7 — silent partial shingle loads** now degrade all-or-nothing to
+  identity with a warning instead of enforcing halves.
+
+Validation of the delta (this worktree, same toolchain):
+
+| Suite | Count | Result |
+| --- | --- | --- |
+| `rove-state` full lib | 280 pass, 2 known-fail | pass except `external_commit_guard_*` (macOS `/var` canonicalization, CI-green, unchanged by this delta) |
+| `rove-engine` full lib + contracts | 137 + 14 + 2 + 4 + 1 | pass |
+| memory invalidation tests incl. 6 new | 21 | pass |
+| Integration API suite | 219 | pass |
+| Integration full second suite | 342 | pass |
+| CLI tests (isolated `ROVE_CONFIG_ROOT`) | 197 | pass |
+| Web unit + typecheck | 1265 + tsc | pass |
+| `cargo fmt --all --check` / clippy `-D warnings` | — | clean |

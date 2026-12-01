@@ -397,18 +397,72 @@ fn capture_sqlite_snapshot(
 /// projection then simply does not redact summaries this capture, the same
 /// best-effort posture as every other enforcement read. Shingles are
 /// permanent erasure state, so no job-completion condition filters them.
+/// The load is all-or-nothing: a partial shingle set would redact some
+/// windows while silently leaking others — indistinguishable from success —
+/// so any decode error degrades the whole capture's redaction to identity
+/// with a warning rather than enforcing halves.
 fn load_erasure_shingles(store: &MemoryStore) -> HashSet<String> {
-    let Ok(mut statement) = store
-        .connection
-        .prepare("SELECT DISTINCT hash FROM memory_erasure_shingles")
-    else {
-        return HashSet::new();
+    let load = || -> rusqlite::Result<HashSet<String>> {
+        let mut statement = store
+            .connection
+            .prepare("SELECT DISTINCT hash FROM memory_erasure_shingles")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect()
     };
-    let rows = statement.query_map([], |row| row.get::<_, String>(0));
-    match rows {
-        Ok(rows) => rows.flatten().collect(),
-        Err(_) => HashSet::new(),
+    match load() {
+        Ok(shingles) => shingles,
+        Err(error) => {
+            tracing::warn!(error = %error, "erasure shingle load failed; projection degrades to identity");
+            HashSet::new()
+        }
     }
+}
+
+/// Test-only view of one store's staged shingles: eviction and coverage
+/// regression tests assert through the same projection the engine applies,
+/// never against raw rows.
+#[cfg(test)]
+pub(crate) fn load_erasure_shingles_for_test(store: &MemoryStore) -> HashSet<String> {
+    load_erasure_shingles(store)
+}
+
+/// Project one operational-state text — a session summary, a compaction
+/// input — through the erasure-shingle lens of these stores, outside any
+/// captured snapshot. This is the one-off sibling of the guard's per-turn
+/// projection, for prompt-assembly points with no guard in scope (manual
+/// compaction folds the previous summary into the model call exactly once).
+/// Store or load failure degrades to the identity projection with a warning:
+/// the capture-based enforcement is the same documented best-effort posture,
+/// and a blocked store must never block compaction.
+pub fn project_text_through_erasure_shingles(
+    memory_dir: &Path,
+    user_memory_dir: Option<&Path>,
+    text: &str,
+) -> String {
+    let mut shingles = HashSet::new();
+    for dir in [Some(memory_dir), user_memory_dir].into_iter().flatten() {
+        let enabled = match store::sqlite_memory_enabled(dir) {
+            Ok(enabled) => enabled,
+            Err(error) => {
+                tracing::warn!(error = %error, "memory store probe failed; shingle projection skips it");
+                continue;
+            }
+        };
+        if !enabled {
+            continue;
+        }
+        match MemoryStore::open(dir) {
+            Ok(store) => shingles.extend(load_erasure_shingles(&store)),
+            Err(error) => {
+                tracing::warn!(error = %error, "memory store open failed; shingle projection skips it");
+            }
+        }
+    }
+    if shingles.is_empty() {
+        return text.to_string();
+    }
+    let spans = super::erasure::find_redaction_spans(text, &shingles);
+    super::erasure::apply_redactions(text, &spans)
 }
 
 fn capture_legacy_snapshot(

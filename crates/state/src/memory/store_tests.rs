@@ -1075,6 +1075,134 @@ fn deletion_captures_shingles_and_scrubs_write_time_temporal_fields() {
     assert!(tombstone.supersedes.is_none());
 }
 
+/// Permanent shingles must never become permanent censorship of facts the
+/// operator re-attests: recreation of an overlapping memory evicts the
+/// shingles its own windows cover, the deletion-time coverage filter keeps
+/// windows a surviving confirmed memory already states out of the erasure
+/// set entirely, and machine-authored candidates never evict anything.
+#[test]
+fn operator_attestation_evicts_and_live_coverage_filter_skips_shingles() {
+    let shingle_count = |store: &MemoryStore| -> i64 {
+        store
+            .connection
+            .query_row("SELECT count(*) FROM memory_erasure_shingles", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    // Deletion-time coverage: a window the surviving confirmed memory already
+    // states is never staged — erasing it would censor the live fact.
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    let shared = "use the aurora database for every service in this workspace because it scales horizontally across regions";
+    let victim_text = format!("{shared}, and replication lag must stay under one second");
+    let survivor_text = format!("{shared}, with automated failover across availability zones");
+    store
+        .write_user(topic("victim", &victim_text), true, None)
+        .unwrap();
+    store
+        .write_user(topic("survivor", &survivor_text), true, None)
+        .unwrap();
+    store.delete("victim").unwrap();
+    // Projections of each text through the staged shingles: the survivor's
+    // own statement must survive unredacted, while the victim-unique tail
+    // redacts out of a quote of the victim.
+    let shingles = crate::memory::invalidation::load_erasure_shingles_for_test(&store);
+    let victim_projection = crate::memory::erasure::apply_redactions(
+        &victim_text,
+        &crate::memory::erasure::find_redaction_spans(&victim_text, &shingles),
+    );
+    let survivor_projection = crate::memory::erasure::apply_redactions(
+        &survivor_text,
+        &crate::memory::erasure::find_redaction_spans(&survivor_text, &shingles),
+    );
+    assert!(
+        victim_projection.contains(crate::memory::erasure::REDACTION_MARKER),
+        "the victim's copies still redact: {victim_projection}"
+    );
+    assert!(
+        survivor_projection.contains("scales horizontally"),
+        "the survivor's attested windows were never staged: {survivor_projection}"
+    );
+
+    // Attestation eviction: deletion first, overlapping recreation after —
+    // the recreation evicts every shingle its own windows cover.
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    store
+        .write_user(topic("victim", &victim_text), true, None)
+        .unwrap();
+    store.delete("victim").unwrap();
+    let staged = shingle_count(&store);
+    assert!(staged > 0, "shingles staged at deletion");
+    store
+        .write_user(topic("restated", &survivor_text), true, None)
+        .unwrap();
+    let remaining = shingle_count(&store);
+    assert!(
+        remaining < staged,
+        "re-attestation evicts the covered shingles ({remaining} < {staged})"
+    );
+    let shingles = crate::memory::invalidation::load_erasure_shingles_for_test(&store);
+    let projection = crate::memory::erasure::apply_redactions(
+        &survivor_text,
+        &crate::memory::erasure::find_redaction_spans(&survivor_text, &shingles),
+    );
+    assert_eq!(
+        projection, survivor_text,
+        "the re-attested fact is never censored by the deletion it overlaps"
+    );
+    // Victim-unique shingles survive: the erased tail still redacts.
+    let victim_projection = crate::memory::erasure::apply_redactions(
+        &victim_text,
+        &crate::memory::erasure::find_redaction_spans(&victim_text, &shingles),
+    );
+    assert!(
+        !victim_projection.contains("replication lag"),
+        "victim-unique content still redacts: {victim_projection}"
+    );
+    // Self-healing: deleting the restated memory re-stages its windows.
+    store.delete("restated").unwrap();
+    let restaged = shingle_count(&store);
+    assert!(
+        restaged >= staged,
+        "a second deletion re-stages the windows ({restaged} >= {staged})"
+    );
+
+    // Machine-authored candidates never evict: exclusion lets an overlapping
+    // proposal in, and the shingles must survive untouched until an operator
+    // attests.
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    store
+        .write_user(topic("victim", &victim_text), true, None)
+        .unwrap();
+    store.delete("victim").unwrap();
+    let staged = shingle_count(&store);
+    store
+        .propose(topic("machine-echo", &survivor_text), invocation())
+        .unwrap();
+    assert_eq!(
+        shingle_count(&store),
+        staged,
+        "a machine candidate attests nothing and evicts nothing"
+    );
+    // Operator confirmation of that candidate IS attestation: the covered
+    // shingles lift at the confirm write.
+    let candidate = store.read("machine-echo").unwrap().unwrap();
+    store
+        .write_user(
+            topic("machine-echo", &survivor_text),
+            false,
+            Some(&candidate.updated_at),
+        )
+        .unwrap();
+    assert!(
+        shingle_count(&store) < staged,
+        "operator confirmation evicts what machine admission could not"
+    );
+}
+
 #[test]
 fn history_at_resolves_point_in_time_revisions() {
     let (_temp, directory) = initialized();

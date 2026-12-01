@@ -19,14 +19,21 @@
 //!   same original events and re-derives the same redactions. Nothing needs
 //!   to be undone because nothing was ever written down.
 //!
-//! Deliberate limits, documented in `docs/memory-subsystem.md`: compaction
-//! summaries and session notes are free-text derivations with no attributable
-//! link back to their source topics, so they are out of scope until
-//! derivation-aware erasure lands; probe or snapshot failure degrades to best
-//! effort for that turn rather than dropping memory on a transient error;
-//! and replacing prompt content necessarily ends prefix-cache reuse for the
-//! suffix of that turn — erasure wins over cache warmth because deletion is
-//! the operator's erasure primitive.
+//! Compaction and session summaries are operational state re-injected every
+//! turn, so they project through the same lens at prompt assembly: verbatim
+//! copies of deleted memory redact out of what the model sees while the
+//! stored bytes — trace event, checkpoint, task state — are never mutated.
+//! Re-derivation after crash or resume replays the same originals to the
+//! same redactions.
+//!
+//! Deliberate limits, documented in `docs/memory-subsystem.md`: session
+//! notes and assistant prose are free-text derivations covered by the
+//! erasure scan and the withdrawal notice rather than this projection;
+//! probe or snapshot failure degrades to best effort for that turn rather
+//! than dropping memory on a transient error; and replacing prompt content
+//! necessarily ends prefix-cache reuse for the suffix of that turn —
+//! erasure wins over cache warmth because deletion is the operator's
+//! erasure primitive.
 
 use std::path::PathBuf;
 
@@ -108,10 +115,12 @@ pub struct ActiveMemoryGuard {
     /// (generation, summary-hash) is a sound cache key for summary
     /// projection: a stale generation means re-scan, never reuse.
     capture_generation: u64,
-    /// Cache of the last projected compaction summary: (generation,
-    /// summary-hash) → redacted text. In steady state the key is stable and
-    /// the byte-scan costs nothing per turn.
-    projected_summary_cache: Option<(u64, u64, String)>,
+    /// Cache of projected summaries: (generation, summary-hash) → redacted
+    /// text. A run projects at most two distinct texts per turn — the
+    /// compaction summary and the session summary — so the cache is bounded
+    /// and reset when full rather than evicting a live entry. In steady
+    /// state the keys are stable and the byte-scan costs nothing per turn.
+    projected_summary_cache: std::collections::HashMap<(u64, u64), String>,
 }
 
 /// The memory-invalidatable state a prompt converges to: what the repair
@@ -166,7 +175,7 @@ impl ActiveMemoryGuard {
             last_visible: None,
             last_redaction_fingerprint: 0,
             capture_generation: 0,
-            projected_summary_cache: None,
+            projected_summary_cache: std::collections::HashMap::new(),
         };
         guard.capture();
         guard
@@ -220,33 +229,33 @@ impl ActiveMemoryGuard {
         }
     }
 
-    /// Project a compaction summary through the erasure-shingle lens:
-    /// verbatim copies of deleted memory redact out of the text the model
-    /// is about to see, while the stored summary — trace event and
-    /// checkpoint alike — is never mutated. This is the same
-    /// content-recognition mechanism the erasure scan applies to session
-    /// notes, projected rather than written because summaries are
-    /// operational state re-injected every turn: rewriting the checkpoint
-    /// copy would be undone by any trace-driven recovery, and rewriting the
-    /// trace violates the immutability doctrine the rest of this subsystem
-    /// stands on. Re-derivation after crash or resume replays the same
-    /// original summary and re-derives the same redactions, exactly like
-    /// the history projection. Cost is zero in steady state: the cache key
-    /// (capture generation, summary content hash) is stable, and shingles
-    /// change only with captures — deletion bumps the content epoch, which
-    /// the probe already watches.
-    pub fn project_compact_summary(&mut self, summary: &str) -> String {
+    /// Project an operational-state summary — compaction or session —
+    /// through the erasure-shingle lens: verbatim copies of deleted memory
+    /// redact out of the text the model is about to see, while the stored
+    /// summary — trace event, checkpoint or task state alike — is never
+    /// mutated. This is the same content-recognition mechanism the erasure
+    /// scan applies to session notes, projected rather than written because
+    /// summaries are operational state re-injected every turn: rewriting
+    /// the checkpoint copy would be undone by any trace-driven recovery,
+    /// and rewriting the trace violates the immutability doctrine the rest
+    /// of this subsystem stands on. Re-derivation after crash or resume
+    /// replays the same original summary and re-derives the same
+    /// redactions, exactly like the history projection. Cost is zero in
+    /// steady state: the cache key (capture generation, summary content
+    /// hash) is stable, and shingles change only with captures — deletion
+    /// bumps the content epoch, which the probe already watches.
+    pub fn project_summary_text(&mut self, summary: &str) -> String {
         let generation = self.capture_generation;
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
         let mut hasher = DefaultHasher::new();
         summary.hash(&mut hasher);
         let summary_hash = hasher.finish();
-        if let Some((cached_generation, cached_hash, cached_text)) = &self.projected_summary_cache
-            && *cached_generation == generation
-            && *cached_hash == summary_hash
+        if let Some(cached) = self
+            .projected_summary_cache
+            .get(&(generation, summary_hash))
         {
-            return cached_text.clone();
+            return cached.clone();
         }
         let projected = match self.snapshot.as_ref() {
             Some(snapshot) if !snapshot.erasure_shingles.is_empty() => {
@@ -258,8 +267,37 @@ impl ActiveMemoryGuard {
             }
             _ => summary.to_string(),
         };
-        self.projected_summary_cache = Some((generation, summary_hash, projected.clone()));
+        if self.projected_summary_cache.len() >= 8 {
+            self.projected_summary_cache.clear();
+        }
+        self.projected_summary_cache
+            .insert((generation, summary_hash), projected.clone());
         projected
+    }
+
+    /// The verbatim fragments of `summary` the current shingle set would
+    /// redact, sorted for order independence. This is the observability
+    /// identity of a summary redaction: what was withdrawn, not what the
+    /// summary happens to say around it — so a compaction that rewords the
+    /// surviving prose while redacting the same spans is no event, while one
+    /// that stops quoting (or starts quoting something else deleted) is the
+    /// visible change it genuinely is.
+    pub fn summary_redacted_fragments(&self, summary: &str) -> Vec<String> {
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return Vec::new();
+        };
+        if snapshot.erasure_shingles.is_empty() {
+            return Vec::new();
+        }
+        let spans =
+            rove_state::memory::erasure::find_redaction_spans(summary, &snapshot.erasure_shingles);
+        let mut fragments: Vec<String> = spans
+            .iter()
+            .filter_map(|(start, end)| summary.get(*start..*end).map(str::to_string))
+            .collect();
+        fragments.sort();
+        fragments.dedup();
+        fragments
     }
 
     pub fn snapshot(&self) -> Option<&MemorySnapshot> {
@@ -369,6 +407,7 @@ fn correction_notice(
     retrieval_allowed: bool,
     withdrawal_latched: bool,
     redacted_tool_results: usize,
+    summary_redacted: bool,
 ) -> Option<String> {
     let mut facts = Vec::new();
     if !recall_allowed {
@@ -381,6 +420,9 @@ fn correction_notice(
         facts.push("memory retrieval is revoked; memory content quoted in earlier tool results is redacted and must not be used");
     } else if redacted_tool_results > 0 {
         facts.push("some memory content quoted in earlier tool results is redacted because its topic was deleted; it must not be used");
+    }
+    if summary_redacted {
+        facts.push("a session or compaction summary carries redacted spans of deleted memory; that content was withdrawn and must not be used");
     }
     if facts.is_empty() {
         return None;
@@ -573,13 +615,36 @@ pub fn apply_memory_invalidation(
     working_memory: &mut Vec<Message>,
     histories: &[&[Message]],
     compact_summary: Option<&str>,
+    session_summary: Option<&str>,
 ) -> InvalidationApplication {
     guard.poll();
-    // The summary projection runs before the snapshot borrow below:
+    // The summary projections run before the snapshot borrow below:
     // shingles move only with captures, so a projection taken at the top of
     // the turn describes the same state the histories project against.
     let projected_compact_summary =
-        compact_summary.map(|summary| guard.project_compact_summary(summary));
+        compact_summary.map(|summary| guard.project_summary_text(summary));
+    let projected_session_summary =
+        session_summary.map(|summary| guard.project_summary_text(summary));
+    // The observability identity of a summary redaction is the set of
+    // fragments withdrawn — not the summary text around them: a compaction
+    // that rewords surviving prose while redacting the same spans is no
+    // event, while one that starts or stops quoting deleted content is the
+    // visible change it genuinely is. Surface tags mix in so the same
+    // fragment redacted in both summaries cannot XOR-cancel against itself.
+    let compact_fragments = compact_summary.map(|summary| {
+        guard
+            .summary_redacted_fragments(summary)
+            .into_iter()
+            .map(|fragment| format!("compact-summary:{fragment}"))
+            .collect::<Vec<_>>()
+    });
+    let session_fragments = session_summary.map(|summary| {
+        guard
+            .summary_redacted_fragments(summary)
+            .into_iter()
+            .map(|fragment| format!("session-summary:{fragment}"))
+            .collect::<Vec<_>>()
+    });
     let mut application = InvalidationApplication {
         projected_histories: Vec::new(),
         projected_compact_summary,
@@ -594,17 +659,52 @@ pub fn apply_memory_invalidation(
         return application;
     };
     project_histories(snapshot, histories, &mut application);
-    if let (Some(original), Some(projected)) = (
-        compact_summary,
-        application.projected_compact_summary.as_ref(),
-    ) && projected != original
+    if let Some(fragments) = compact_fragments.as_ref()
+        && !fragments.is_empty()
     {
         application.report.summary_redacted = true;
-        // Fingerprinted by the ORIGINAL summary like every other redaction:
-        // steady state is a constant fingerprint — the event fires once on
-        // the change edge, not on every turn the redaction exists.
-        application.redaction_fingerprint =
-            redaction_fingerprint_mix(application.redaction_fingerprint, original);
+        for fragment in fragments {
+            application.redaction_fingerprint =
+                redaction_fingerprint_mix(application.redaction_fingerprint, fragment);
+        }
+    }
+    // The session summary is the one summary surface with no pristine copy
+    // anywhere in the prompt pipeline: it enters working memory once at run
+    // start (from the resumed task state or the session-notes file) and the
+    // raw text sits in the system message from then on. The caller carries
+    // the pristine text in run state and passes it every turn; the rewrite
+    // projects THAT, never the already-written message, so the projection
+    // re-derives exactly like the compaction path. Recognition is
+    // deliberately conservative — exact pristine match, or the redaction
+    // marker this subsystem itself writes — so an impostor instruction or an
+    // operator-authored note that merely shares the prefix is never
+    // rewritten in place of the real summary.
+    if let (Some(pristine), Some(projected)) = (session_summary, projected_session_summary.as_ref())
+    {
+        let pristine_message = format!("Session summary: {pristine}");
+        let projected_message = format!("Session summary: {projected}");
+        if let Some(fragments) = session_fragments.as_ref()
+            && !fragments.is_empty()
+        {
+            application.report.summary_redacted = true;
+            for fragment in fragments {
+                application.redaction_fingerprint =
+                    redaction_fingerprint_mix(application.redaction_fingerprint, fragment);
+            }
+        }
+        for message in working_memory.iter_mut() {
+            if message.role != rove_models::Role::System {
+                continue;
+            }
+            let recognized = message.content == pristine_message
+                || (message.content.starts_with("Session summary: ")
+                    && message
+                        .content
+                        .contains(rove_state::memory::erasure::REDACTION_MARKER));
+            if recognized && message.content != projected_message {
+                message.content = projected_message.clone();
+            }
+        }
     }
     // The repair is unconditional, not gated on probe state. Working memory
     // is the caller's copy — a planned step clones the plan loop's original,
@@ -683,6 +783,7 @@ pub fn apply_memory_invalidation(
         retrieval_allowed,
         guard.withdrawal_latched,
         application.report.redacted_tool_results,
+        application.report.summary_redacted,
     );
     let existing: Vec<&String> = working_memory
         .iter()
@@ -1008,35 +1109,35 @@ mod tests {
         // Revoked recall is a current fact: it persists exactly as long as
         // the grant is off.
         let notice =
-            correction_notice(false, true, false, 0).expect("a withdrawal explains itself");
+            correction_notice(false, true, false, 0, false).expect("a withdrawal explains itself");
         assert!(notice.contains("recall is revoked"), "{notice}");
         assert!(notice.starts_with(CORRECTION_NOTICE_PREFIX));
 
         // The latched withdrawal caveat is a standing fact: it composes
         // identically on every turn after the withdrawal, which is exactly
         // what keeps the notice stable across step boundaries.
-        let notice = correction_notice(true, true, true, 0).unwrap();
+        let notice = correction_notice(true, true, true, 0, false).unwrap();
         assert!(notice.contains("withdrawn or superseded"), "{notice}");
         assert_eq!(
             notice,
-            correction_notice(true, true, true, 0).unwrap(),
+            correction_notice(true, true, true, 0, false).unwrap(),
             "the standing caveat is byte-stable turn over turn"
         );
 
         // Redactions persist exactly as long as they exist in the projection.
-        let notice = correction_notice(true, true, false, 2).unwrap();
+        let notice = correction_notice(true, true, false, 2, false).unwrap();
         assert!(notice.contains("redacted"), "{notice}");
         assert!(notice.contains("deleted"), "{notice}");
 
         // Revoked retrieval with visible redactions names both facts.
-        let notice = correction_notice(true, false, false, 1).unwrap();
+        let notice = correction_notice(true, false, false, 1, false).unwrap();
         assert!(notice.contains("retrieval is revoked"), "{notice}");
         // Revoked retrieval with nothing redacted narrates nothing: there is
         // no quoted content to warn about.
-        assert!(correction_notice(true, false, false, 0).is_none());
+        assert!(correction_notice(true, false, false, 0, false).is_none());
 
         // A healthy snapshot in steady state produces no notice.
-        assert!(correction_notice(true, true, false, 0).is_none());
+        assert!(correction_notice(true, true, false, 0, false).is_none());
     }
 
     /// A revocation followed by a re-grant must not leave the stale "recall
@@ -1083,7 +1184,7 @@ mod tests {
             ActiveMemoryGuard::new(memory_dir.clone(), "database", 8, Default::default(), None);
         let mut working: Vec<Message> = Vec::new();
         // First turn: recall is granted, the section injects, no notice.
-        let application = apply_memory_invalidation(&mut guard, &mut working, &[], None);
+        let application = apply_memory_invalidation(&mut guard, &mut working, &[], None, None);
         assert!(
             application.report.recall_updated,
             "injection reports an update"
@@ -1108,7 +1209,7 @@ mod tests {
                 .set_permissions(revision, false, true, true, None, None)
                 .unwrap();
         }
-        let application = apply_memory_invalidation(&mut guard, &mut working, &[], None);
+        let application = apply_memory_invalidation(&mut guard, &mut working, &[], None, None);
         assert!(application.report.recall_revoked);
         let notices = working
             .iter()
@@ -1132,7 +1233,7 @@ mod tests {
                 .set_permissions(revision, true, true, true, None, None)
                 .unwrap();
         }
-        let application = apply_memory_invalidation(&mut guard, &mut working, &[], None);
+        let application = apply_memory_invalidation(&mut guard, &mut working, &[], None, None);
         assert!(application.report.recall_updated, "re-grant re-injects");
         assert!(
             !working
@@ -1145,7 +1246,7 @@ mod tests {
         // Steady state: no further change means no further notice churn and
         // the memory section stays byte-identical.
         let before: Vec<String> = working.iter().map(|m| m.content.clone()).collect();
-        let application = apply_memory_invalidation(&mut guard, &mut working, &[], None);
+        let application = apply_memory_invalidation(&mut guard, &mut working, &[], None, None);
         assert!(!application.repaired, "steady state repairs nothing");
         let after: Vec<String> = working.iter().map(|m| m.content.clone()).collect();
         assert_eq!(before, after, "steady state is byte-identical");
@@ -1213,7 +1314,7 @@ mod tests {
                 message
             },
         ];
-        let first = apply_memory_invalidation(&mut guard, &mut working, &[&history], None);
+        let first = apply_memory_invalidation(&mut guard, &mut working, &[&history], None, None);
         assert_eq!(first.report.redacted_tool_results, 0, "live and granted");
         assert!(
             !working
@@ -1230,7 +1331,7 @@ mod tests {
                 .set_permissions(revision, true, false, true, None, None)
                 .unwrap();
         }
-        let revoked = apply_memory_invalidation(&mut guard, &mut working, &[&history], None);
+        let revoked = apply_memory_invalidation(&mut guard, &mut working, &[&history], None, None);
         assert_eq!(revoked.report.redacted_tool_results, 1);
         assert!(
             working
@@ -1241,7 +1342,8 @@ mod tests {
         // Steady state under revocation: the notice stays exactly once, and
         // the observability signal goes quiet — redaction re-derived every
         // turn is not a change.
-        let application = apply_memory_invalidation(&mut guard, &mut working, &[&history], None);
+        let application =
+            apply_memory_invalidation(&mut guard, &mut working, &[&history], None, None);
         assert!(!application.repaired, "steady redaction state is not news");
         let notices = working
             .iter()
@@ -1259,7 +1361,8 @@ mod tests {
                 .set_permissions(revision, true, true, true, None, None)
                 .unwrap();
         }
-        let application = apply_memory_invalidation(&mut guard, &mut working, &[&history], None);
+        let application =
+            apply_memory_invalidation(&mut guard, &mut working, &[&history], None, None);
         assert_eq!(application.report.redacted_tool_results, 0);
         assert!(
             !working
@@ -1318,7 +1421,7 @@ mod tests {
         let mut guard =
             ActiveMemoryGuard::new(memory_dir.clone(), "database", 8, Default::default(), None);
         let mut plan_loop_original: Vec<Message> = Vec::new();
-        apply_memory_invalidation(&mut guard, &mut plan_loop_original, &[], None);
+        apply_memory_invalidation(&mut guard, &mut plan_loop_original, &[], None, None);
         assert!(
             plan_loop_original
                 .iter()
@@ -1329,13 +1432,13 @@ mod tests {
         // Step 1 clones the original. Mid-step, the operator deletes the
         // topic; the deletion turn fires exactly one event.
         let mut step1 = plan_loop_original.clone();
-        let application = apply_memory_invalidation(&mut guard, &mut step1, &[], None);
+        let application = apply_memory_invalidation(&mut guard, &mut step1, &[], None, None);
         assert!(!application.repaired, "steady state before the deletion");
         {
             let mut store = MemoryStore::open(&memory_dir).unwrap();
             assert!(store.delete("database-rules").unwrap());
         }
-        let deletion_turn = apply_memory_invalidation(&mut guard, &mut step1, &[], None);
+        let deletion_turn = apply_memory_invalidation(&mut guard, &mut step1, &[], None, None);
         assert!(deletion_turn.repaired, "the deletion IS visible news");
         assert!(deletion_turn.report.recall_removed);
         assert!(
@@ -1357,7 +1460,7 @@ mod tests {
         // Later turns of step 1: the caveat persists unchanged — it no
         // longer expires after one turn, because prose quotations of the
         // withdrawn content stay visible for the rest of the run.
-        let steady = apply_memory_invalidation(&mut guard, &mut step1, &[], None);
+        let steady = apply_memory_invalidation(&mut guard, &mut step1, &[], None, None);
         assert!(!steady.repaired, "no flap inside the step");
         assert!(
             step1.iter().any(|m| m.content == notices[0]),
@@ -1373,7 +1476,7 @@ mod tests {
             step2.iter().any(|m| m.content.contains("Aurora")),
             "the clone really is unrepaired"
         );
-        let boundary = apply_memory_invalidation(&mut guard, &mut step2, &[], None);
+        let boundary = apply_memory_invalidation(&mut guard, &mut step2, &[], None, None);
         assert!(
             !boundary.repaired,
             "re-converging a fresh clone is not visible news"
@@ -1394,7 +1497,7 @@ mod tests {
         );
         // And it stays quiet for the rest of step 2 — the old design
         // re-fired the notice in every step for the rest of the run.
-        let quiet = apply_memory_invalidation(&mut guard, &mut step2, &[], None);
+        let quiet = apply_memory_invalidation(&mut guard, &mut step2, &[], None, None);
         assert!(!quiet.repaired, "no oscillation inside step 2 either");
     }
 
@@ -1497,7 +1600,7 @@ mod tests {
         let mut guard =
             ActiveMemoryGuard::new(memory_dir.clone(), "database", 8, Default::default(), None);
         let mut working: Vec<Message> = Vec::new();
-        apply_memory_invalidation(&mut guard, &mut working, &[], None);
+        apply_memory_invalidation(&mut guard, &mut working, &[], None, None);
         assert!(working.iter().any(|m| m.content.contains("aurora")));
 
         // Additive: a second matching topic joins the recall — the section
@@ -1513,7 +1616,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        let additive = apply_memory_invalidation(&mut guard, &mut working, &[], None);
+        let additive = apply_memory_invalidation(&mut guard, &mut working, &[], None, None);
         assert!(
             additive.report.recall_updated,
             "the additive join is a refresh"
@@ -1538,7 +1641,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        apply_memory_invalidation(&mut guard, &mut working, &[], None);
+        apply_memory_invalidation(&mut guard, &mut working, &[], None, None);
         let caveats: Vec<String> = working
             .iter()
             .filter(|m| m.content.starts_with(CORRECTION_NOTICE_PREFIX))
@@ -1550,7 +1653,7 @@ mod tests {
             "the destructive refresh is a withdrawal: {}",
             caveats[0]
         );
-        let steady = apply_memory_invalidation(&mut guard, &mut working, &[], None);
+        let steady = apply_memory_invalidation(&mut guard, &mut working, &[], None, None);
         assert!(!steady.repaired, "the latched caveat is steady state");
         assert!(
             working.iter().any(|m| m.content == caveats[0]),
@@ -1655,7 +1758,7 @@ mod tests {
         let mut working: Vec<Message> = Vec::new();
         let summary = quoting_summary();
         // Turn before the deletion: nothing redacts — the memory is alive.
-        let before = apply_memory_invalidation(&mut guard, &mut working, &[], Some(&summary));
+        let before = apply_memory_invalidation(&mut guard, &mut working, &[], Some(&summary), None);
         assert_eq!(
             before.projected_compact_summary.as_deref(),
             Some(summary.as_str()),
@@ -1669,7 +1772,7 @@ mod tests {
             let mut store = rove_state::memory::store::MemoryStore::open(&memory_dir).unwrap();
             store.delete("database-rules").unwrap();
         }
-        let after = apply_memory_invalidation(&mut guard, &mut working, &[], Some(&summary));
+        let after = apply_memory_invalidation(&mut guard, &mut working, &[], Some(&summary), None);
         let projected = after
             .projected_compact_summary
             .expect("the summary projects every turn");
@@ -1710,8 +1813,8 @@ mod tests {
             ActiveMemoryGuard::new(memory_dir.clone(), "database", 8, Default::default(), None);
         let mut working: Vec<Message> = Vec::new();
         let summary = quoting_summary();
-        let first = apply_memory_invalidation(&mut guard, &mut working, &[], Some(&summary));
-        let second = apply_memory_invalidation(&mut guard, &mut working, &[], Some(&summary));
+        let first = apply_memory_invalidation(&mut guard, &mut working, &[], Some(&summary), None);
+        let second = apply_memory_invalidation(&mut guard, &mut working, &[], Some(&summary), None);
         assert_eq!(
             first.projected_compact_summary, second.projected_compact_summary,
             "steady-state projection is byte-identical"
@@ -1736,7 +1839,8 @@ mod tests {
         let mut first_guard =
             ActiveMemoryGuard::new(memory_dir.clone(), "database", 8, Default::default(), None);
         let mut working: Vec<Message> = Vec::new();
-        let first = apply_memory_invalidation(&mut first_guard, &mut working, &[], Some(&summary));
+        let first =
+            apply_memory_invalidation(&mut first_guard, &mut working, &[], Some(&summary), None);
         drop(first_guard);
         let mut resumed_guard =
             ActiveMemoryGuard::new(memory_dir.clone(), "database", 8, Default::default(), None);
@@ -1746,6 +1850,7 @@ mod tests {
             &mut working_resumed,
             &[],
             Some(&summary),
+            None,
         );
         assert_eq!(
             first.projected_compact_summary, resumed.projected_compact_summary,
@@ -1763,7 +1868,8 @@ mod tests {
             ActiveMemoryGuard::new(memory_dir.clone(), "database", 8, Default::default(), None);
         let mut working: Vec<Message> = Vec::new();
         let summary = quoting_summary();
-        let application = apply_memory_invalidation(&mut guard, &mut working, &[], Some(&summary));
+        let application =
+            apply_memory_invalidation(&mut guard, &mut working, &[], Some(&summary), None);
         assert_eq!(
             application.projected_compact_summary.as_deref(),
             Some(summary.as_str()),
@@ -1791,5 +1897,221 @@ mod tests {
         ];
         let dead = snapshot(&[], true, false);
         assert!(project_history_through_invalidation(&history, &dead).is_none());
+    }
+
+    /// The resumed-session channel: the compaction summary bytes persisted
+    /// into `TaskState.summary` re-enter working memory as a `Session
+    /// summary:` system message. Deletion must redact the verbatim copy out
+    /// of that message in place — this is the channel the compaction-summary
+    /// injection alone cannot reach, because the injected copy inside
+    /// working memory is the only thing the model ever sees.
+    #[test]
+    fn session_summary_redacts_in_place_and_explains_itself() {
+        let (_temp, memory_dir) = provisioned_memory_store();
+        let mut guard =
+            ActiveMemoryGuard::new(memory_dir.clone(), "database", 8, Default::default(), None);
+        let summary = quoting_summary();
+        let mut working = vec![
+            Message::system("agent instructions"),
+            Message::system(format!("Session summary: {summary}")),
+        ];
+        // Before the deletion: nothing changes, nothing fires.
+        let before = apply_memory_invalidation(&mut guard, &mut working, &[], None, Some(&summary));
+        assert!(!before.report.summary_redacted);
+        assert!(
+            working[1].content.contains("scales horizontally"),
+            "a live memory's copies are never redacted: {:?}",
+            working[1].content
+        );
+        // Delete: the next turn redacts the copy inside the session-summary
+        // message in place, and the correction notice explains it — the
+        // deleted topic is gone from recall, so the notice is the only
+        // explanation the model receives.
+        {
+            let mut store = rove_state::memory::store::MemoryStore::open(&memory_dir).unwrap();
+            store.delete("database-rules").unwrap();
+        }
+        let after = apply_memory_invalidation(&mut guard, &mut working, &[], None, Some(&summary));
+        assert!(after.report.summary_redacted);
+        assert!(
+            !working[1].content.contains("scales horizontally"),
+            "the verbatim copy is gone from the message: {:?}",
+            working[1].content
+        );
+        assert!(
+            working[1]
+                .content
+                .contains(rove_state::memory::erasure::REDACTION_MARKER),
+            "the redaction marker sits where the copy was: {:?}",
+            working[1].content
+        );
+        assert!(
+            working[1].content.contains("terse output"),
+            "unrelated summary prose survives: {:?}",
+            working[1].content
+        );
+        assert!(
+            working
+                .iter()
+                .any(|m| m.content.starts_with(CORRECTION_NOTICE_PREFIX)
+                    && m.content.contains("summary carries redacted spans")),
+            "the notice explains the redacted summary: {working:?}"
+        );
+        // Steady state: the redacted shape converges byte-identically and
+        // the observability gate stays quiet.
+        let steady = apply_memory_invalidation(&mut guard, &mut working, &[], None, Some(&summary));
+        assert!(!steady.repaired, "steady redaction is not news");
+        // Operator re-attestation: recreating the fact evicts the shingles
+        // its windows cover, and the very next turn restores the live copy —
+        // permanent shingles must never permanently censor what the operator
+        // restated.
+        {
+            use rove_state::memory::durable::{MemoryScope, MemoryType};
+            use rove_state::memory::management::ManagedMemoryTopicWrite;
+            let mut store = rove_state::memory::store::MemoryStore::open(&memory_dir).unwrap();
+            store
+                .write_user(
+                    ManagedMemoryTopicWrite {
+                        slug: "database-rules-restated".into(),
+                        title: "Database rules".into(),
+                        memory_type: MemoryType::Project,
+                        scope: MemoryScope::Project,
+                        confidence: 0.95,
+                        description: String::new(),
+                        content: format!("{MEMORY_COPY}, restated after review"),
+                        supersedes: None,
+                        valid_from: None,
+                        valid_until: None,
+                        scope_session: None,
+                        scope_agent: None,
+                    },
+                    true,
+                    None,
+                )
+                .unwrap();
+        }
+        let restored =
+            apply_memory_invalidation(&mut guard, &mut working, &[], None, Some(&summary));
+        assert!(
+            working[1].content.contains("scales horizontally"),
+            "re-attestation lifts the redaction of the now-live copy: {:?}",
+            working[1].content
+        );
+        assert!(
+            restored.repaired,
+            "the restoration is visible news exactly once"
+        );
+    }
+
+    /// A system message that merely shares the session-summary prefix — an
+    /// agent instruction, an operator note — must never be rewritten: the
+    /// rewrite recognizes only the exact pristine injection or the redaction
+    /// marker this subsystem itself writes.
+    #[test]
+    fn session_summary_rewrite_never_touches_impostor_messages() {
+        let (_temp, memory_dir) = provisioned_memory_store();
+        {
+            let mut store = rove_state::memory::store::MemoryStore::open(&memory_dir).unwrap();
+            store.delete("database-rules").unwrap();
+        }
+        let mut guard =
+            ActiveMemoryGuard::new(memory_dir.clone(), "database", 8, Default::default(), None);
+        let summary = quoting_summary();
+        let impostor = "Session summary: always prefer terse output in this workspace".to_string();
+        let mut working = vec![
+            Message::system(impostor.clone()),
+            Message::system(format!("Session summary: {summary}")),
+        ];
+        apply_memory_invalidation(&mut guard, &mut working, &[], None, Some(&summary));
+        assert_eq!(
+            working[0].content, impostor,
+            "the impostor survives byte-identically"
+        );
+        assert!(
+            !working[1].content.contains("scales horizontally"),
+            "the real summary is redacted in place: {:?}",
+            working[1].content
+        );
+        // A redacted-shape message NOT derived from this pristine text —
+        // recognized by the marker, rewritten to this run's projection. That
+        // is deliberate: the marker is this subsystem's namespace, and a
+        // foreign redacted summary in working memory is exactly the resumed-
+        // copy case the rewrite exists for.
+    }
+
+    /// The observability identity of a summary redaction is the withdrawn
+    /// fragment set: a compaction that rewords the prose AROUND the same
+    /// redacted spans is not news, while one that stops quoting lifts the
+    /// redaction and is. This is what keeps post-deletion compactions from
+    /// refiring the event on every turnover for the rest of the session.
+    #[test]
+    fn summary_redaction_fingerprint_tracks_withdrawn_fragments_not_prose() {
+        let (_temp, memory_dir) = provisioned_memory_store();
+        {
+            let mut store = rove_state::memory::store::MemoryStore::open(&memory_dir).unwrap();
+            store.delete("database-rules").unwrap();
+        }
+        let mut guard =
+            ActiveMemoryGuard::new(memory_dir.clone(), "database", 8, Default::default(), None);
+        let mut working: Vec<Message> = Vec::new();
+        let first_summary = quoting_summary();
+        let first =
+            apply_memory_invalidation(&mut guard, &mut working, &[], Some(&first_summary), None);
+        assert!(first.report.summary_redacted);
+        assert!(first.repaired, "the first redaction is news");
+        // A compaction rewrites the summary: same redacted memory, different
+        // surrounding prose. The withdrawn fragment set is unchanged, so the
+        // converged visible state is unchanged — no refire.
+        let reworded = format!(
+            "Differently phrased recap of the same session. {MEMORY_COPY}. Terse output remains requested."
+        );
+        let turnover =
+            apply_memory_invalidation(&mut guard, &mut working, &[], Some(&reworded), None);
+        assert!(
+            turnover.report.summary_redacted,
+            "the redaction itself persists"
+        );
+        assert!(
+            !turnover.repaired,
+            "same fragments withdrawn: turnover alone is not news"
+        );
+        let quiet = apply_memory_invalidation(&mut guard, &mut working, &[], Some(&reworded), None);
+        assert!(!quiet.repaired, "steady state stays quiet");
+        // A compaction that stops quoting lifts the redaction: the fragment
+        // set empties, which IS a visible change exactly once.
+        let clean = "A summary with no memory copies at all.".to_string();
+        let lifted = apply_memory_invalidation(&mut guard, &mut working, &[], Some(&clean), None);
+        assert!(!lifted.report.summary_redacted);
+        assert!(lifted.repaired, "the lifting is visible news exactly once");
+        let settled = apply_memory_invalidation(&mut guard, &mut working, &[], Some(&clean), None);
+        assert!(!settled.repaired, "and then quiet again");
+    }
+
+    /// The compaction summary fingerprinted by fragments still mixes per
+    /// surface: the same fragment redacted in the session summary and the
+    /// compaction summary cannot cancel itself out of the fingerprint.
+    #[test]
+    fn summary_fingerprints_are_namespaced_per_surface() {
+        let (_temp, memory_dir) = provisioned_memory_store();
+        {
+            let mut store = rove_state::memory::store::MemoryStore::open(&memory_dir).unwrap();
+            store.delete("database-rules").unwrap();
+        }
+        let mut guard =
+            ActiveMemoryGuard::new(memory_dir.clone(), "database", 8, Default::default(), None);
+        let mut working: Vec<Message> = Vec::new();
+        let summary = quoting_summary();
+        let both = apply_memory_invalidation(
+            &mut guard,
+            &mut working,
+            &[],
+            Some(&summary),
+            Some(&summary),
+        );
+        assert!(both.report.summary_redacted);
+        assert_ne!(
+            both.redaction_fingerprint, 0,
+            "identical fragments on two surfaces must not cancel"
+        );
     }
 }

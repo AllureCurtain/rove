@@ -564,9 +564,46 @@ impl Engine {
             ));
         }
 
+        // Manual compaction transmits the compacted input to the summary
+        // model exactly once, and whatever it transmits can be re-copied into
+        // the new summary — so the erasure projection that the in-run
+        // compaction path applies per turn must hold here too, or the manual
+        // path would be the one channel where deleted memory still reaches a
+        // model. Both halves project: the previous summary through the
+        // erasure-shingle lens (it is operational state, projected never
+        // mutated), and the replayed history through the same invalidation
+        // lens the live loops apply (tool results quoting dead topics are
+        // withdrawn content, whoever reads them). Visibility is session-only
+        // and agent-less: a compacted history can span runs and agents, no
+        // single agent identity is authoritative for it, and a scoped-away
+        // memory reading as dead over-redacts — the erasure-beats-
+        // availability tiebreak this subsystem takes everywhere. Capture
+        // failure degrades to the identity projection, the documented
+        // best-effort posture.
+        let mut guard = crate::context::memory_invalidation::ActiveMemoryGuard::new(
+            self.memory_paths.durable_dir.clone(),
+            &state.goal,
+            self.memory_paths.recall_limit,
+            rove_state::memory::durable::ScopeVisibility {
+                session_id: Some(state.session_id.to_string()),
+                agent: None,
+                unrestricted: false,
+            },
+            self.memory_paths.user_durable_dir.clone(),
+        );
+        let history = match guard.snapshot() {
+            Some(snapshot) => {
+                crate::context::memory_invalidation::project_history_through_invalidation(
+                    &history, snapshot,
+                )
+                .map(|(projected, _, _)| projected)
+                .unwrap_or(history)
+            }
+            None => history,
+        };
         let mut compacted = Vec::with_capacity(history.len() + 1);
         if let Some(previous) = previous.as_ref() {
-            compacted.push(Message::assistant(previous.clone()));
+            compacted.push(Message::assistant(guard.project_summary_text(previous)));
         }
         compacted.extend(history);
 
@@ -1196,9 +1233,15 @@ impl Engine {
                 if let Some(index) = prompt_memory.durable_index {
                     working_memory.push(durable_memory_message(&index));
                 }
-                if let Some(summary) = prompt_memory.session_summary {
-                    working_memory.push(session_summary_message(&summary));
+                if let Some(summary) = prompt_memory.session_summary.as_deref() {
+                    working_memory.push(session_summary_message(summary));
                 }
+                // The pristine session summary travels beside the working
+                // memory it was injected into: the invalidation projection
+                // rewrites the prompt-visible copy per turn, so the original
+                // text must never be re-read back out of the message it
+                // already redacted.
+                let pristine_session_summary = prompt_memory.session_summary;
                 let step: u32 = resume_checkpoint
                     .map(|checkpoint| checkpoint.last_step)
                     .or_else(|| resume_state.as_ref().map(|state| state.step))
@@ -1317,6 +1360,7 @@ impl Engine {
                             content_blocks: content_blocks.clone(),
                             working_memory,
                             compact_summary,
+                            session_summary: pristine_session_summary.clone(),
                             history,
                             plan,
                             step_ledger: resume_state
@@ -1334,6 +1378,7 @@ impl Engine {
                             content_blocks,
                             working_memory,
                             compact_summary,
+                            session_summary: pristine_session_summary,
                             history,
                             step: budget_step,
                             execution_lifecycle,

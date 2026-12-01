@@ -649,6 +649,30 @@ impl MemoryStore {
         )
         .map_err(database_error)?;
         insert_record(&tx, &record)?;
+        // Operator-attested re-creation lifts the erasure shingles its own
+        // windows cover. Permanent shingles without this eviction would
+        // censor the RE-ATTESTED fact — now legitimately live content — out
+        // of every summary that quotes it for the rest of the store's life,
+        // which is deletion poisoning the operator's own restatement. Only
+        // operator attestation evicts: machine-authored candidates and
+        // proposals never touch shingle state, so extraction cannot
+        // un-redact what the operator deleted, and the exact-echo exclusion
+        // already keeps the byte-identical erased text from re-entering at
+        // all. Eviction is monotone in the safe direction: if the fact is
+        // deleted again, the delete path re-stages the windows the coverage
+        // filter does not already exclude.
+        if record.status == MemoryStatus::Confirmed
+            && record.source_kind == MemorySourceKind::UserExplicit
+        {
+            // Position-independent coverage, exactly like the scan: the
+            // staged generation windows land at arbitrary offsets inside the
+            // re-attested content, so stride-aligned hashing here would miss
+            // everything the scan itself would have matched.
+            for hash in super::erasure::coverage_shingle_hashes(&record.content) {
+                tx.execute("DELETE FROM memory_erasure_shingles WHERE hash=?1", [hash])
+                    .map_err(database_error)?;
+            }
+        }
         tx.execute(
             "UPDATE memory_metadata SET epoch=epoch+1 WHERE singleton=1",
             [],
@@ -683,17 +707,52 @@ impl MemoryStore {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(database_error)?
         };
+        // Live-confirmed coverage: a window of the deleted content that an
+        // operator-attested live memory already states is not a copy the
+        // deletion can erase — erasing it would censor the LIVE fact in every
+        // summary that quotes it, which is the inverse of what deletion means.
+        // Coverage is computed from confirmed records only: candidates are
+        // unattested machine output and must never un-redact anything. The
+        // same recognition applies at attestation time (see the eviction in
+        // the commit path), so a fact re-created after this deletion lifts
+        // the shingles its own windows cover. Cross-store overlap is out of
+        // reach — each store is an independent authority — so a global memory
+        // duplicating a workspace fact still over-redacts; documented in
+        // docs/memory-subsystem.md.
+        let live_coverage = {
+            let mut statement = tx
+                .prepare(
+                    "SELECT json_extract(payload,'$.content') FROM memory_records
+                     WHERE status='confirmed' AND id != ?1",
+                )
+                .map_err(database_error)?;
+            let contents = statement
+                .query_map([&record.id], |row| row.get::<_, String>(0))
+                .map_err(database_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(database_error)?;
+            let mut coverage = std::collections::HashSet::new();
+            for content in contents {
+                coverage.extend(super::erasure::coverage_shingle_hashes(&content));
+            }
+            coverage
+        };
         // Derivation erasure input: shingle hashes of every revision's
         // content, captured before the versions below are blanked. The scan
         // side reads hashes, never content, so this table is not itself a
         // copy of what erasure removes. Revisions scan newest-first with a
-        // per-memory cap — the newest content is the most quoted.
+        // per-memory cap — the newest content is the most quoted. Windows the
+        // live coverage already attests are never staged: they were never the
+        // deleted memory's alone.
         let mut shingle_count = 0usize;
         for payload in &history {
             let previous = decode_record(payload)?;
             for hash in super::erasure::shingle_hashes(&previous.content) {
                 if shingle_count >= super::erasure::MAX_SHINGLES_PER_MEMORY {
                     break;
+                }
+                if live_coverage.contains(&hash) {
+                    continue;
                 }
                 let inserted = tx
                     .execute(

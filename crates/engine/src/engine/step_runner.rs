@@ -36,6 +36,9 @@ pub(crate) struct StepRunnerInput {
     pub step: PlanStep,
     pub working_memory: Vec<Message>,
     pub compact_summary: Option<String>,
+    /// Pristine session-summary text, forwarded unchanged from the run's
+    /// state — the invalidation projection re-derives from it every turn.
+    pub session_summary: Option<String>,
     pub history: Vec<Message>,
     pub procedure_messages: Vec<Message>,
     pub compaction: crate::context::compaction::CompactionRuntime,
@@ -123,6 +126,7 @@ pub(crate) fn run_step<'a>(
                 .chain(input.procedure_messages)
                 .collect(),
             compact_summary: input.compact_summary,
+            session_summary: input.session_summary,
             history: input.history,
             compaction: Some(input.compaction),
             pending_steer_ids: input.accepted_steer_ids,
@@ -249,6 +253,7 @@ struct StepKernelHost<'a> {
     step_prompt: String,
     working_memory: Vec<Message>,
     compact_summary: Option<String>,
+    session_summary: Option<String>,
     history: Vec<Message>,
     compaction: Option<crate::context::compaction::CompactionRuntime>,
     pending_steer_ids: Vec<AcceptedSteer>,
@@ -315,6 +320,7 @@ impl AgentKernelHost for StepKernelHost<'_> {
                     &mut self.working_memory,
                     &[&self.history, &state.history],
                     self.compact_summary.as_deref(),
+                    self.session_summary.as_deref(),
                 )
             });
             let mut projected = None;
@@ -411,7 +417,7 @@ impl AgentKernelHost for StepKernelHost<'_> {
                     let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
                     self.compact_summary
                         .as_deref()
-                        .map(|summary| guard.project_compact_summary(summary))
+                        .map(|summary| guard.project_summary_text(summary))
                 });
                 context = self.ctx.context_manager.build_with_required_history(
                     &self.step_prompt,

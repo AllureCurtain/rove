@@ -372,7 +372,9 @@ pub(crate) fn memory_invalidation_message(
         ));
     }
     if report.summary_redacted {
-        facts.push("the compaction summary carries redacted spans of deleted memory".to_string());
+        facts.push(
+            "a session or compaction summary carries redacted spans of deleted memory".to_string(),
+        );
     }
     if facts.is_empty() {
         "the memory correction state visible in the prompt changed".to_string()
@@ -465,6 +467,12 @@ pub(crate) struct RunLoopState {
     pub content_blocks: Vec<rove_models::ContentBlock>,
     pub working_memory: Vec<Message>,
     pub compact_summary: Option<String>,
+    /// Pristine session-summary text as injected into working memory at run
+    /// start. The prompt-visible copy lives inside a system message the
+    /// invalidation repair rewrites per turn, which is why the pristine must
+    /// travel separately: projection re-derives from the original every
+    /// turn, exactly like the compaction summary.
+    pub session_summary: Option<String>,
     pub history: Vec<Message>,
     pub step: u32,
     pub execution_lifecycle: ExecutionLifecycleState,
@@ -522,6 +530,7 @@ pub(crate) fn run_unplanned_loop<'a>(
             content_blocks: state.content_blocks,
             working_memory: state.working_memory,
             compact_summary: state.compact_summary,
+            session_summary: state.session_summary,
             compaction: None,
             pending_steer_ids: Vec::new(),
             initial_total_tokens,
@@ -680,6 +689,9 @@ struct UnplannedKernelHost<'a> {
     content_blocks: Vec<rove_models::ContentBlock>,
     working_memory: Vec<Message>,
     compact_summary: Option<String>,
+    /// Pristine session-summary text, passed to the invalidation projection
+    /// every turn — see `RunLoopState::session_summary`.
+    session_summary: Option<String>,
     compaction: Option<CompactionRuntime>,
     pending_steer_ids: Vec<AcceptedSteer>,
     initial_total_tokens: u64,
@@ -757,6 +769,7 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                     &mut self.working_memory,
                     &[&state.history],
                     self.compact_summary.as_deref(),
+                    self.session_summary.as_deref(),
                 )
             });
             let mut projected_history = None;
@@ -856,7 +869,7 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                     let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
                     self.compact_summary
                         .as_deref()
-                        .map(|summary| guard.project_compact_summary(summary))
+                        .map(|summary| guard.project_summary_text(summary))
                 });
                 context = self.ctx.context_manager.build_with_checkpoint(
                     &self.user_message,

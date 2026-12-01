@@ -474,7 +474,7 @@ impl MemoryStore {
         // exists but cannot be enumerated is a coverage gap, never a skip —
         // completing the job on zero or partial coverage would finalize an
         // erasure that never ran, leaving verbatim copies permanently in
-        // place with the shingles consumed. Coverage gaps fail the job
+        // place. Coverage gaps fail the job
         // after the healthy files are scanned: retry covers the transient
         // cases, and a permanently broken corpus dead-letters loudly
         // instead of completing silently.
@@ -595,8 +595,8 @@ impl MemoryStore {
             // file, never worth a retry — while IO errors and rewrite
             // contention are coverage gaps: the copy may be scannable next
             // pass, so the job fails after the scan and retries, dead-
-            // lettering loudly if the gap never heals. A gap never consumes
-            // the shingles.
+            // lettering loudly if the gap never heals. Shingles are permanent
+            // erasure state: a retried scan finds them intact and converges byte-identically.
             if let Err(error) = scan_redact_file(&path, memory_id, &hashes) {
                 if error.kind() == ErrorKind::InvalidData {
                     tracing::warn!(

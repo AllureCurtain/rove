@@ -129,6 +129,28 @@ fn shingle_hashes_of_normalized(bytes: &[u8]) -> Vec<String> {
     hashes
 }
 
+/// Every 64-byte window hash of one content string at EVERY byte position —
+/// the scan-consistent coverage set. Generation positions tile the source
+/// text at a fixed stride, so deciding whether live content covers a staged
+/// shingle by the same stride positions would miss exactly the windows the
+/// scan itself would match: generation windows land at arbitrary offsets
+/// inside a copy. Attestation eviction and deletion-time coverage therefore
+/// slide byte by byte, precisely what the scan does. Cost is bounded by the
+/// memory-content size limit and paid only on operator-paced writes and
+/// deletions, never on a scan or projection hot path.
+pub fn coverage_shingle_hashes(content: &str) -> HashSet<String> {
+    let (normalized, _) = normalize_with_map(content);
+    let bytes = normalized.as_bytes();
+    let mut hashes = HashSet::new();
+    if bytes.len() < SHINGLE_BYTES {
+        return hashes;
+    }
+    for start in 0..=(bytes.len() - SHINGLE_BYTES) {
+        hashes.insert(shingle_hash(&bytes[start..start + SHINGLE_BYTES]));
+    }
+    hashes
+}
+
 /// Locate redaction spans in `text` for any of the shingle hashes. Returns
 /// merged spans in ORIGINAL byte coordinates. Coverage geometry, stated
 /// precisely: a copied run of SHINGLE_BYTES + SHINGLE_STRIDE normalized
