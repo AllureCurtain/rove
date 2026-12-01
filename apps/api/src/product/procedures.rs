@@ -23,7 +23,7 @@ use axum::extract::{Path as AxumPath, State};
 use rove_state::memory::evidence::MemoryEvidenceLink;
 use rove_state::memory::procedure::{
     ProcedureCandidate, ProcedureCandidateStatus, ProcedureMode, ProcedurePromotion,
-    ProcedureRiskLevel, is_valid_procedure_slug,
+    ProcedureRetirementOutcome, ProcedureRiskLevel, is_valid_procedure_slug,
 };
 use rove_state::memory::store::{MemoryStore, sqlite_memory_enabled};
 use serde::{Deserialize, Serialize};
@@ -135,6 +135,31 @@ pub struct ProductMemoryProcedurePromotionResponse {
     /// The row's status after the act, re-read rather than assumed: a
     /// concurrent retirement between admission read and commit can leave the
     /// file published and the row terminal, and the response must say so.
+    pub status: ProductMemoryProcedureStatus,
+}
+
+/// What a retirement request actually did. `missing` never appears in a
+/// response — absence is a 404 — but the store reports it distinctly, so the
+/// mapping is deliberate rather than a default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProductMemoryProcedureRetirementOutcome {
+    /// The row flipped terminal in this call.
+    Retired,
+    /// The row was already retired: a repeated call, not an error. Retirement
+    /// is idempotent because repeating it is the convergence path that
+    /// withdraws a crash-orphaned byte-identical machine file.
+    AlreadyRetired,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ProductMemoryProcedureRetirementResponse {
+    pub outcome: ProductMemoryProcedureRetirementOutcome,
+    /// True when the workspace procedure file was byte-identical machine
+    /// distillation and is now withdrawn; a diverged operator-owned file
+    /// survives untouched, because file authority means the file wins ties.
+    pub file_withdrawn: bool,
+    /// The row's status after the act, re-read rather than assumed.
     pub status: ProductMemoryProcedureStatus,
 }
 
@@ -261,7 +286,7 @@ pub(crate) async fn promote_product_memory_procedure(
     )
     .await
     .map_err(|_| product_procedure_internal())?
-    .map_err(map_procedure_promotion_error)?;
+    .map_err(map_procedure_mutation_error)?;
     let Some((promotion, status)) = outcome else {
         return Err(product_procedure_not_found());
     };
@@ -282,10 +307,10 @@ pub(crate) async fn promote_product_memory_procedure(
         ("slug" = String, Path, description = "Validated memory procedure slug")
     ),
     responses(
-        (status = 200, description = "Procedure candidate retired; the row is terminal", body = ProductMemoryProcedureDetailResponse),
+        (status = 200, description = "Procedure candidate retired or already retired; a byte-identical machine-published file is withdrawn while operator-diverged files survive", body = ProductMemoryProcedureRetirementResponse),
         (status = 400, description = "Invalid memory procedure slug", body = ApiErrorResponse),
         (status = 404, description = "Product workspace or procedure candidate not found", body = ApiErrorResponse),
-        (status = 409, description = "The candidate is already terminal; a promoted row cannot retire because the file is authority", body = ApiErrorResponse),
+        (status = 409, description = "Memory storage is unbounded, unsafe, corrupt, or the procedure root is a link", body = ApiErrorResponse),
         (status = 500, description = "Memory procedure retirement failed", body = ApiErrorResponse),
         (status = 503, description = "ProductStore is unavailable", body = ApiErrorResponse)
     )
@@ -293,76 +318,53 @@ pub(crate) async fn promote_product_memory_procedure(
 pub(crate) async fn retire_product_memory_procedure(
     State(state): State<ApiState>,
     AxumPath((workspace_id, slug)): AxumPath<(ProductWorkspaceId, String)>,
-) -> Result<Json<ProductMemoryProcedureDetailResponse>, ApiError> {
+) -> Result<Json<ProductMemoryProcedureRetirementResponse>, ApiError> {
     validate_product_procedure_slug(&slug)?;
-    let (memory_dir, _) = product_procedure_context(&state, &workspace_id).await?;
+    let (memory_dir, workspace_root) = product_procedure_context(&state, &workspace_id).await?;
     let probe = slug.clone();
-    let outcome = tokio::task::spawn_blocking(move || -> std::io::Result<ProcedureRetirement> {
-        let Some(mut store) = open_procedure_store(&memory_dir)? else {
-            return Ok(ProcedureRetirement::Missing);
-        };
-        // The row is read before retiring because the store's false return
-        // conflates two different truths the operator must tell apart: there
-        // is no such candidate (not-found) and the candidate is already
-        // terminal (conflict naming the status). Reading first distinguishes
-        // them on the common path; a race between the read and the update is
-        // re-read after a false return below.
-        let Some(before) = store.read_procedure_candidate(&probe)? else {
-            return Ok(ProcedureRetirement::Missing);
-        };
-        if is_terminal_procedure_status(before.status) {
-            return Ok(ProcedureRetirement::Terminal(before.status));
-        }
-        if store.retire_procedure_candidate(&probe)? {
-            return match store.read_procedure_candidate(&probe)? {
-                Some(row) => Ok(ProcedureRetirement::Retired(Box::new(row))),
-                None => Err(std::io::Error::new(
-                    ErrorKind::InvalidData,
-                    "procedure candidate row is corrupt",
-                )),
+    let outcome = tokio::task::spawn_blocking(
+        move || -> std::io::Result<Option<(ProcedureRetirementOutcome, bool, Option<ProcedureCandidateStatus>)>> {
+            let Some(mut store) = open_procedure_store(&memory_dir)? else {
+                return Ok(None);
             };
-        }
-        // Retire returned false although the read said the row was open: a
-        // concurrent adjudication committed in between. Re-reading explains
-        // the loss precisely instead of guessing at it.
-        match store.read_procedure_candidate(&probe)? {
-            None => Ok(ProcedureRetirement::Missing),
-            Some(row) if is_terminal_procedure_status(row.status) => {
-                Ok(ProcedureRetirement::Terminal(row.status))
-            }
-            Some(_) => Err(std::io::Error::new(
-                ErrorKind::InvalidData,
-                "procedure candidate retirement did not commit",
-            )),
-        }
-    })
+            // Retirement is universal: promoted rows retire too, because a row
+            // the operator adjudicates against cannot keep its machine-
+            // published file live as trusted content. Byte-identical files are
+            // withdrawn inside the store; diverged operator-owned files
+            // survive by file authority. Already-retired rows still converge:
+            // repeating the act is the withdrawal path for a crash-orphaned
+            // machine file, so it answers success rather than conflict.
+            let retirement = store.retire_procedure_candidate(&probe, &workspace_root)?;
+            let status = store
+                .read_procedure_candidate(&probe)?
+                .map(|row| row.status);
+            Ok(Some((retirement.outcome, retirement.file_withdrawn, status)))
+        },
+    )
     .await
     .map_err(|_| product_procedure_internal())?
-    .map_err(map_procedure_store_error)?;
+    .map_err(map_procedure_mutation_error)?;
+    let Some((outcome, file_withdrawn, status)) = outcome else {
+        return Err(product_procedure_not_found());
+    };
     match outcome {
-        ProcedureRetirement::Missing => Err(product_procedure_not_found()),
-        ProcedureRetirement::Terminal(status) => Err(ApiError::conflict_with_code(
-            ProductErrorCode::ProductMemoryConflict.as_str(),
-            format!(
-                "the memory procedure candidate is already {}; terminal rows cannot retire",
-                status.as_str()
-            ),
-        )),
-        ProcedureRetirement::Retired(row) => Ok(Json(procedure_row_detail(&row)?)),
+        ProcedureRetirementOutcome::Missing => Err(product_procedure_not_found()),
+        ProcedureRetirementOutcome::Retired | ProcedureRetirementOutcome::AlreadyRetired => {
+            Ok(Json(ProductMemoryProcedureRetirementResponse {
+                outcome: if outcome == ProcedureRetirementOutcome::Retired {
+                    ProductMemoryProcedureRetirementOutcome::Retired
+                } else {
+                    ProductMemoryProcedureRetirementOutcome::AlreadyRetired
+                },
+                file_withdrawn,
+                // A missing row was filtered by the Missing arm; only retire-
+                // outcomes reach here and they guarantee the row exists.
+                status: product_procedure_status(
+                    status.unwrap_or(ProcedureCandidateStatus::Retired),
+                ),
+            }))
+        }
     }
-}
-
-enum ProcedureRetirement {
-    Missing,
-    Terminal(ProcedureCandidateStatus),
-    Retired(Box<ProcedureCandidate>),
-}
-
-fn is_terminal_procedure_status(status: ProcedureCandidateStatus) -> bool {
-    matches!(
-        status,
-        ProcedureCandidateStatus::Promoted | ProcedureCandidateStatus::Retired
-    )
 }
 
 /// Resolve the workspace's bounded memory directory and canonical root in one
@@ -451,12 +453,13 @@ fn map_procedure_store_error(error: std::io::Error) -> ApiError {
     }
 }
 
-/// Promotion failures keep the store's authored refusal text for the cases
+/// Mutation failures keep the store's authored refusal text for the cases
 /// the operator must act on: a diverged file is the file-authority doctrine
-/// and its reconciliation is manual, a retired candidate cannot publish, and
-/// a missing promoted file names its own remedy. Everything else is sanitized
-/// like any other store failure — OS error text never shapes the contract.
-fn map_procedure_promotion_error(error: std::io::Error) -> ApiError {
+/// and its reconciliation is manual, a retired candidate cannot publish, a
+/// missing promoted file names its own remedy, and a linked procedure root
+/// names the boundary it violates. Everything else is sanitized like any
+/// other store failure — OS error text never shapes the contract.
+fn map_procedure_mutation_error(error: std::io::Error) -> ApiError {
     match error.kind() {
         ErrorKind::InvalidInput => ApiError::bad_request_with_code(
             ProductErrorCode::ProductInvalidInput.as_str(),

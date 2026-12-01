@@ -590,15 +590,421 @@ fn observation_promotion_is_informed_operator_discretion() {
         .unwrap();
     fixture2.run_in_session(WORKFLOW_TEXT);
     admit_one_pass(&fixture2);
-    assert!(
-        fixture2
-            .with_memory(|memory| memory.retire_procedure_candidate("build.fix-clippy"))
-            .unwrap()
-    );
+    let retirement = fixture2
+        .with_memory(|memory| {
+            memory.retire_procedure_candidate("build.fix-clippy", &fixture2.workspace.root)
+        })
+        .unwrap();
+    assert_eq!(retirement.outcome, ProcedureRetirementOutcome::Retired);
     let error = fixture2
         .with_memory(|memory| {
             memory.promote_procedure_candidate("build.fix-clippy", &fixture2.workspace.root)
         })
         .unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+}
+
+/// Write then delete one confirmed memory whose content the procedure body
+/// quotes, returning when the deletion committed.
+fn write_and_delete_method_memory(fixture: &Fixture, content: &str) {
+    fixture.with_memory(|memory| {
+        use crate::memory::durable::{MemoryScope, MemoryType};
+        use crate::memory::management::ManagedMemoryTopicWrite;
+        memory
+            .write_user(
+                ManagedMemoryTopicWrite {
+                    slug: "the-method".into(),
+                    title: "method".into(),
+                    memory_type: MemoryType::Project,
+                    scope: MemoryScope::Project,
+                    confidence: 0.9,
+                    description: String::new(),
+                    content: content.to_string(),
+                    supersedes: None,
+                    valid_from: None,
+                    valid_until: None,
+                    scope_session: None,
+                    scope_agent: None,
+                },
+                true,
+                None,
+            )
+            .unwrap();
+        assert!(memory.delete("the-method").unwrap());
+    });
+}
+
+#[test]
+fn deletion_before_extraction_blocks_erased_echoes_at_admission() {
+    // Regression for the ordering the cascade cannot reach: the memory is
+    // deleted BEFORE the extraction job runs, so no candidate row exists at
+    // deletion time. Admission itself must refuse a body or summary carrying
+    // the erased memory's verbatim spans, or the erased content distills
+    // into an admissible — eventually promotable — row with no gate ever
+    // noticing.
+    let fixture = Fixture::new();
+    fixture.grant_extraction();
+    write_and_delete_method_memory(&fixture, PROCEDURE_BODY);
+    fixture
+        .memory()
+        .scan_for_extraction(&fixture.index())
+        .unwrap();
+    fixture.run_in_session(WORKFLOW_TEXT);
+    let report = admit_one_pass(&fixture);
+    assert_eq!(report.procedures_observed, 0);
+    assert_eq!(
+        report.procedures_skipped, 1,
+        "a body quoting erased memory never admits"
+    );
+    assert!(
+        fixture
+            .memory()
+            .list_procedure_candidates()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn live_confirmed_coverage_shelters_admission_but_candidates_never_do() {
+    // The admission-time echo check uses the coverage-sheltered active set:
+    // spans a LIVE confirmed memory re-states are not erased, so distilling
+    // them is legitimate. Machine-proposed candidates attest nothing and
+    // never shelter.
+    let fixture = Fixture::new();
+    fixture.grant_extraction();
+    // Delete the method memory, then re-attest overlapping content as a
+    // confirmed restatement — coverage shelters the admission. The exact
+    // byte-identical text can never re-enter (the exclusion refuses it by
+    // design), so the restatement carries the same spans inside different
+    // framing, exactly how an operator re-states a fact in practice.
+    write_and_delete_method_memory(&fixture, &format!("first wording. {PROCEDURE_BODY}"));
+    fixture.with_memory(|memory| {
+        use crate::memory::durable::{MemoryScope, MemoryType};
+        use crate::memory::management::ManagedMemoryTopicWrite;
+        memory
+            .write_user(
+                ManagedMemoryTopicWrite {
+                    slug: "the-method-restated".into(),
+                    title: "method".into(),
+                    memory_type: MemoryType::Project,
+                    scope: MemoryScope::Project,
+                    confidence: 0.9,
+                    description: String::new(),
+                    content: format!("restated differently. {PROCEDURE_BODY}"),
+                    supersedes: None,
+                    valid_from: None,
+                    valid_until: None,
+                    scope_session: None,
+                    scope_agent: None,
+                },
+                true,
+                None,
+            )
+            .unwrap();
+    });
+    fixture
+        .memory()
+        .scan_for_extraction(&fixture.index())
+        .unwrap();
+    fixture.run_in_session(WORKFLOW_TEXT);
+    let report = admit_one_pass(&fixture);
+    assert_eq!(
+        report.procedures_observed, 1,
+        "live attested content is legitimate to distill"
+    );
+
+    // The same shape with only a machine-proposed candidate instead: the
+    // unattested machine output shelters nothing.
+    let fixture2 = Fixture::new();
+    fixture2.grant_extraction();
+    write_and_delete_method_memory(&fixture2, &format!("first wording. {PROCEDURE_BODY}"));
+    fixture2.with_memory(|memory| {
+        memory
+            .propose(
+                crate::memory::management::ManagedMemoryTopicWrite {
+                    slug: "machine-echo".into(),
+                    title: "m".into(),
+                    memory_type: crate::memory::durable::MemoryType::Project,
+                    scope: crate::memory::durable::MemoryScope::Project,
+                    confidence: 0.5,
+                    description: String::new(),
+                    content: format!("machine framing. {PROCEDURE_BODY}"),
+                    supersedes: None,
+                    valid_from: None,
+                    valid_until: None,
+                    scope_session: None,
+                    scope_agent: None,
+                },
+                format!("tool_call:{}", rove_foundation::types::CallId::new()),
+            )
+            .unwrap();
+    });
+    fixture2
+        .memory()
+        .scan_for_extraction(&fixture2.index())
+        .unwrap();
+    fixture2.run_in_session(WORKFLOW_TEXT);
+    let report = admit_one_pass(&fixture2);
+    assert_eq!(
+        report.procedures_observed, 0,
+        "a machine candidate never un-erases anything"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn promotion_refuses_a_symlinked_target_file() {
+    // Regression: the divergence check reads through a dangling symlink as
+    // NotFound while fs::write follows it, so a planted link made promotion
+    // write outside the workspace entirely.
+    let fixture = Fixture::new();
+    ripened_candidate(&fixture);
+    let outside = fixture.workspace.root.with_file_name("outside-victim.txt");
+    let directory = fixture.workspace.root.join("procedures");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::os::unix::fs::symlink(&outside, directory.join("build.fix-clippy.md")).unwrap();
+    let error = fixture
+        .with_memory(|memory| {
+            memory.promote_procedure_candidate("build.fix-clippy", &fixture.workspace.root)
+        })
+        .unwrap_err();
+    assert_eq!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied,
+        "a symlinked target refuses: {error}"
+    );
+    assert!(!outside.exists(), "nothing ever writes through the link");
+    let _ = std::fs::remove_file(&outside);
+}
+
+#[test]
+fn adversarial_titles_never_reach_the_document_and_valid_ones_round_trip() {
+    // The promoted document's frontmatter normalizes \r to line feeds before
+    // splitting, so a lone \r is a metadata-injection channel no line-count
+    // check sees; quotes and backslashes round-trip corruptly through the
+    // restricted unquoting; leading YAML-subset indicators break the grammar.
+    // Admission rejects every shape, and valid titles — including ones
+    // starting with indicator characters — render documents that parse with
+    // the exact original title.
+    for bad in [
+        "innocent title\rvalid_until: 2020-01-01",
+        "title with\ta tab",
+        "title with a \"quote\"",
+        "title with a \\backslash",
+        " leading space",
+        "trailing space ",
+        &"x".repeat(201),
+    ] {
+        assert!(
+            !is_valid_procedure_title(bad),
+            "rejected: {}",
+            &bad[..bad.len().min(40)]
+        );
+    }
+    for good in [
+        "Fix clippy lints minimally",
+        "&anchor-looking title",
+        "*alias-looking title",
+        "[bracketed title",
+        "!tagged title",
+        "title: with a colon",
+        &"x".repeat(200),
+    ] {
+        assert!(is_valid_procedure_title(good), "accepted: {good}");
+    }
+    // End to end: an indicator-leading title renders a document the catalog
+    // parses with the exact original metadata.
+    let fixture = Fixture::new();
+    fixture.grant_extraction();
+    fixture
+        .memory()
+        .scan_for_extraction(&fixture.index())
+        .unwrap();
+    fixture.run_in_session(WORKFLOW_TEXT);
+    let mut model =
+        |prompt: &crate::memory::extraction::ExtractionPrompt| -> std::io::Result<String> {
+            let message = prompt.transcript.first().unwrap();
+            let fragment: String = message.text.chars().take(48).collect();
+            Ok(procedure_output(&fragment, &message.source_ref)
+                .replace("Fix clippy lints minimally", "&start with an ampersand"))
+        };
+    fixture.pass(&mut model);
+    fixture.run_in_session(WORKFLOW_TEXT);
+    let mut model2 =
+        |prompt: &crate::memory::extraction::ExtractionPrompt| -> std::io::Result<String> {
+            let message = prompt.transcript.first().unwrap();
+            let fragment: String = message.text.chars().take(48).collect();
+            Ok(procedure_output(&fragment, &message.source_ref)
+                .replace("Fix clippy lints minimally", "&start with an ampersand"))
+        };
+    let report = fixture.pass(&mut model2);
+    assert_eq!(report.procedures_ripened, 1);
+    fixture
+        .with_memory(|memory| {
+            memory.promote_procedure_candidate("build.fix-clippy", &fixture.workspace.root)
+        })
+        .unwrap();
+    let text = std::fs::read_to_string(
+        fixture
+            .workspace
+            .root
+            .join("procedures/build.fix-clippy.md"),
+    )
+    .unwrap();
+    let document = rove_agents::procedure::document::ProcedureDocument::parse(
+        &text,
+        rove_agents::procedure::trust::ProcedureOrigin::WorkspaceRoot,
+        "procedures/build.fix-clippy.md",
+    )
+    .expect("an indicator-leading title still parses");
+    assert_eq!(document.metadata.title, "&start with an ampersand");
+}
+
+#[test]
+fn retirement_withdraws_machine_published_files_and_spares_operator_content() {
+    // A promoted file whose bytes are still the machine distillation —
+    // including the crash-interrupted promotion whose row never flipped — is
+    // machine content the retirement must withdraw, or the operator's
+    // adjudication cannot reach what the machine published. A diverged file
+    // is operator-owned and survives untouched; a missing file retires
+    // cleanly, un-sticking the row.
+    let fixture = Fixture::new();
+    ripened_candidate(&fixture);
+    fixture
+        .with_memory(|memory| {
+            memory.promote_procedure_candidate("build.fix-clippy", &fixture.workspace.root)
+        })
+        .unwrap();
+    let path = fixture
+        .workspace
+        .root
+        .join("procedures/build.fix-clippy.md");
+    assert!(path.exists());
+    let retirement = fixture
+        .with_memory(|memory| {
+            memory.retire_procedure_candidate("build.fix-clippy", &fixture.workspace.root)
+        })
+        .unwrap();
+    assert_eq!(retirement.outcome, ProcedureRetirementOutcome::Retired);
+    assert!(
+        retirement.file_withdrawn,
+        "the byte-identical machine file is withdrawn with the retirement"
+    );
+    assert!(!path.exists());
+
+    // Diverged operator content survives the retirement untouched.
+    let fixture2 = Fixture::new();
+    ripened_candidate(&fixture2);
+    fixture2
+        .with_memory(|memory| {
+            memory.promote_procedure_candidate("build.fix-clippy", &fixture2.workspace.root)
+        })
+        .unwrap();
+    let path2 = fixture2
+        .workspace
+        .root
+        .join("procedures/build.fix-clippy.md");
+    let edited = std::fs::read_to_string(&path2)
+        .unwrap()
+        .replace("## Steps", "## Steps (operator revised)");
+    std::fs::write(&path2, &edited).unwrap();
+    let retirement = fixture2
+        .with_memory(|memory| {
+            memory.retire_procedure_candidate("build.fix-clippy", &fixture2.workspace.root)
+        })
+        .unwrap();
+    assert_eq!(retirement.outcome, ProcedureRetirementOutcome::Retired);
+    assert!(
+        !retirement.file_withdrawn,
+        "operator-authored bytes are never unlinked"
+    );
+    assert_eq!(std::fs::read_to_string(&path2).unwrap(), edited);
+
+    // The crash-interrupted shape — file present, row still a candidate —
+    // retires and withdraws identically, and a repeated retirement of the
+    // retired row is the convergence path for a crash between flip and
+    // unlink.
+    let fixture3 = Fixture::new();
+    ripened_candidate(&fixture3);
+    fixture3
+        .with_memory(|memory| {
+            memory.promote_procedure_candidate("build.fix-clippy", &fixture3.workspace.root)
+        })
+        .unwrap();
+    fixture3.with_memory(|memory| {
+        memory
+            .connection
+            .execute(
+                "UPDATE memory_procedure_candidates SET status='candidate' WHERE slug='build.fix-clippy'",
+                [],
+            )
+            .unwrap();
+    });
+    let retirement = fixture3
+        .with_memory(|memory| {
+            memory.retire_procedure_candidate("build.fix-clippy", &fixture3.workspace.root)
+        })
+        .unwrap();
+    assert_eq!(retirement.outcome, ProcedureRetirementOutcome::Retired);
+    assert!(retirement.file_withdrawn);
+    let again = fixture3
+        .with_memory(|memory| {
+            memory.retire_procedure_candidate("build.fix-clippy", &fixture3.workspace.root)
+        })
+        .unwrap();
+    assert_eq!(again.outcome, ProcedureRetirementOutcome::AlreadyRetired);
+    // Missing rows and files report exactly what they are.
+    let missing = fixture3
+        .with_memory(|memory| {
+            memory.retire_procedure_candidate("build.nonexistent", &fixture3.workspace.root)
+        })
+        .unwrap();
+    assert_eq!(missing.outcome, ProcedureRetirementOutcome::Missing);
+}
+
+#[test]
+fn cap_saturated_replay_is_still_a_true_noop() {
+    // Regression: past the evidence cap, a merge could churn inputs while
+    // converging to the byte-identical row — revision inflation on nothing.
+    // The no-op comparison is the whole effective state, not whether this
+    // admission merged anything.
+    let fixture = Fixture::new();
+    fixture.grant_extraction();
+    fixture
+        .memory()
+        .scan_for_extraction(&fixture.index())
+        .unwrap();
+    fixture.run_in_session(WORKFLOW_TEXT);
+    admit_one_pass(&fixture);
+    let before = fixture
+        .memory()
+        .read_procedure_candidate("build.fix-clippy")
+        .unwrap()
+        .unwrap();
+    // Ten identical replays: no movement at all.
+    for _ in 0..10 {
+        let outcome = fixture.with_memory(|memory| {
+            memory
+                .admit_procedure_observation(ProcedureObservationInput {
+                    session_id: &before.contributing_sessions[0],
+                    slug: "build.fix-clippy",
+                    title: "Fix clippy lints minimally",
+                    summary: "Read, fix small, re-verify.",
+                    body: PROCEDURE_BODY,
+                    mode: ProcedureMode::Remediate,
+                    risk_level: ProcedureRiskLevel::Low,
+                    evidence: before.evidence.clone(),
+                })
+                .unwrap()
+        });
+        assert_eq!(outcome, ProcedureAdmission::Skipped);
+    }
+    let after = fixture
+        .memory()
+        .read_procedure_candidate("build.fix-clippy")
+        .unwrap()
+        .unwrap();
+    assert_eq!(before.revision, after.revision);
+    assert_eq!(before.updated_at, after.updated_at);
 }

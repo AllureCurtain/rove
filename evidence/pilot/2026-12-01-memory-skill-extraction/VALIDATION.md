@@ -98,12 +98,12 @@ The design, restated against the implementation:
 
 | Surface | Tests | Result |
 | --- | --- | --- |
-| `rove-state` memory unit tests (incl. 10 procedure store tests, 3 pipeline extraction tests, worker scan doctrine pin) | 149 | pass |
+| `rove-state` memory unit tests (incl. 16 procedure store tests after the review-response, 3 pipeline extraction tests, worker scan doctrine pin) | memory-filtered 167 | pass |
 | `rove-state` full lib | 294 pass, 2 known-fail | pass except `external_commit_guard_*` (macOS `/var` canonicalization flake, CI-green, unrelated) |
-| `rove-engine` all test targets | 182 | pass |
-| Integration `it` suite | 342 | pass |
-| Integration API suite (incl. 4 procedure endpoint tests) | 223 | pass |
-| CLI tests (isolated `ROVE_CONFIG_ROOT`, incl. 8 procedure surface tests) | 205 | pass |
+| `rove-engine` all test targets | 158 | pass |
+| Integration `it` suite | 342 | pass (the 343rd notes-flush test lands with the compaction-erasure merge-forward) |
+| Integration API suite (incl. 4 procedure endpoint tests, retire rewritten end-to-end for universal retirement: withdrawal, divergence survival, crash convergence) | 223 | pass |
+| CLI tests (isolated `ROVE_CONFIG_ROOT`, incl. 9 procedure surface tests — the withdrawal surface test added) | 206 | pass |
 | Web unit + typecheck | 1265 + tsc | pass |
 | OpenAPI snapshot sync | in api suite | pass (regenerated, 4 endpoints + schemas) |
 | `cargo fmt --all --check` / `cargo clippy --workspace --all-targets -- -D warnings` | — | clean |
@@ -112,8 +112,13 @@ A real-binary smoke exercised the full operator lifecycle against a scratch
 workspace (migrated store, SQL-seeded candidate): list metadata, verbatim
 show, promote writing `procedures/build.fix-clippy.md` with the evidence
 appendix, idempotent re-promotion, divergence refusal carrying the
-file-authority message, and the terminal-state retirement refusal — all
-through the compiled `rove` binary, not test fixtures.
+file-authority message — all through the compiled `rove` binary, not test
+fixtures. After the review-response the smoke re-ran against the rebuilt
+binary for the new retirement semantics: retiring a PROMOTED row succeeds
+with `outcome: retired`, `file_withdrawn: true` and the byte-identical file
+verified gone from `procedures/`; the repeated retire answers
+`outcome: already_retired` with no withdrawal rather than erroring; a
+missing slug reports `outcome: missing`.
 
 Fixtures worth noting: the web mock contract test (`product-api-mock.contract.test.ts`)
 enumerates the four procedure routes in `UNMOCKED_PRODUCT_PATHS` because the
@@ -122,4 +127,67 @@ panel lands the mock grows the handlers and the list shrinks.
 
 ## Blind review
 
-TBD — populated after the independent review.
+The independent blind review live-reproduced six defects and three minor
+items against the implementation. All six breaks confirmed and fixed:
+
+- **BREAK-1 (high) — promotion wrote through symlinked targets.** A
+  symlinked target file or procedure root redirected publication outside
+  the workspace. Promotion now refuses `PermissionDenied` on any link in
+  the target position, and retirement refuses to unlink through a
+  symlinked procedure directory. Regression:
+  `promotion_refuses_a_symlinked_target_file`.
+- **BREAK-2 — adversarial titles corrupted the frontmatter.** Titles with
+  quotes or backslashes round-tripped corruptly through the restricted
+  parser's unquoting. Admission now validates titles (bounded length, no
+  control characters, no quote/backslash, no edge whitespace) and the
+  renderer double-quotes them, which round-trips byte-exactly given those
+  rules. Regression: `adversarial_titles_never_reach_the_document_and_
+  valid_ones_round_trip`.
+- **BREAK-3 — `\r` was a metadata-injection channel.** The frontmatter
+  parser normalizes `\r` to `\n` before splitting, so a carriage return
+  invisible to line-oriented admission checks became a frontmatter line
+  break in the rendered document. The admission validation rejects every
+  control character, closing the whole class.
+- **BREAK-4 — promoted rows could never retire.** The original contract
+  conflicted with "the file is authority", but a byte-identical machine
+  distillation is machine content, not operator authority: adjudicating
+  against the row must not leave it live as trusted workspace content.
+  Retirement is now universal — see BREAK-6 for the file rule.
+- **BREAK-5 — deletion-before-extraction echoes admitted cleanly.** The
+  extraction worker runs after the deletion stages shingles, so a
+  procedure distilled from transcript spans quoting the just-deleted
+  memory admitted with no gate: exact-echo covers whole-content copies
+  only and the cascade reaches only already-admitted rows. Admission now
+  refuses bodies or summaries matching the sheltered active shingle set —
+  live confirmed coverage shelters legitimate overlap, candidates never
+  do. Regressions: `deletion_before_extraction_blocks_erased_echoes_at_
+  admission`, `live_confirmed_coverage_shelters_admission_but_candidates_
+  never_do`.
+- **BREAK-6 — crash-then-retire left machine content live.** A crash
+  between promotion's file write and row flip, followed by retirement,
+  left the byte-identical machine distillation selectable forever. The
+  redesigned retirement compares file bytes regardless of row status:
+  byte-identical machine-published files withdraw (including on repeated
+  retirement of an already-retired row, which is the convergence path for
+  the crash-orphaned shape), diverged operator-owned files survive
+  untouched. Regression: `retirement_withdraws_machine_published_files_
+  and_spares_operator_content`, plus the CLI surface test and the API
+  integration test driving promote → retire → withdrawal, divergence
+  survival, and crash convergence end to end.
+
+Minor items resolved: the evidence cap keeps the NEWEST links (insertion
+order is first-sighting order; draining the front stops freezing the
+appendix at first impressions); procedure rows no longer bump the memory
+epoch on any transition (they never enter prompt assembly, so the bump
+bought one spurious capture per in-flight run for zero visible change);
+replay no-op detection now compares the full row byte-for-byte. The one
+deliberately documented rather than changed item: entries the extraction
+parser drops before admission (malformed model output, e.g. missing slug)
+never reach the admission ledger — they are malformed output, not
+admission decisions; admission-time skips ARE counted in the ledger.
+
+Surface contract changes: the CLI and API retire surfaces now report
+`outcome` (`retired`/`already_retired`/`missing`) and `file_withdrawn`;
+retirement is idempotent, so a repeated retire answers 200/OK rather than
+conflict. The OpenAPI snapshot regenerated; the API integration test now
+drives universal retirement end to end.

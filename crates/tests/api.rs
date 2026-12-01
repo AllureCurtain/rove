@@ -3750,7 +3750,9 @@ async fn product_memory_procedures_promote_publishes_file_authority_convergently
         std::fs::read_to_string(server.path().join("procedures/build.fix-clippy.md")).unwrap();
     assert!(document.starts_with("---\nschema_version: 1\nid: build.fix-clippy\n"));
     assert!(document.contains("status: active"));
-    assert!(document.contains("title: Fix clippy warnings"));
+    // The title renders double-quoted so YAML-subset indicators and colons
+    // in titles can never corrupt the frontmatter grammar.
+    assert!(document.contains("title: \"Fix clippy warnings\""));
     assert!(document.contains("mode: remediate"));
     assert!(document.contains("risk_level: medium"));
     assert!(document.contains("Resolve clippy warnings without weakening lints."));
@@ -3917,7 +3919,7 @@ async fn product_memory_procedures_promote_publishes_file_authority_convergently
 }
 
 #[tokio::test]
-async fn product_memory_procedures_retire_is_terminal_and_distinguishes_absence() {
+async fn product_memory_procedures_retire_is_universal_idempotent_and_withdraws_machine_files() {
     let server = tempfile::TempDir::new().unwrap();
     rove_state::memory::store::migrate_memory(&server.path().join("platform-memory"), true)
         .unwrap();
@@ -3947,16 +3949,14 @@ async fn product_memory_procedures_retire_is_terminal_and_distinguishes_absence(
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let retired: serde_json::Value = decode_json(response).await;
+    assert_eq!(retired["outcome"], "retired");
     assert_eq!(retired["status"], "retired");
-    assert_eq!(retired["slug"], "fix-permissions");
-    assert_eq!(retired["revision"], 2);
-    assert_eq!(retired["status_note"], "retired by the operator");
-    // The body is returned verbatim even for the terminal row: the operator
-    // adjudicated against exactly this content.
-    assert_eq!(retired["body"], seed.body);
+    // Nothing was ever published for this row, so there is no file to withdraw.
+    assert_eq!(retired["file_withdrawn"], false);
 
-    // Retirement is terminal: the same act against the now-terminal row is a
-    // conflict that names the status, not a silent replay.
+    // Retirement is idempotent: repeating the act is a success outcome, not a
+    // conflict — the repeat is the convergence path that withdraws a
+    // crash-orphaned machine file.
     let repeat = app
         .clone()
         .oneshot(
@@ -3968,21 +3968,33 @@ async fn product_memory_procedures_retire_is_terminal_and_distinguishes_absence(
         )
         .await
         .unwrap();
-    assert_eq!(repeat.status(), StatusCode::CONFLICT);
+    assert_eq!(repeat.status(), StatusCode::OK);
     let repeat: serde_json::Value = decode_json(repeat).await;
-    assert_eq!(repeat["code"], "product_memory_conflict");
-    assert!(
-        repeat["error"].as_str().unwrap().contains("retired"),
-        "the conflict names the terminal status: {}",
-        repeat["error"]
-    );
+    assert_eq!(repeat["outcome"], "already_retired");
+    assert_eq!(repeat["file_withdrawn"], false);
 
-    // A promoted row cannot retire — the file is already authority.
-    insert_procedure_row(
-        &memory_dir,
-        &ProcedureSeed::new("published-probe", "promoted"),
-    );
-    let promoted = app
+    // A promoted row retires too: adjudicating against the row cannot leave
+    // its byte-identical machine distillation live as trusted content.
+    let mut published = ProcedureSeed::new("published-probe", "candidate");
+    published.contributing_sessions = serde_json::json!([ulid::Ulid::new().to_string()]);
+    insert_procedure_row(&memory_dir, &published);
+    let promote = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/product/workspaces/{workspace_id}/memory/procedures/published-probe/promote"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(promote.status(), StatusCode::OK);
+    let file = server.path().join("procedures/published-probe.md");
+    assert!(file.exists(), "promotion published the document");
+    let promoted_retire = app
         .clone()
         .oneshot(
             Request::builder()
@@ -3993,13 +4005,108 @@ async fn product_memory_procedures_retire_is_terminal_and_distinguishes_absence(
         )
         .await
         .unwrap();
-    assert_eq!(promoted.status(), StatusCode::CONFLICT);
-    let promoted: serde_json::Value = decode_json(promoted).await;
+    assert_eq!(promoted_retire.status(), StatusCode::OK);
+    let promoted_retire: serde_json::Value = decode_json(promoted_retire).await;
+    assert_eq!(promoted_retire["outcome"], "retired");
+    assert_eq!(promoted_retire["file_withdrawn"], true);
     assert!(
-        promoted["error"].as_str().unwrap().contains("promoted"),
-        "the conflict names the promoted status: {}",
-        promoted["error"]
+        !file.exists(),
+        "the byte-identical machine file is withdrawn"
     );
+
+    // The same retirement leaves an operator-diverged file untouched: once
+    // the bytes are the operator's own, file authority wins.
+    let mut diverged = ProcedureSeed::new("operator-owned", "candidate");
+    diverged.contributing_sessions = serde_json::json!([ulid::Ulid::new().to_string()]);
+    insert_procedure_row(&memory_dir, &diverged);
+    let promote = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/product/workspaces/{workspace_id}/memory/procedures/operator-owned/promote"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(promote.status(), StatusCode::OK);
+    let diverged_file = server.path().join("procedures/operator-owned.md");
+    std::fs::write(&diverged_file, "operator rewritten content\n").unwrap();
+    let diverged_retire = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(retire_url("operator-owned"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(diverged_retire.status(), StatusCode::OK);
+    let diverged_retire: serde_json::Value = decode_json(diverged_retire).await;
+    assert_eq!(diverged_retire["outcome"], "retired");
+    assert_eq!(diverged_retire["file_withdrawn"], false);
+    assert_eq!(
+        std::fs::read_to_string(&diverged_file).unwrap(),
+        "operator rewritten content\n",
+        "operator-owned bytes survive the retirement"
+    );
+
+    // Crash convergence: a crash between the row flip and the unlink leaves a
+    // retired row beside a byte-identical orphan file; repeating the act is
+    // what withdraws it. The interrupted shape is seeded by promotion
+    // followed by a bare status flip — exactly the crash-interrupted window.
+    let mut orphan = ProcedureSeed::new("crash-orphan", "candidate");
+    orphan.contributing_sessions = serde_json::json!([ulid::Ulid::new().to_string()]);
+    insert_procedure_row(&memory_dir, &orphan);
+    let promote = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/product/workspaces/{workspace_id}/memory/procedures/crash-orphan/promote"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(promote.status(), StatusCode::OK);
+    {
+        let connection = rusqlite::Connection::open(memory_dir.join("memory.sqlite")).unwrap();
+        connection
+            .execute(
+                "UPDATE memory_procedure_candidates SET status='retired' WHERE slug='crash-orphan'",
+                [],
+            )
+            .unwrap();
+    }
+    let orphan_file = server.path().join("procedures/crash-orphan.md");
+    assert!(orphan_file.exists(), "the crash left the orphan file");
+    let convergence = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(retire_url("crash-orphan"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(convergence.status(), StatusCode::OK);
+    let convergence: serde_json::Value = decode_json(convergence).await;
+    assert_eq!(convergence["outcome"], "already_retired");
+    assert_eq!(
+        convergence["file_withdrawn"], true,
+        "the repeat withdraws the crash-orphaned machine file"
+    );
+    assert!(!orphan_file.exists(), "the orphan is gone");
 
     // Absence is not-found, and an invalid slug never reaches the store.
     let missing = app

@@ -242,6 +242,40 @@ pub fn is_valid_procedure_slug(slug: &str) -> bool {
     })
 }
 
+/// The document-schema title cap the promotion target enforces, mirrored
+/// here so admission never accepts what publication cannot render. Kept in
+/// sync with `rove-agents`' `MAX_TITLE_CHARS` — a value larger than the
+/// schema's fails the promoted document's parse, which the regression tests
+/// pin end to end.
+pub const MAX_PROCEDURE_TITLE_CHARS: usize = 200;
+
+/// Whether one title survives the round trip through the promoted document's
+/// frontmatter exactly. The contract is precise because the failure modes
+/// are precise:
+///
+/// - control characters are rejected entirely: the frontmatter parser
+///   normalizes `\r` (and `\r\n`) to line feeds BEFORE splitting lines, so a
+///   lone `\r` inside a title becomes a new frontmatter line — a metadata
+///   injection channel that bypasses any line-count check (`str::lines`
+///   does not count embedded `\r` as a break);
+/// - double quotes and backslashes are rejected: the renderer quotes the
+///   title for exact YAML-subset safety, and the restricted parser's
+///   unquoting strips the quotes without unescaping, so either character
+///   would round-trip into visibly corrupted metadata;
+/// - leading/trailing whitespace is rejected: the parser trims scalar
+///   values, so it could never survive the round trip;
+/// - the character count respects the document schema's cap, because a
+///   longer title renders a document the catalog can never load.
+pub fn is_valid_procedure_title(title: &str) -> bool {
+    !title.is_empty()
+        && title.chars().count() <= MAX_PROCEDURE_TITLE_CHARS
+        && title.len() <= 256
+        && !title
+            .chars()
+            .any(|c| c.is_control() || c == '"' || c == '\\')
+        && title.trim() == title
+}
+
 /// One verified observation ready for admission. Evidence is pre-verified
 /// verbatim by the extraction finish path; everything else is validated
 /// inside the admission transaction.
@@ -277,9 +311,9 @@ impl MemoryStore {
             risk_level,
             evidence,
         } = input;
-        if title.trim().is_empty()
-            || title.len() > 256
+        if !is_valid_procedure_title(title)
             || summary.len() > 1_024
+            || summary.chars().any(char::is_control)
             || body.trim().is_empty()
             || body.len() > MAX_PROCEDURE_BODY_BYTES
             || evidence.is_empty()
@@ -313,6 +347,25 @@ impl MemoryStore {
             )
             .map_err(store::database_error)?;
         if body_echo {
+            return Ok(ProcedureAdmission::Skipped);
+        }
+        // Partial verbatim echoes of erased memory never admit either. The
+        // deletion cascade reaches only rows that already exist at deletion
+        // time; in the normal async ordering the deletion lands BEFORE the
+        // extraction job runs, and without this check the distilled body
+        // would carry the erased spans into an admissible — eventually
+        // promotable — row with no gate ever noticing. The check uses the
+        // coverage-sheltered active set rather than raw staged shingles:
+        // admission is a continuing gate re-evaluated at every future
+        // distillation, not a one-shot cleanup, so shelter semantics are
+        // exactly right — content a live confirmed memory re-states is not
+        // erased, and what is filtered today can distill again when the
+        // covering memory legitimately re-attests it.
+        let shingles = store::active_erasure_shingles(&tx, None)?;
+        if !shingles.is_empty()
+            && (!super::erasure::find_redaction_spans(body, &shingles).is_empty()
+                || !super::erasure::find_redaction_spans(summary, &shingles).is_empty())
+        {
             return Ok(ProcedureAdmission::Skipped);
         }
         for link in &evidence {
@@ -379,11 +432,8 @@ impl MemoryStore {
                 )
                 .map_err(store::database_error)?;
             if inserted == 1 {
-                tx.execute(
-                    "UPDATE memory_metadata SET epoch=epoch+1 WHERE singleton=1",
-                    [],
-                )
-                .map_err(store::database_error)?;
+                // No epoch bump: procedure rows never enter prompt assembly,
+                // so the invalidation probe has nothing to refresh.
                 tx.commit().map_err(store::database_error)?;
                 return Ok(ProcedureAdmission::Observed);
             }
@@ -415,60 +465,35 @@ impl MemoryStore {
         // harmless without a separate invocation ledger.
         let mut links: Vec<MemoryEvidenceLink> =
             serde_json::from_str(&existing_evidence).unwrap_or_default();
-        let mut merged = false;
         for link in evidence {
             if !links.contains(&link) {
                 links.push(link);
-                merged = true;
             }
         }
-        links.sort();
-        links.truncate(MAX_PROCEDURE_EVIDENCE_LINKS);
+        // The cap keeps the NEWEST evidence: links accumulate in insertion
+        // order (deduped first-sighting order), so dropping from the front
+        // retains what the most recent corroborations attested. Keeping the
+        // earliest evidence instead would freeze the audit appendix at the
+        // first sightings forever — the promoted document's evidence would
+        // contradict its own newest distillation.
+        if links.len() > MAX_PROCEDURE_EVIDENCE_LINKS {
+            let overflow = links.len() - MAX_PROCEDURE_EVIDENCE_LINKS;
+            links.drain(..overflow);
+        }
         let mut sessions: Vec<String> =
             serde_json::from_str(&existing_sessions).unwrap_or_default();
         if !sessions.iter().any(|s| s == session_id) {
             sessions.push(session_id.to_string());
             sessions.sort();
             sessions.truncate(MAX_CONTRIBUTING_SESSIONS);
-            merged = true;
         }
-        // A replayed job re-admits byte-identical observations: no new
-        // evidence, no new session, identical distillation. That admission
-        // must be a true no-op — revision inflation on replay would make the
-        // operator surface report movement that never happened, which is why
-        // the merge idempotence is exact rather than merely safe.
-        if !merged {
-            let row_unchanged = tx
-                .query_row(
-                    "SELECT title=?2 AND summary=?3 AND body=?4 AND mode=?5 AND risk_level=?6
-                     FROM memory_procedure_candidates WHERE slug=?1",
-                    params![
-                        slug,
-                        title,
-                        summary,
-                        body,
-                        mode.as_str(),
-                        risk_level.as_str()
-                    ],
-                    |row| row.get::<_, bool>(0),
-                )
-                .map_err(store::database_error)?;
-            if row_unchanged {
-                return Ok(ProcedureAdmission::Skipped);
-            }
-        }
-        let corroborated = sessions.len() >= MIN_CORROBORATING_SESSIONS;
-        let new_status = if corroborated {
-            ProcedureCandidateStatus::Candidate
-        } else {
-            ProcedureCandidateStatus::Observation
-        };
-        let ripened = new_status == ProcedureCandidateStatus::Candidate
-            && status == ProcedureCandidateStatus::Observation;
-        // The newest observation's distillation replaces the row's content:
-        // later runs see more of the pattern's use, and the operator reviews
-        // one coherent method rather than a diff of drafts. Revision counts
-        // admissions so the operator surface can tell a row moved.
+        // The effective new state is compared as a whole, not just whether
+        // this admission merged anything: replayed jobs re-admit
+        // byte-identical observations, and cap-saturated merges can churn
+        // inputs while converging to the identical row — revision inflation
+        // on either would make the operator surface report movement that
+        // never happened. Skipped admissions write nothing, so worker replay
+        // is harmless without a separate invocation ledger.
         let merged_evidence_json = serde_json::to_string(&links).map_err(|_| {
             Error::new(
                 ErrorKind::InvalidData,
@@ -481,6 +506,40 @@ impl MemoryStore {
                 "procedure session serialization failed",
             )
         })?;
+        let corroborated = sessions.len() >= MIN_CORROBORATING_SESSIONS;
+        let new_status = if corroborated {
+            ProcedureCandidateStatus::Candidate
+        } else {
+            ProcedureCandidateStatus::Observation
+        };
+        let ripened = new_status == ProcedureCandidateStatus::Candidate
+            && status == ProcedureCandidateStatus::Observation;
+        let row_unchanged = tx
+            .query_row(
+                "SELECT status=?2 AND title=?3 AND summary=?4 AND body=?5 AND mode=?6
+                     AND risk_level=?7 AND evidence=?8 AND contributing_sessions=?9
+                 FROM memory_procedure_candidates WHERE slug=?1",
+                params![
+                    slug,
+                    new_status.as_str(),
+                    title,
+                    summary,
+                    body,
+                    mode.as_str(),
+                    risk_level.as_str(),
+                    merged_evidence_json,
+                    merged_sessions_json
+                ],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(store::database_error)?;
+        if row_unchanged && !ripened {
+            return Ok(ProcedureAdmission::Skipped);
+        }
+        // The newest observation's distillation replaces the row's content:
+        // later runs see more of the pattern's use, and the operator reviews
+        // one coherent method rather than a diff of drafts. Revision counts
+        // admissions so the operator surface can tell a row moved.
         tx.execute(
             "UPDATE memory_procedure_candidates
              SET status=?2, revision=revision+1, title=?3, summary=?4, body=?5, mode=?6,
@@ -500,11 +559,11 @@ impl MemoryStore {
             ],
         )
         .map_err(store::database_error)?;
-        tx.execute(
-            "UPDATE memory_metadata SET epoch=epoch+1 WHERE singleton=1",
-            [],
-        )
-        .map_err(store::database_error)?;
+        // Procedure rows never enter prompt assembly — they are not memory,
+        // and nothing the model sees derives from them — so mutations do not
+        // bump the memory epoch: an epoch bump buys one spurious capture per
+        // in-flight run for zero visible change. Operator surfaces poll or
+        // read on demand instead.
         tx.commit().map_err(store::database_error)?;
         Ok(if ripened {
             ProcedureAdmission::Ripened
@@ -594,32 +653,110 @@ impl MemoryStore {
         row.map(decode_procedure_row).transpose()
     }
 
-    /// Operator adjudication short of promotion: the row goes terminal. A
-    /// promoted row cannot retire — the file is already authority, and
-    /// deleting the file is the operator's act, not the ledger's.
-    pub fn retire_procedure_candidate(&mut self, slug: &str) -> std::io::Result<bool> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(store::database_error)?;
-        let updated = tx
-            .execute(
+    /// Operator adjudication: the row goes terminal. Retirement reaches the
+    /// promoted file in exactly one case — when its bytes are still the
+    /// byte-identical machine distillation (including the crash-interrupted
+    /// promotion, where the file exists while the row never flipped): that
+    /// file is machine content nothing operator-authored, and retiring the
+    /// row without withdrawing it would leave a procedure the operator just
+    /// adjudicated against live as trusted, selectable workspace content
+    /// forever. A diverged file — operator edits or an independent document
+    /// of the same name — is file authority and survives untouched; a
+    /// missing file retires cleanly. The update is deliberately not
+    /// transactional with the ledger for the same crash-tolerance reason as
+    /// promotion, inverted: the row flips first, then the unlink — a crash
+    /// between them leaves a retired row beside a byte-identical orphan
+    /// file, which a repeated retirement removes, converging without any
+    /// rollback machinery.
+    pub fn retire_procedure_candidate(
+        &mut self,
+        slug: &str,
+        workspace_root: &Path,
+    ) -> std::io::Result<ProcedureRetirement> {
+        if !is_valid_procedure_slug(slug) {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "invalid procedure slug",
+            ));
+        }
+        let Some(candidate) = self.read_procedure_candidate(slug)? else {
+            return Ok(ProcedureRetirement {
+                outcome: ProcedureRetirementOutcome::Missing,
+                file_withdrawn: false,
+            });
+        };
+        // File disposition is decided before the flip. Byte-identical means
+        // the machine distillation itself; anything else means an operator
+        // or third party owns those bytes now. The check runs even for an
+        // already-retired row: a crash between the row flip and the unlink
+        // leaves exactly this byte-identical orphan, and repeating the
+        // retirement is the convergence path that withdraws it.
+        let relative = format!("procedures/{slug}.md");
+        let path = workspace_root.join(&relative);
+        let rendered = render_procedure_document(&candidate);
+        let withdraw = match std::fs::read_to_string(&path) {
+            Ok(existing) => existing == rendered,
+            Err(_) => false,
+        };
+        // Never unlink through a symlinked procedures directory: removal of
+        // a symlink itself is safe (it unlinks the link, not the target),
+        // but a symlinked DIRECTORY would make the unlinked path resolve
+        // outside the workspace.
+        if withdraw {
+            let directory = workspace_root.join("procedures");
+            if directory
+                .symlink_metadata()
+                .map(|metadata| rove_foundation::boundary::is_symlink_or_reparse(&metadata))
+                .unwrap_or(false)
+            {
+                return Err(Error::new(
+                    ErrorKind::PermissionDenied,
+                    "the workspace procedure root is a link; refusing to write through it",
+                ));
+            }
+        }
+        let outcome = if candidate.status != ProcedureCandidateStatus::Retired {
+            let tx = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(store::database_error)?;
+            tx.execute(
                 "UPDATE memory_procedure_candidates
                  SET status='retired', revision=revision+1, updated_at=?2,
                      status_note=COALESCE(status_note, 'retired by the operator')
-                 WHERE slug=?1 AND status IN ('observation','candidate')",
+                 WHERE slug=?1",
                 params![slug, super::worker::now_string()],
             )
             .map_err(store::database_error)?;
-        if updated == 1 {
-            tx.execute(
-                "UPDATE memory_metadata SET epoch=epoch+1 WHERE singleton=1",
-                [],
-            )
-            .map_err(store::database_error)?;
+            // No epoch bump: procedure rows never enter prompt assembly.
+            tx.commit().map_err(store::database_error)?;
+            ProcedureRetirementOutcome::Retired
+        } else {
+            ProcedureRetirementOutcome::AlreadyRetired
+        };
+        let mut file_withdrawn = false;
+        if withdraw {
+            match std::fs::remove_file(&path) {
+                Ok(()) => file_withdrawn = true,
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => {
+                    // The row is terminal; the orphan file is byte-identical
+                    // machine content a repeated retirement can still
+                    // withdraw. Surfacing the failure beats hiding it, but
+                    // failing the whole act would contradict the committed
+                    // flip — the operator retries the unlink.
+                    tracing::warn!(
+                        path = %path.display(),
+                        error = %error,
+                        "procedure retirement committed but the machine-published file could not be withdrawn"
+                    );
+                }
+            }
         }
-        tx.commit().map_err(store::database_error)?;
-        Ok(updated == 1)
+        Ok(ProcedureRetirement {
+            outcome,
+            file_withdrawn,
+        })
     }
 
     /// The operator act of publication: render the candidate into a
@@ -683,7 +820,7 @@ impl MemoryStore {
                 Err(error) if error.kind() == ErrorKind::NotFound => {
                     return Err(Error::new(
                         ErrorKind::NotFound,
-                        "the promoted procedure file is missing; restore it or retire the candidate",
+                        "the promoted procedure file is missing; restore it by hand, or retire the candidate — retirement of a promoted row is supported exactly for this case",
                     ));
                 }
                 Err(error) => return Err(error),
@@ -707,7 +844,11 @@ impl MemoryStore {
         // Workspace confinement is structural: the path is built from a
         // validated slug (no separators possible) joined under the workspace
         // root, so no traversal input exists. What remains is symlink
-        // discipline: never write through a link.
+        // discipline, and it must cover the TARGET FILE as well as the
+        // directory: `read_to_string` on a dangling symlink answers NotFound,
+        // so the divergence check below never sees the link, while
+        // `fs::write` follows it and the promotion lands outside the
+        // workspace entirely.
         std::fs::create_dir_all(&directory)?;
         if directory
             .symlink_metadata()
@@ -717,6 +858,14 @@ impl MemoryStore {
             return Err(Error::new(
                 ErrorKind::PermissionDenied,
                 "the workspace procedure root is a link; refusing to write through it",
+            ));
+        }
+        if let Ok(metadata) = path.symlink_metadata()
+            && rove_foundation::boundary::is_symlink_or_reparse(&metadata)
+        {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "the procedure path is a link; refusing to write through it",
             ));
         }
         if let Ok(existing) = std::fs::read_to_string(&path)
@@ -739,11 +888,7 @@ impl MemoryStore {
             params![slug, super::worker::now_string(), relative],
         )
         .map_err(store::database_error)?;
-        tx.execute(
-            "UPDATE memory_metadata SET epoch=epoch+1 WHERE singleton=1",
-            [],
-        )
-        .map_err(store::database_error)?;
+        // No epoch bump: procedure rows never enter prompt assembly.
         tx.commit().map_err(store::database_error)?;
         Ok(ProcedurePromotion {
             path: relative,
@@ -759,6 +904,28 @@ pub struct ProcedurePromotion {
     /// True when the promotion was already complete — a retried call, not a
     /// new act.
     pub already_promoted: bool,
+}
+
+/// What one retirement act resolved to, for operator surfaces that must
+/// distinguish "nothing existed" from "already terminal" from "done".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcedureRetirementOutcome {
+    /// No such row exists.
+    Missing,
+    /// The row was already terminal.
+    AlreadyRetired,
+    /// The row is now terminal.
+    Retired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcedureRetirement {
+    pub outcome: ProcedureRetirementOutcome,
+    /// True when the machine-published file was byte-identical to the
+    /// distillation and was withdrawn with the retirement. False means either
+    /// no file existed, or a diverged — operator-owned — file survived
+    /// untouched, as file authority requires.
+    pub file_withdrawn: bool,
 }
 
 type ProcedureRow = (
@@ -818,8 +985,13 @@ fn render_procedure_document(candidate: &ProcedureCandidate) -> String {
         ));
     }
     let sessions = candidate.contributing_sessions.join(", ");
+    // The title renders double-quoted: admission validation guarantees it
+    // contains no quote, backslash or control character, so the quoted form
+    // round-trips byte-exactly through the restricted parser's unquoting,
+    // and titles leading with YAML-subset indicators (`&`, `*`, `[`, `!`)
+    // or carrying colons can never corrupt the frontmatter grammar.
     format!(
-        "---\nschema_version: 1\nid: {id}\nversion: 1.0.0\nstatus: active\ntitle: {title}\nmode: {mode}\nrisk_level: {risk}\n---\n\n{summary}\n\n{body}\n\n<!--\nDistilled by memory skill extraction and promoted by the operator.\nContributing sessions ({count}): {sessions}\nEvidence:\n{evidence}-->\n",
+        "---\nschema_version: 1\nid: {id}\nversion: 1.0.0\nstatus: active\ntitle: \"{title}\"\nmode: {mode}\nrisk_level: {risk}\n---\n\n{summary}\n\n{body}\n\n<!--\nDistilled by memory skill extraction and promoted by the operator.\nContributing sessions ({count}): {sessions}\nEvidence:\n{evidence}-->\n",
         id = candidate.slug,
         title = candidate.title,
         mode = candidate.mode.as_str(),

@@ -166,7 +166,7 @@ pub fn run(
         }
         MemoryCommand::ProcedureRetire { slug } => {
             refuse_user_store_procedures(user)?;
-            retire_procedure_candidate(&directory, &slug)?
+            retire_procedure_candidate(&directory, &slug, &workspace.root)?
         }
     };
     println!("{}", serde_json::to_string_pretty(&report)?);
@@ -345,15 +345,25 @@ fn promote_procedure_candidate(
 fn retire_procedure_candidate(
     directory: &std::path::Path,
     slug: &str,
+    workspace_root: &std::path::Path,
 ) -> anyhow::Result<serde_json::Value> {
+    use rove_state::memory::procedure::ProcedureRetirementOutcome;
     let (_guard, mut store) = open_procedure_store(directory)?;
-    let retired = store.retire_procedure_candidate(slug)?;
+    let retirement = store.retire_procedure_candidate(slug, workspace_root)?;
     let status = store
         .read_procedure_candidate(slug)?
         .map(|candidate| candidate.status);
     Ok(serde_json::json!({
         "slug": slug,
-        "retired": retired,
+        "retired": retirement.outcome == ProcedureRetirementOutcome::Retired,
+        "outcome": match retirement.outcome {
+            ProcedureRetirementOutcome::Missing => "missing",
+            ProcedureRetirementOutcome::AlreadyRetired => "already_retired",
+            ProcedureRetirementOutcome::Retired => "retired",
+        },
+        // True only when the machine-published byte-identical file was
+        // withdrawn; a diverged operator-owned file survives untouched.
+        "file_withdrawn": retirement.file_withdrawn,
         "status": status,
     }))
 }
@@ -782,9 +792,16 @@ mod tests {
             serde_json::json!([]),
             &[],
         );
-        let outcome =
-            retire_procedure_candidate(&fixture.memory_directory, "build.fix-clippy").unwrap();
+        let outcome = retire_procedure_candidate(
+            &fixture.memory_directory,
+            "build.fix-clippy",
+            &fixture.workspace.root,
+        )
+        .unwrap();
         assert_eq!(outcome["retired"], true);
+        assert_eq!(outcome["outcome"], "retired");
+        // Nothing was ever promoted, so there is no machine file to withdraw.
+        assert_eq!(outcome["file_withdrawn"], false);
         assert_eq!(outcome["status"], "retired");
         let detail =
             read_procedure_candidate(&fixture.memory_directory, "build.fix-clippy").unwrap();
@@ -796,14 +813,25 @@ mod tests {
                 .contains("retired by the operator")
         );
         // Retiring again is a no-op outcome, not an error.
-        let again =
-            retire_procedure_candidate(&fixture.memory_directory, "build.fix-clippy").unwrap();
+        let again = retire_procedure_candidate(
+            &fixture.memory_directory,
+            "build.fix-clippy",
+            &fixture.workspace.root,
+        )
+        .unwrap();
         assert_eq!(again["retired"], false);
+        assert_eq!(again["outcome"], "already_retired");
         assert_eq!(again["status"], "retired");
         // A missing slug reports no outcome and no row.
-        let missing =
-            retire_procedure_candidate(&fixture.memory_directory, "build.missing").unwrap();
+        let missing = retire_procedure_candidate(
+            &fixture.memory_directory,
+            "build.missing",
+            &fixture.workspace.root,
+        )
+        .unwrap();
         assert_eq!(missing["retired"], false);
+        assert_eq!(missing["outcome"], "missing");
+        assert_eq!(missing["file_withdrawn"], false);
         assert_eq!(missing["status"], serde_json::Value::Null);
         // And a retired row can never be promoted.
         let error = promote_procedure_candidate(
@@ -816,6 +844,42 @@ mod tests {
             error.to_string().contains("retired"),
             "the retired refusal reaches the operator: {error}"
         );
+    }
+
+    #[test]
+    fn procedure_retirement_withdraws_the_byte_identical_machine_file_only() {
+        let fixture = ProcedureFixture::new();
+        let session = realistic_session();
+        fixture.seed(
+            "build.fix-clippy",
+            "candidate",
+            "2026-01-02T00:00:00Z",
+            serde_json::json!([evidence_link(&session, 0, 48)]),
+            &[&session],
+        );
+        promote_procedure_candidate(
+            &fixture.memory_directory,
+            "build.fix-clippy",
+            &fixture.workspace.root,
+        )
+        .unwrap();
+        let path = fixture
+            .workspace
+            .root
+            .join("procedures/build.fix-clippy.md");
+        assert!(path.exists(), "promotion published the file");
+        // The untouched machine distillation is withdrawn with the row:
+        // leaving it live would keep a procedure the operator just
+        // adjudicated against selectable as trusted workspace content.
+        let outcome = retire_procedure_candidate(
+            &fixture.memory_directory,
+            "build.fix-clippy",
+            &fixture.workspace.root,
+        )
+        .unwrap();
+        assert_eq!(outcome["outcome"], "retired");
+        assert_eq!(outcome["file_withdrawn"], true);
+        assert!(!path.exists(), "the machine file is gone");
     }
 
     #[test]

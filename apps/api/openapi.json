@@ -5048,6 +5048,35 @@
         ],
         "type": "object"
       },
+      "ProductMemoryProcedureRetirementOutcome": {
+        "description": "What a retirement request actually did. `missing` never appears in a\nresponse — absence is a 404 — but the store reports it distinctly, so the\nmapping is deliberate rather than a default.",
+        "enum": [
+          "retired",
+          "already_retired"
+        ],
+        "type": "string"
+      },
+      "ProductMemoryProcedureRetirementResponse": {
+        "properties": {
+          "file_withdrawn": {
+            "description": "True when the workspace procedure file was byte-identical machine\ndistillation and is now withdrawn; a diverged operator-owned file\nsurvives untouched, because file authority means the file wins ties.",
+            "type": "boolean"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ProductMemoryProcedureRetirementOutcome"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProductMemoryProcedureStatus",
+            "description": "The row's status after the act, re-read rather than assumed."
+          }
+        },
+        "required": [
+          "outcome",
+          "file_withdrawn",
+          "status"
+        ],
+        "type": "object"
+      },
       "ProductMemoryProcedureRiskLevel": {
         "enum": [
           "low",
@@ -21565,11 +21594,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProductMemoryProcedureDetailResponse"
+                  "$ref": "#/components/schemas/ProductMemoryProcedureRetirementResponse"
                 }
               }
             },
-            "description": "Procedure candidate retired; the row is terminal"
+            "description": "Procedure candidate retired or already retired; a byte-identical machine-published file is withdrawn while operator-diverged files survive"
           },
           "400": {
             "content": {
@@ -21599,7 +21628,7 @@
                 }
               }
             },
-            "description": "The candidate is already terminal; a promoted row cannot retire because the file is authority"
+            "description": "Memory storage is unbounded, unsafe, corrupt, or the procedure root is a link"
           },
           "500": {
             "content": {
