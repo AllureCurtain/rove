@@ -339,14 +339,15 @@ fn assemble_review_model(
     let silent_turn_recovery = config.runtime.recovery.silent_turn_policy();
     let catalog_service = ProviderCatalogService::discover();
     let catalog = catalog_service.load()?;
-    let programmatic_fake = requested_fake
-        || (config.provider.model == "fake"
-            && config
-                .provider
-                .profiles
-                .values()
-                .any(|profile| profile.provider_type == "fake")
-            && catalog.profiles().is_empty());
+    // Same rule as run assembly: an offline-model request never falls
+    // through to real profile resolution, whatever else the catalog holds —
+    // a keychain credential lookup must not gate deterministic local review.
+    let catalog_has_fake_profile = catalog
+        .profiles()
+        .iter()
+        .any(|profile| profile.provider_type == "fake");
+    let programmatic_fake =
+        requested_fake || (config.provider.model == "fake" && !catalog_has_fake_profile);
     if programmatic_fake {
         return Ok((
             Box::new(review_fake_model()),
