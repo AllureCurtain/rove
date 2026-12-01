@@ -12,7 +12,7 @@ use super::args::MemoryCommand;
 
 pub fn run(cwd: Option<String>, trust_project: bool, command: MemoryCommand) -> anyhow::Result<()> {
     let cwd = cwd.map(PathBuf::from).unwrap_or(std::env::current_dir()?);
-    let workspace = Workspace::detect(&cwd)?;
+    let mut workspace = Workspace::detect(&cwd)?;
     let config = AppConfig::load(
         &workspace.root,
         AppConfigOverrides {
@@ -20,6 +20,9 @@ pub fn run(cwd: Option<String>, trust_project: bool, command: MemoryCommand) -> 
             ..AppConfigOverrides::default()
         },
     )?;
+    // State and memory live under the contract layout: rebase the workspace
+    // exactly like runtime sessions do, or scans read an empty legacy index.
+    workspace.state_dir = config.state_dir();
     let directory = resolved_directory(&workspace, &config)?;
     let report = match command {
         MemoryCommand::Provenance { topic, limit } => {
