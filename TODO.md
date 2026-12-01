@@ -37,6 +37,10 @@ Ordered by priority.
 
 ## Recently completed
 
+- 2026-12-03 Offline Fake follow-up: corrected the Rust formatting failure in PR #149; `cargo fmt --all --check` passes. The pushed commit triggers the full existing CI gates.
+
+- 2026-12-01 Fake offline determinism (branch `fix/fake-offline-determinism`): an explicit `--model fake` (or config-selected offline model) no longer resolves real provider profiles when the catalog lacks a fake-typed profile — it selects the programmatic offline client instead. Previously a keyring-backed active profile made fake runs block inside the macOS keychain approval UI during assembly (the `tui_launch_*` test hangs), violating the no-network-deterministic rule. Mechanism verified end to end: the previously hanging pair passes in 0.63 s with the real keyring-backed user config present and never touches the keychain.
+
 Keep only the last 10 entries.
 
 - 2026-11-30 Durable multi-agent collaboration: persistent role snapshots and hidden child Product Sessions reuse Engine, approvals, trace/report, usage and recovery. Web provides independent task tabs, append, failure-only retry, stop and attempt history; provider model selection and actual completion checks preserve custom configuration. Fresh blind review findings were fixed, including cancellation-safe launch ownership, restricted MCP registries, conservative successor recovery, redaction and parent deletion guards. Verified with 844 affected Rust unit tests, 211 API contracts, 4 architecture checks, 1,255 Web tests, 25 Playwright checks, local-model selftests, and the complete isolated HTTP matrix including hard-kill/restart. See `evidence/pilot/2026-11-30-collaboration/VALIDATION.md` for commands, browser observations and verification limits.

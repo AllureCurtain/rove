@@ -103,8 +103,14 @@ impl CliRuntime {
                 .profiles
                 .values()
                 .any(|profile| profile.provider_type == "fake")
-            && catalog.profiles().is_empty()
+            && !catalog
+                .profiles()
+                .iter()
+                .any(|profile| profile.provider_type == "fake")
         {
+            // The configured offline model with no fake-typed catalog profile
+            // must never resolve to a real provider's selection: deterministic
+            // local execution owes no credential lookup.
             return Ok(ModelSelection {
                 profile_id: ProviderProfileId::new("programmatic-fake")?,
                 model: "fake".to_string(),
@@ -164,17 +170,22 @@ impl CliRuntime {
         let catalog = self.provider_catalog.load().map_err(|error| {
             anyhow::anyhow!("provider_unavailable: {error}; configure ~/.rove/config.toml")
         })?;
+        // An explicit request for the offline model wins over catalog
+        // content: `fake` is never a model a real provider serves, so falling
+        // through to profile resolution would pair a real endpoint (and its
+        // keychain credential, whose resolution can block interactively on
+        // macOS) with a client that must cost nothing and need nothing. The
+        // fake-typed catalog profile still applies below when one exists —
+        // it resolves to the same offline client without touching secrets.
         let programmatic_fake_selected = selection
             .is_some_and(|selection| selection.profile_id.to_string() == "programmatic-fake");
+        let catalog_has_fake_profile = catalog
+            .profiles()
+            .iter()
+            .any(|profile| profile.provider_type == "fake");
         if (selection.is_none() || programmatic_fake_selected)
             && self.config.provider.model == "fake"
-            && self
-                .config
-                .provider
-                .profiles
-                .values()
-                .any(|profile| profile.provider_type == "fake")
-            && catalog.profiles().is_empty()
+            && !catalog_has_fake_profile
         {
             return self.assemble_programmatic_fake(message, resume_state).await;
         }
@@ -411,15 +422,26 @@ fn selection_from_config(
             .profiles()
             .into_iter()
             .find(|profile| profile.provider_type == "fake")
-            .map(|profile| profile.id)
-            .map(Ok)
-            .unwrap_or_else(|| ProviderProfileId::new("default"))?;
-        if catalog.profile_config(&fake_profile).is_ok() {
+            .map(|profile| profile.id);
+        if let Some(fake_profile) = fake_profile {
+            if catalog.profile_config(&fake_profile).is_ok() {
+                return Ok(ModelSelection {
+                    profile_id: fake_profile,
+                    model: "fake".to_string(),
+                    reasoning: "default".to_string(),
+                    revision: catalog.revision().to_string(),
+                });
+            }
+        } else {
+            // No fake-typed profile anywhere: the offline request resolves to
+            // the programmatic client. Resolving any real profile here would
+            // pair its endpoint — and its credential lookup — with a client
+            // that must need neither.
             return Ok(ModelSelection {
-                profile_id: fake_profile,
+                profile_id: ProviderProfileId::new("programmatic-fake")?,
                 model: "fake".to_string(),
                 reasoning: "default".to_string(),
-                revision: catalog.revision().to_string(),
+                revision: "programmatic".to_string(),
             });
         }
     }
@@ -547,6 +569,47 @@ mod tests {
             "offline",
             "an explicit fake model selected the real profile, so the run would \
              have made a live request for a model that provider does not serve"
+        );
+        assert_eq!(selection.model, "fake");
+    }
+
+    /// A catalog that holds only real profiles must not capture an explicit
+    /// offline request: before the fix, a user keyring-backed profile made
+    /// `--model fake` block inside the macOS keychain approval UI during
+    /// assembly — deterministic local execution owing a credential lookup.
+    #[test]
+    fn a_fake_model_with_only_real_profiles_resolves_to_the_programmatic_client() {
+        use rove_app_bootstrap::provider::ProviderProfileConfig;
+        use rove_app_bootstrap::provider_catalog::ProviderCatalog;
+        use rove_app_bootstrap::{AppConfig, UserConfigDocument};
+
+        let mut document = UserConfigDocument::default();
+        document.provider.profiles.insert(
+            "real-provider".to_string(),
+            ProviderProfileConfig {
+                label: None,
+                provider_type: "openai".to_string(),
+                base_url: "https://api.example.invalid/v1".to_string(),
+                model: "real-model".to_string(),
+                auth: Default::default(),
+                headers: Default::default(),
+                options: Default::default(),
+                protocol_options: serde_json::json!({}),
+            },
+        );
+        document.model.default_profile = Some("real-provider".to_string());
+        let catalog = ProviderCatalog::from_document(document).unwrap();
+
+        let mut config = AppConfig::default();
+        config.provider.active = Some("real-provider".to_string());
+        config.provider.model = "fake".to_string();
+
+        let selection = selection_from_config(&config, &catalog).unwrap();
+
+        assert_eq!(
+            selection.profile_id.to_string(),
+            "programmatic-fake",
+            "the offline request must never select a credential-backed profile"
         );
         assert_eq!(selection.model, "fake");
     }
