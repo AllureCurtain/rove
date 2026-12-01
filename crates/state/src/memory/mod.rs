@@ -2,6 +2,7 @@
 
 pub mod admission;
 pub mod durable;
+pub mod erasure;
 pub mod evidence;
 pub mod extraction;
 pub mod invalidation;

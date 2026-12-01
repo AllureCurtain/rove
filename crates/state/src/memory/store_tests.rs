@@ -11,6 +11,9 @@ fn topic(slug: &str, content: &str) -> ManagedMemoryTopicWrite {
         confidence: 0.8,
         description: "project conventions".into(),
         content: content.into(),
+        supersedes: None,
+        valid_from: None,
+        valid_until: None,
     }
 }
 

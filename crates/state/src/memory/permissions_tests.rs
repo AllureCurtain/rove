@@ -13,6 +13,9 @@ fn topic(slug: &str) -> ManagedMemoryTopicWrite {
         confidence: 0.8,
         description: "Aurora".into(),
         content: "Use Aurora database".into(),
+        supersedes: None,
+        valid_from: None,
+        valid_until: None,
     }
 }
 
@@ -184,7 +187,7 @@ fn version_one_upgrade_is_explicit_read_only_preview_and_defaults_to_no_grants()
         let store = MemoryStore::open(&directory).unwrap();
         store
             .connection
-            .execute_batch("DROP TABLE memory_evidence_exclusions; DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; DROP TABLE memory_permissions; ALTER TABLE memory_records DROP COLUMN content_hash; PRAGMA user_version=1;")
+            .execute_batch("DROP TABLE memory_erasure_shingles; DROP TABLE memory_evidence_exclusions; DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; DROP TABLE memory_permissions; ALTER TABLE memory_records DROP COLUMN content_hash; PRAGMA user_version=1;")
             .unwrap();
     }
     let before = std::fs::read(directory.join("memory.sqlite")).unwrap();
@@ -204,7 +207,7 @@ fn version_one_upgrade_is_explicit_read_only_preview_and_defaults_to_no_grants()
             .already_enabled
     );
     let store = MemoryStore::open(&directory).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 6);
+    assert_eq!(store.status().unwrap().schema_version, 7);
     assert_eq!(store.permissions().unwrap(), MemoryPermissions::default());
     assert_eq!(store.read("approved").unwrap().unwrap().revision, 1);
 }
@@ -236,7 +239,7 @@ fn empty_database_after_interrupted_creation_requires_explicit_recovery() {
 
 #[test]
 fn unsupported_versions_cannot_use_the_interrupted_creation_recovery_path() {
-    for version in [-1, 7] {
+    for version in [-1, 8] {
         let (_temp, directory) = initialized();
         {
             let store = MemoryStore::open(&directory).unwrap();
@@ -286,7 +289,7 @@ fn version_two_upgrade_preserves_grants_and_adds_session_retrieval_disabled() {
     {
         let store = MemoryStore::open(&directory).unwrap();
         store.connection.execute_batch(
-            "DROP TABLE memory_evidence_exclusions; DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; ALTER TABLE memory_permissions DROP COLUMN session_retrieval; ALTER TABLE memory_permissions DROP COLUMN background_extraction; ALTER TABLE memory_records DROP COLUMN content_hash; PRAGMA user_version=2;"
+            "DROP TABLE memory_erasure_shingles; DROP TABLE memory_evidence_exclusions; DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; ALTER TABLE memory_permissions DROP COLUMN session_retrieval; ALTER TABLE memory_permissions DROP COLUMN background_extraction; ALTER TABLE memory_records DROP COLUMN content_hash; PRAGMA user_version=2;"
         ).unwrap();
     }
     let before = std::fs::read(directory.join("memory.sqlite")).unwrap();
@@ -348,7 +351,7 @@ fn version_three_upgrade_preserves_every_grant_epoch_and_existing_revision_bytes
         assert!(!payload.contains("evidence_links"));
         store
             .connection
-            .execute_batch("DROP TABLE memory_evidence_exclusions; DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; ALTER TABLE memory_permissions DROP COLUMN background_extraction; ALTER TABLE memory_records DROP COLUMN content_hash; PRAGMA user_version=3;")
+            .execute_batch("DROP TABLE memory_erasure_shingles; DROP TABLE memory_evidence_exclusions; DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; ALTER TABLE memory_permissions DROP COLUMN background_extraction; ALTER TABLE memory_records DROP COLUMN content_hash; PRAGMA user_version=3;")
             .unwrap();
         (
             store.status().unwrap().epoch,
@@ -369,7 +372,7 @@ fn version_three_upgrade_preserves_every_grant_epoch_and_existing_revision_bytes
     );
     store::migrate_memory(&directory, true).unwrap();
     let store = MemoryStore::open(&directory).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 6);
+    assert_eq!(store.status().unwrap().schema_version, 7);
     assert_eq!(store.status().unwrap().epoch, epoch);
     assert_eq!(store.read("approved").unwrap().unwrap(), record);
     let after: String = store

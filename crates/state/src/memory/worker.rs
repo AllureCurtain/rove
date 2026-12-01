@@ -35,6 +35,10 @@ pub const MAX_JOB_ATTEMPTS: u32 = 8;
 pub const LEASE_DURATION: Duration = Duration::from_secs(120);
 const BASE_BACKOFF_SECONDS: u64 = 5;
 const MAX_BACKOFF_SECONDS: u64 = 600;
+/// Bound on session files scanned per erasure job. ULID filenames sort in
+/// creation order, so the scan covers the newest files first — the most
+/// likely carriers of a recently deleted memory.
+const MAX_SCAN_FILES: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkerJobKind {
@@ -120,6 +124,54 @@ pub(crate) fn enqueue_worker_job_tx(
     )
     .map_err(store::database_error)?;
     Ok(())
+}
+
+/// Redact matching spans from one prose file, atomically. The rewrite goes
+/// through a same-directory temporary file and rename so a crash never leaves
+/// a half-written note. Runtime note writers append without locking, so a
+/// concurrent flush can theoretically race the rewrite; the compare-and-retry
+/// loop preserves appended content in the common case, and the residual loss
+/// window — a flush landing inside the rewrite of a file being erased — is
+/// documented: notes rewritten by erasure are re-derived state, not evidence.
+fn scan_redact_file(
+    path: &std::path::Path,
+    memory_id: &str,
+    hashes: &std::collections::HashSet<String>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    for _ in 0..3 {
+        let original = match std::fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let spans = super::erasure::find_redaction_spans(&original, hashes);
+        if spans.is_empty() {
+            return Ok(());
+        }
+        let redacted = super::erasure::apply_redactions(&original, &spans);
+        // The scratch name carries the job identity: concurrent erasure jobs
+        // sweeping the same notes file never share one scratch path, so a
+        // rename never publishes another job's partial write.
+        let temporary = path.with_extension(format!("md.rove-erasure-{memory_id}"));
+        {
+            let mut file = std::fs::File::create(&temporary)?;
+            file.write_all(redacted.as_bytes())?;
+            file.sync_all()?;
+        }
+        std::fs::rename(&temporary, path)?;
+        // Detect a concurrent replace: if the file no longer matches what was
+        // written, rescan the newer content rather than leaving it unredacted.
+        let reread = std::fs::read_to_string(path).unwrap_or_default();
+        if reread == redacted {
+            return Ok(());
+        }
+    }
+    let _ = std::fs::remove_file(path.with_extension(format!("md.rove-erasure-{memory_id}")));
+    Err(Error::new(
+        ErrorKind::WouldBlock,
+        "session note kept changing during erasure redaction",
+    ))
 }
 
 impl MemoryStore {
@@ -295,7 +347,84 @@ impl MemoryStore {
                 ));
             }
         }
-        management::erase_derived_topic_file(self.directory(), &payload.slug)
+        management::erase_derived_topic_file(self.directory(), &payload.slug)?;
+        self.scan_prose_derivations(&payload.memory_id)
+    }
+
+    /// Scan prose derivations — session notes and summaries — for verbatim
+    /// copies of the deleted content and redact matching spans in place.
+    /// Content-overlap is the only attribution these channels have: nothing
+    /// records which memory a note sentence came from, but a span that
+    /// byte-matches a distinctive fragment of the deleted content IS the
+    /// copy, whatever wrote it. Runs after the file erase so a replayed job
+    /// that already cleared the view still converges the scan; replay safety
+    /// comes from redaction idempotence (the marker never matches) and from
+    /// deleting the shingle rows only after every file scanned.
+    fn scan_prose_derivations(&mut self, memory_id: &str) -> std::io::Result<()> {
+        let hashes: std::collections::HashSet<String> = {
+            let mut statement = self
+                .connection
+                .prepare("SELECT hash FROM memory_erasure_shingles WHERE memory_id=?1")
+                .map_err(store::database_error)?;
+            statement
+                .query_map([memory_id], |row| row.get::<_, String>(0))
+                .map_err(store::database_error)?
+                .collect::<Result<std::collections::HashSet<_>, _>>()
+                .map_err(store::database_error)?
+        };
+        if hashes.is_empty() {
+            return Ok(());
+        }
+        let sessions_dir = self.directory().join("sessions");
+        let entries = match std::fs::read_dir(&sessions_dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return self.clear_erasure_shingles(memory_id);
+            }
+            Err(error) => return Err(error),
+        };
+        let mut paths: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+        // ULID filenames sort in creation order; scanning newest-first makes
+        // the file cap cover the most likely carriers of a recent deletion.
+        paths.sort_by_key(|path| std::cmp::Reverse(path.file_name().map(|name| name.to_os_string())));
+        let mut scanned = 0usize;
+        for path in paths {
+            if scanned >= MAX_SCAN_FILES {
+                break;
+            }
+            if path.extension().and_then(|ext| ext.to_str()) != Some("md") {
+                continue;
+            }
+            let metadata = match std::fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(_) => continue,
+            };
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                continue;
+            }
+            if metadata.len() > super::erasure::MAX_SCAN_FILE_BYTES {
+                // An externally grown file beyond the scan budget is skipped
+                // rather than partially redacted; the operator's erasure
+                // primitive for it is deleting the run's session file.
+                continue;
+            }
+            scanned += 1;
+            scan_redact_file(&path, memory_id, &hashes)?;
+        }
+        self.clear_erasure_shingles(memory_id)
+    }
+
+    fn clear_erasure_shingles(&mut self, memory_id: &str) -> std::io::Result<()> {
+        self.connection
+            .execute(
+                "DELETE FROM memory_erasure_shingles WHERE memory_id=?1",
+                [memory_id],
+            )
+            .map_err(store::database_error)?;
+        Ok(())
     }
 
     pub(crate) fn complete_job(&mut self, id: i64, attempts: u32) -> std::io::Result<bool> {

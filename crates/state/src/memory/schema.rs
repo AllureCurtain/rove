@@ -239,9 +239,8 @@ pub(super) fn migrate(connection: &mut Connection) -> std::io::Result<()> {
         tx.execute_batch(
             "CREATE TABLE memory_erasure_shingles (
                 memory_id TEXT NOT NULL REFERENCES memory_records(id),
-                position INTEGER NOT NULL CHECK(position >= 0),
                 hash TEXT NOT NULL CHECK(length(hash) = 64),
-                PRIMARY KEY(memory_id, position)
+                PRIMARY KEY(memory_id, hash)
              ) WITHOUT ROWID;",
         )
         .map_err(store::database_error)?;

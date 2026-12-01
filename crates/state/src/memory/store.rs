@@ -597,6 +597,28 @@ impl MemoryStore {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(database_error)?
         };
+        // Derivation erasure input: shingle hashes of every revision's
+        // content, captured before the versions below are blanked. The scan
+        // side reads hashes, never content, so this table is not itself a
+        // copy of what erasure removes. Revisions scan newest-first with a
+        // per-memory cap — the newest content is the most quoted.
+        let mut shingle_count = 0usize;
+        for payload in &history {
+            let previous = decode_record(payload)?;
+            for hash in super::erasure::shingle_hashes(&previous.content) {
+                if shingle_count >= super::erasure::MAX_SHINGLES_PER_MEMORY {
+                    break;
+                }
+                let inserted = tx
+                    .execute(
+                        "INSERT OR IGNORE INTO memory_erasure_shingles(memory_id, hash) VALUES(?1, ?2)",
+                        params![record.id, hash],
+                    )
+                    .map_err(database_error)?;
+                shingle_count += inserted;
+            }
+        }
+        let mut excluded_content_hashes = Vec::new();
         for payload in history {
             let previous = decode_record(&payload)?;
             for link in &previous.evidence_links {
@@ -606,9 +628,11 @@ impl MemoryStore {
                 )
                 .map_err(database_error)?;
             }
+            let content_key = content_identity(&previous.content);
+            excluded_content_hashes.push(content_key.clone());
             tx.execute(
                 "INSERT OR IGNORE INTO memory_exclusions(value) VALUES(?1)",
-                [content_identity(&previous.content)],
+                [content_key],
             )
             .map_err(database_error)?;
             if let Some(reference) = previous.source_ref {
@@ -619,6 +643,18 @@ impl MemoryStore {
                 .map_err(database_error)?;
             }
         }
+        // Derivation cascade: an unconfirmed candidate whose content IS the
+        // deleted content is near-certainly derived from it — a copy the
+        // deletion means to erase — so it must not silently confirm later.
+        // Drop it to disputed with a machine-authored note naming the cause;
+        // an operator who judges the echo independent re-confirms explicitly,
+        // which is exactly the human gate candidates always had. Evidence
+        // overlap is deliberately NOT a cascade trigger: independent facts
+        // routinely share one source message, and the carried-link exemption
+        // keeps such pre-verified candidates confirmable when a sibling dies.
+        // Confirmed memories never cascade: they carry their own human
+        // confirmation.
+        cascade_deletion_to_candidates(&tx, &excluded_content_hashes, &record.slug, &record.id)?;
         record.revision += 1;
         record.updated_at = next_timestamp(Some(&record));
         record.status = MemoryStatus::Tombstone;
@@ -629,6 +665,12 @@ impl MemoryStore {
         record.evidence_links.clear();
         record.source = "unknown".into();
         record.source_kind = MemorySourceKind::Unknown;
+        record.supersedes = None;
+        record.valid_from = None;
+        record.valid_until = None;
+        record.status_note = None;
+        // superseded_by deliberately survives the scrub: it is anti-revival
+        // identity metadata, not fact content.
         tx.execute(
             "UPDATE memory_versions SET payload='{}', replaced_at=?2 WHERE memory_id=?1",
             params![record.id, record.updated_at],
@@ -689,10 +731,19 @@ impl MemoryStore {
         if terms.is_empty() {
             return Ok(Vec::new());
         }
+        // Current-fact exclusion: superseded records are history, and facts
+        // outside their valid-time interval are not current. The comparisons
+        // are lexicographic over canonical fixed-width UTC strings, which is
+        // exactly temporal order; NULL means unbounded/unsuperseded.
+        let now = super::record::canonical_valid_time(&chrono::Utc::now().to_rfc3339())
+            .expect("system time is a valid RFC3339 timestamp");
         let mut statement = self.connection.prepare(
             "SELECT r.payload, bm25(memory_fts, 0.0, 0.0, 3.0, 1.5, 1.0) AS rank FROM memory_fts JOIN memory_records r ON r.id=memory_fts.memory_id AND r.revision=memory_fts.revision
              WHERE memory_fts MATCH ?1 AND r.status!='tombstone' AND (?2 OR r.status='confirmed')
                AND (?3 IS NULL OR json_extract(r.payload, '$.memory_type')=?3)
+               AND json_extract(r.payload, '$.superseded_by') IS NULL
+               AND (json_extract(r.payload, '$.valid_until') IS NULL OR json_extract(r.payload, '$.valid_until') > ?5)
+               AND (json_extract(r.payload, '$.valid_from') IS NULL OR json_extract(r.payload, '$.valid_from') <= ?5)
              ORDER BY rank, r.slug LIMIT ?4"
         ).map_err(database_error)?;
         let rows = statement
@@ -705,7 +756,8 @@ impl MemoryStore {
                         8
                     } else {
                         options.limit.min(200)
-                    }
+                    },
+                    now,
                 ],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?)),
             )
@@ -1097,6 +1149,24 @@ fn import_records(directory: &Path) -> std::io::Result<Vec<(PathBuf, String, Mem
                 .and_then(|value| MemorySourceKind::parse(value))
                 .unwrap_or_default(),
             source_ref: management::memory_source_ref(&fm),
+            supersedes: fm
+                .get("supersedes")
+                .filter(|slug| management::is_valid_memory_topic_slug(slug))
+                .cloned(),
+            superseded_by: fm
+                .get("superseded_by")
+                .filter(|slug| management::is_valid_memory_topic_slug(slug))
+                .cloned(),
+            valid_from: fm
+                .get("valid_from")
+                .and_then(|value| super::record::canonical_valid_time(value)),
+            valid_until: fm
+                .get("valid_until")
+                .and_then(|value| super::record::canonical_valid_time(value)),
+            status_note: fm
+                .get("status_note")
+                .filter(|value| value.len() <= 512 && !value.chars().any(char::is_control))
+                .cloned(),
             created_at: timestamp("created_at"),
             updated_at: timestamp("updated_at"),
         };
@@ -1104,6 +1174,9 @@ fn import_records(directory: &Path) -> std::io::Result<Vec<(PathBuf, String, Mem
             record.source = "unknown".into();
             record.source_kind = MemorySourceKind::Unknown;
             record.source_ref = None;
+            // superseded_by survives the scrub on purpose: it is identity
+            // metadata, not fact content, and clearing it would let the
+            // outdated fact revive as current.
         }
         record.validate()?;
         records.push((path, document, record));
@@ -1126,6 +1199,56 @@ fn import_records(directory: &Path) -> std::io::Result<Vec<(PathBuf, String, Mem
 /// by later metadata edits of the confirmed successor are inert when the
 /// target has become unusable, so a vanished target cannot freeze every future
 /// edit of the successor.
+/// Rewrite every candidate whose content hashes to an excluded body — whose
+/// content IS the deleted content — as disputed, inside the deleting
+/// transaction. Each rewrite is a real revision, so provenance records when
+/// and why the admission state changed. The record being deleted is excluded
+/// by id: while still a candidate its content trivially echoes itself, and
+/// disputing it would write revision N+1 before the tombstone mutation writes
+/// the same revision.
+fn cascade_deletion_to_candidates(
+    tx: &rusqlite::Transaction<'_>,
+    excluded_content_hashes: &[String],
+    deleted_slug: &str,
+    deleted_id: &str,
+) -> std::io::Result<()> {
+    if excluded_content_hashes.is_empty() {
+        return Ok(());
+    }
+    let payloads = {
+        let mut statement = tx
+            .prepare("SELECT payload FROM memory_records WHERE status='candidate' AND id != ?1")
+            .map_err(database_error)?;
+        statement
+            .query_map([deleted_id], |row| row.get::<_, String>(0))
+            .map_err(database_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(database_error)?
+    };
+    for payload in payloads {
+        let mut candidate = decode_record(&payload)?;
+        let echoes_content = excluded_content_hashes
+            .iter()
+            .any(|key| *key == content_identity(&candidate.content));
+        if !echoes_content {
+            continue;
+        }
+        candidate.revision += 1;
+        candidate.updated_at = next_timestamp(Some(&candidate));
+        candidate.status = MemoryStatus::Disputed;
+        candidate.status_note = Some(format!(
+            "derivation cascade: content echoes deleted memory '{deleted_slug}'"
+        ));
+        tx.execute(
+            "UPDATE memory_versions SET replaced_at=?2 WHERE memory_id=?1 AND replaced_at IS NULL",
+            params![candidate.id, candidate.updated_at],
+        )
+        .map_err(database_error)?;
+        insert_record(tx, &candidate)?;
+    }
+    Ok(())
+}
+
 fn apply_supersession(
     tx: &rusqlite::Transaction<'_>,
     record: &MemoryRecord,
@@ -1152,10 +1275,8 @@ fn apply_supersession(
     } else {
         None
     };
-    let edge_is_new = prior
-        .as_ref()
-        .and_then(|prior| prior.supersedes.as_deref())
-        != Some(target_slug);
+    let edge_is_new =
+        prior.as_ref().and_then(|prior| prior.supersedes.as_deref()) != Some(target_slug);
     let activation = prior
         .as_ref()
         .map(|prior| prior.status == MemoryStatus::Candidate)
@@ -1210,7 +1331,10 @@ fn insert_record(tx: &rusqlite::Transaction<'_>, record: &MemoryRecord) -> std::
         "INSERT INTO memory_versions(memory_id,revision,recorded_at,payload) VALUES(?1,?2,?3,?4)",
         params![record.id, record.revision, record.updated_at, payload],
     )
-    .map_err(database_error)?;
+    .map_err(|error| {
+        eprintln!("version insert failed for slug={} id={} rev={}: {error}", record.slug, record.id, record.revision);
+        database_error(error)
+    })?;
     index_record(tx, record)?;
     tx.execute(
         "DELETE FROM memory_view_jobs WHERE memory_id=?1",

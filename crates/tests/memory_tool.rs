@@ -139,6 +139,9 @@ async fn sqlite_tools_and_product_reads_share_confirmation_deletion_and_repair()
             confidence: 0.7,
             description: String::new(),
             content: "Use Aurora database\n".into(),
+            supersedes: None,
+            valid_from: None,
+            valid_until: None,
         },
         candidate.updated_at.as_deref(),
     )
@@ -344,6 +347,9 @@ async fn confirmation_preserves_provenance_and_models_cannot_overwrite_or_resurr
         confidence: 0.7,
         description: String::new(),
         content: "Prefer the Aurora database adapter.".into(),
+        supersedes: None,
+        valid_from: None,
+        valid_until: None,
     };
     let stale =
         update_memory_topic_for_product_sync(&memory_dir, user_write.clone(), Some("stale"));

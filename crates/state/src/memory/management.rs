@@ -408,7 +408,10 @@ pub(crate) fn validate_memory_topic_write(topic: &ManagedMemoryTopicWrite) -> st
     // Valid-time bounds must arrive already canonicalized: SQL filters
     // compare them lexicographically, which only matches temporal order in
     // the fixed-width UTC microsecond form.
-    for bound in [&topic.valid_from, &topic.valid_until].into_iter().flatten() {
+    for bound in [&topic.valid_from, &topic.valid_until]
+        .into_iter()
+        .flatten()
+    {
         if super::record::canonical_valid_time(bound).as_deref() != Some(bound.as_str()) {
             return Err(invalid_input(
                 "memory valid-time bounds must be canonical RFC3339 UTC timestamps",
@@ -418,7 +421,9 @@ pub(crate) fn validate_memory_topic_write(topic: &ManagedMemoryTopicWrite) -> st
     if let (Some(from), Some(until)) = (&topic.valid_from, &topic.valid_until)
         && from >= until
     {
-        return Err(invalid_input("memory valid-time interval is empty or inverted"));
+        return Err(invalid_input(
+            "memory valid-time interval is empty or inverted",
+        ));
     }
     if let Some(supersedes) = &topic.supersedes
         && (!is_valid_memory_topic_slug(supersedes) || *supersedes == topic.slug)
@@ -1604,6 +1609,9 @@ mod tests {
             confidence: 0.9,
             description: "Stable project rules".to_string(),
             content: content.to_string(),
+            supersedes: None,
+            valid_from: None,
+            valid_until: None,
         }
     }
 

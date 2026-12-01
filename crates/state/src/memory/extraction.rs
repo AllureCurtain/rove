@@ -101,6 +101,17 @@ pub struct ExtractionCandidate {
     pub content: String,
     #[serde(default)]
     pub evidence: Vec<ExtractionEvidenceInput>,
+    /// Optional valid-time bounds the model proposes. They are claims, not
+    /// facts: they land on the candidate and current-fact exclusion applies
+    /// only once an operator confirms the memory.
+    #[serde(default)]
+    pub valid_from: Option<String>,
+    #[serde(default)]
+    pub valid_until: Option<String>,
+    /// Optional supersession claim: the slug of the fact this candidate
+    /// replaces. The supersession applies only at operator confirmation.
+    #[serde(default)]
+    pub supersedes: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -164,7 +175,11 @@ pub fn extraction_system_prompt() -> &'static str {
      memory_type is one of user/feedback/project/reference; scope is one of \
      global/project/session; confidence is 0..1. Every evidence fragment must \
      copy a contiguous part of one transcript message VERBATIM and cite that \
-     message's source_ref. If nothing qualifies, answer {\"candidates\": []}."
+     message's source_ref. Two optional fields may accompany a candidate: \
+     \"supersedes\" naming the slug of the existing memory this fact replaces, \
+     and \"valid_from\"/\"valid_until\" as RFC3339 UTC bounds when the fact is \
+     time-limited; both are proposals a human confirms, never silent rewrites. \
+     If nothing qualifies, answer {\"candidates\": []}."
 }
 
 impl MemoryStore {
@@ -573,6 +588,8 @@ impl MemoryStore {
         }
         let memory_type =
             MemoryType::parse(&candidate.memory_type).unwrap_or(MemoryType::Reference);
+        let canonical_time =
+            |raw: Option<String>| raw.and_then(|raw| super::record::canonical_valid_time(&raw));
         let topic = ManagedMemoryTopicWrite {
             slug: candidate.slug.clone(),
             title: candidate.title,
@@ -585,6 +602,11 @@ impl MemoryStore {
             },
             description: candidate.description,
             content: candidate.content,
+            supersedes: candidate
+                .supersedes
+                .filter(|slug| management::is_valid_memory_topic_slug(slug)),
+            valid_from: canonical_time(candidate.valid_from),
+            valid_until: canonical_time(candidate.valid_until),
         };
         if management::validate_memory_topic_write(&topic).is_err() {
             return Ok(false);

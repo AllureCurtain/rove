@@ -176,6 +176,9 @@ async fn linked_memory_admission_read_confirmation_and_delete_use_the_real_execu
             confidence: record.confidence,
             description: record.description,
             content: record.content,
+            supersedes: None,
+            valid_from: None,
+            valid_until: None,
         },
         Some(&record.updated_at),
     )

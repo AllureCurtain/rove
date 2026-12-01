@@ -523,6 +523,9 @@ fn product_memory_write(
         confidence,
         description,
         content,
+        supersedes: None,
+        valid_from: None,
+        valid_until: None,
     }
 }
 
