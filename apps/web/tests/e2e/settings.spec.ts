@@ -539,6 +539,7 @@ test("memory management, runtime health, and critical shortcuts are live", async
   await editor.getByLabel("标题").fill("Session Scoped Reference");
   await editor.getByLabel("类型").selectOption("reference");
   await editor.getByLabel("作用域").selectOption("session");
+  await editor.getByLabel("会话绑定").fill("01HFBR-e2e-session");
   await editor.getByLabel("置信度").fill("0.85");
   await editor.getByLabel("说明").fill("A durable session-scoped fact");
   await editor.getByLabel("内容").fill("This remains in durable memory.");
