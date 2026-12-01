@@ -49,7 +49,7 @@ def main():
             if not success:
                 assert result.returncode != 0, "unsafe operation unexpectedly succeeded"
                 return None
-            assert result.returncode == 0, result.stderr
+            assert result.returncode == 0, f"{arguments}: {result.stderr}"
             return json.loads(result.stdout)
 
         assert run("status")["backend"] == "markdown"
@@ -145,6 +145,7 @@ def main():
         assert run("worker", trusted=True)["queue"]["pending"] == 0
         checks.append("worker pass is bounded and a bogus erasure cannot touch a live topic file")
 
+
         provenance = run("provenance", "rules", "--limit", "20", trusted=True)
         assert provenance["trust"] == "point_in_time_source_identity_only"
         assert len(provenance["revisions"]) == 1
@@ -189,6 +190,37 @@ def main():
         assert run("permissions", trusted=True) == initial_permissions
         assert run("status", trusted=True)["status"]["topics"] == 1
         checks.append("version-1 upgrade is explicit, preview is read-only, and new grants default off")
+
+        # Extraction pipeline end to end. The scan is inert until the operator
+        # grants the purpose; the first scan after that seeds the forward-only
+        # consent watermark, so nothing pre-existing is ever swept; a run that
+        # terminates afterwards is scanned, projected and completed through
+        # the deterministic fake model.
+        ungranted = run("worker", trusted=True)
+        assert ungranted["extraction_scan"] == {"scanned": 0, "enqueued": 0, "in_flight": 0}
+        current_revision = run("permissions", trusted=True)["revision"]
+        extraction_grants = run("set-permissions", "--expected-revision", str(current_revision), "--automatic-recall", "false", "--tool-retrieval", "false", "--model-proposals", "true", "--background-extraction", "true", trusted=True)
+        assert extraction_grants["background_extraction"]
+        first_scan = run("worker", trusted=True)
+        assert first_scan["extraction_scan"] == {"scanned": 0, "enqueued": 0, "in_flight": 0}
+        exec_result = subprocess.run(
+            [str(binary), "-C", str(workspace), "exec", "--approval", "never", "--max-steps", "1", "remember the aurora uplink preference"],
+            env={**env, "ROVE_MODEL": "fake"},
+            text=True,
+            capture_output=True,
+            timeout=45,
+            check=False,
+        )
+        assert "outcome" in exec_result.stdout or exec_result.returncode == 0, exec_result.stderr[-400:]
+        followup = run("worker", trusted=True)
+        assert followup["extraction_scan"]["enqueued"] == 1, followup["extraction_scan"]
+        assert followup["extraction"]["completed"] == 1, followup["extraction"]
+        assert followup["extraction"]["committed_candidates"] == 0
+        assert followup["extraction_model_unavailable"] is False
+        repeat = run("worker", trusted=True)
+        assert repeat["extraction_scan"]["enqueued"] == 0
+        assert repeat["extraction"]["completed"] == 0
+        checks.append("extraction scan seeds forward-only, executes terminal runs once and replays nothing")
 
         interrupted = workspace / "interrupted-memory"
         (interrupted / "topics").mkdir(parents=True)
