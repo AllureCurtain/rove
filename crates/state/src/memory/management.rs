@@ -71,6 +71,7 @@ pub struct ManagedMemoryTopicInfo {
 pub enum ManagedMemorySource {
     ProductSettings,
     LlmTool,
+    Extraction,
     Other,
     Unknown,
 }
@@ -340,7 +341,15 @@ pub(crate) fn validate_memory_topic_write(topic: &ManagedMemoryTopicWrite) -> st
     if !topic.confidence.is_finite() || !(0.0..=1.0).contains(&topic.confidence) {
         return Err(invalid_input("invalid memory topic confidence"));
     }
-    if topic.content.len() > PRODUCT_MEMORY_CONTENT_LIMIT_BYTES || topic.content.contains('\0') {
+    // Whitespace-only content is rejected on every write path, matching the
+    // model-proposal contract: besides being a useless memory, the normalized
+    // exclusion hash of such content would otherwise collide with the empty
+    // string and permanently block unrelated whitespace-only writes after one
+    // deletion.
+    if topic.content.len() > PRODUCT_MEMORY_CONTENT_LIMIT_BYTES
+        || topic.content.contains('\0')
+        || topic.content.trim().is_empty()
+    {
         return Err(invalid_input("invalid memory topic content"));
     }
     Ok(())
@@ -483,6 +492,32 @@ pub(crate) fn publish_derived_topic(
         None => TopicOriginal::Missing,
     };
     persist_topic_document_checked(memory_dir, slug, document, original)
+}
+
+/// Remove whatever occupies the derived topic path without following links or
+/// recursing into foreign directories. The layout guard runs first:
+/// `symlink_metadata` shields only the final component, so without it a
+/// symlinked `topics` parent would redirect the removal outside the memory
+/// directory. A foreign directory errors for operator intervention rather
+/// than being recursively deleted. Idempotent: a missing file is the end state.
+pub(crate) fn erase_derived_topic_file(memory_dir: &Path, slug: &str) -> std::io::Result<()> {
+    if !is_valid_memory_topic_slug(slug) {
+        return Err(invalid_input("invalid memory topic slug"));
+    }
+    ensure_memory_layout(memory_dir)?;
+    let path = memory_dir.join("topics").join(format!("{slug}.md"));
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if metadata.is_dir() && !metadata.file_type().is_symlink() {
+        return Err(permission_denied(
+            "memory erasure target is a foreign directory",
+        ));
+    }
+    fs::remove_file(&path)?;
+    Ok(())
 }
 
 fn prepare_index_upsert(

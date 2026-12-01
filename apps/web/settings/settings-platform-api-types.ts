@@ -52,6 +52,7 @@ export type ProductMemoryLayer = Schema<"ProductMemoryLayer">;
 export const PRODUCT_MEMORY_SOURCES = [
   "product_settings",
   "llm_tool",
+  "extraction",
   "other",
   "unknown",
 ] as const;

@@ -1,10 +1,13 @@
-//! Background memory worker tick: drains durable erasure and maintenance jobs
-//! for every product workspace that opted into the SQLite memory authority.
+//! Background memory worker tick: drains durable erasure jobs and executes
+//! operator-authorized extraction for every product workspace that opted into
+//! the SQLite memory authority.
 //!
 //! Same shape as the scheduled-task scheduler: fire-and-forget, bounded per
-//! tick, cancelled by the state's shutdown token. Each tick is a bounded scan
-//! of product workspaces; one workspace's failure never stalls the rest. The
-//! worker pass itself is bounded and idempotent, so overlapping with the
+//! tick, cancelled by the state's shutdown token. Each tick scans a rotating
+//! window of product workspaces — the rotation is what guarantees a fleet
+//! larger than the per-tick bound drains everywhere rather than starving
+//! workspaces ranked below it. One workspace's failure never stalls the rest.
+//! The worker pass itself is bounded and idempotent, so overlapping with the
 //! inline materialization that follows commits, the CLI `memory worker`
 //! command or another rove process is safe: the queue leases and the
 //! cross-process memory barrier serialize the work.
@@ -15,13 +18,16 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use rove_app_bootstrap::memory_extraction::run_extraction_cycle;
 use rove_product_store::ProductStore;
 use rove_state::memory::store::{self, MemoryStore};
+use rove_state::state::index::StateIndex;
 
 use crate::ApiState;
 
 const MEMORY_WORKER_TICK_SECONDS: u64 = 30;
-/// Bounded scan per tick; a larger workspace fleet drains over later ticks.
+/// Bounded scan per tick; rotation over the fleet drains the rest on later
+/// ticks instead of deterministically starving lower-ranked workspaces.
 const MAX_WORKSPACES_PER_TICK: usize = 32;
 
 pub(crate) fn spawn_memory_worker_scheduler(
@@ -39,6 +45,9 @@ pub(crate) fn spawn_memory_worker_scheduler(
             let period = Duration::from_secs(MEMORY_WORKER_TICK_SECONDS);
             let mut ticker = tokio::time::interval(period);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Rotation cursor: a fleet larger than the per-tick bound must
+            // cycle through every workspace, not recheck the same window.
+            let mut offset = 0usize;
             loop {
                 tokio::select! {
                     _ = shutdown.cancelled() => return,
@@ -47,44 +56,79 @@ pub(crate) fn spawn_memory_worker_scheduler(
                 if shutdown.is_cancelled() {
                     return;
                 }
-                run_memory_worker_tick(&state, &store).await;
+                offset = run_memory_worker_tick(&state, &store, offset).await;
             }
         },
         &handle,
     );
 }
 
-async fn run_memory_worker_tick(state: &ApiState, store: &Arc<dyn ProductStore>) {
+async fn run_memory_worker_tick(
+    state: &ApiState,
+    store: &Arc<dyn ProductStore>,
+    offset: usize,
+) -> usize {
     let workspaces = match store.list_workspaces().await {
         Ok(workspaces) => workspaces,
         Err(error) => {
             tracing::warn!("memory worker workspace scan failed: {error}");
-            return;
+            return offset;
         }
     };
-    for workspace in workspaces.into_iter().take(MAX_WORKSPACES_PER_TICK) {
-        let directory = match memory_dir_for_workspace(state, store, &workspace.id).await {
-            Ok(Some(directory)) => directory,
+    let len = workspaces.len();
+    if len == 0 {
+        return 0;
+    }
+    let start = offset % len;
+    let window: Vec<_> = workspaces
+        .iter()
+        .cycle()
+        .skip(start)
+        .take(len.min(MAX_WORKSPACES_PER_TICK))
+        .cloned()
+        .collect();
+    let next_offset = start + window.len();
+    for workspace in window {
+        let resolved = match memory_context_for_workspace(state, store, &workspace.id).await {
+            Ok(Some(context)) => context,
             Ok(None) => continue,
             Err(error) => {
                 tracing::warn!(workspace_id = %workspace.id, "memory worker skipped a workspace: {error}");
                 continue;
             }
         };
-        let result = tokio::task::spawn_blocking(move || -> std::io::Result<Option<usize>> {
-            if !store::sqlite_memory_enabled(&directory)? {
-                return Ok(None);
-            }
-            let mut store = MemoryStore::open(&directory)?;
-            let report = store.worker_pass()?;
-            Ok(Some(
-                report.completed + report.retried + report.dead_lettered,
-            ))
-        })
-        .await;
+        let result =
+            tokio::task::spawn_blocking(move || -> std::io::Result<Option<(usize, usize)>> {
+                let (workspace, directory, config) = resolved;
+                if !store::sqlite_memory_enabled(&directory)? {
+                    return Ok(None);
+                }
+                let mut store = MemoryStore::open(&directory)?;
+                let report = store.worker_pass()?;
+                let index = StateIndex::new(&workspace.state_dir);
+                let extraction = match run_extraction_cycle(&mut store, &workspace, &index, &config)
+                {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        tracing::warn!("memory extraction cycle failed: {error}");
+                        return Ok(Some((
+                            report.completed + report.retried + report.dead_lettered,
+                            0,
+                        )));
+                    }
+                };
+                Ok(Some((
+                    report.completed + report.retried + report.dead_lettered,
+                    extraction.pass.completed
+                        + extraction.pass.retried
+                        + extraction.pass.dead_lettered
+                        + extraction.scan.enqueued,
+                )))
+            })
+            .await;
         match result {
-            Ok(Ok(Some(processed))) if processed > 0 => {
-                tracing::info!(workspace_id = %workspace.id, processed, "memory worker pass processed jobs");
+            Ok(Ok(Some((processed, extracted)))) if processed + extracted > 0 => {
+                tracing::info!(workspace_id = %workspace.id, processed, extracted, "memory worker pass processed jobs");
             }
             Ok(Ok(_)) => {}
             Ok(Err(error)) => {
@@ -95,25 +139,35 @@ async fn run_memory_worker_tick(state: &ApiState, store: &Arc<dyn ProductStore>)
             }
         }
     }
+    next_offset
 }
 
-/// Resolve the workspace-bounded durable memory directory without failing the
-/// tick on unmanaged or unbounded workspaces.
-async fn memory_dir_for_workspace(
+/// Resolve the workspace, its bounded durable memory directory and its model
+/// configuration without failing the tick on unmanaged or unbounded
+/// workspaces.
+#[allow(clippy::type_complexity)]
+async fn memory_context_for_workspace(
     state: &ApiState,
     store: &Arc<dyn ProductStore>,
     workspace_id: &rove_product_store::ProductWorkspaceId,
-) -> Result<Option<std::path::PathBuf>, String> {
+) -> Result<
+    Option<(
+        rove_foundation::root::Workspace,
+        std::path::PathBuf,
+        rove_app_bootstrap::AppConfig,
+    )>,
+    String,
+> {
     let product_workspace = store
         .get_workspace(workspace_id)
         .await
         .map_err(|error| error.to_string())?;
     let workspace = crate::open_product_workspace(&product_workspace)
         .map_err(|_| "workspace could not be opened".to_string())?;
-    let (_, config) = crate::rebased_workspace_config(state, workspace)
+    let (_, config) = crate::rebased_workspace_config(state, workspace.clone())
         .map_err(|_| "workspace config could not be loaded".to_string())?;
     match config.workspace_bounded_durable_memory_dir() {
-        Ok(directory) => Ok(Some(directory)),
+        Ok(directory) => Ok(Some((workspace, directory, config))),
         Err(_) => Ok(None),
     }
 }

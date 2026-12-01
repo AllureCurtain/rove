@@ -46,16 +46,14 @@ impl MemoryRecord {
             || !(0.0..=1.0).contains(&self.confidence)
             || !matches!(
                 self.source.as_str(),
-                "llm_tool" | "product_settings" | "other" | "unknown"
+                "llm_tool" | "product_settings" | "extraction" | "other" | "unknown"
             )
             || chrono::DateTime::parse_from_rfc3339(&self.created_at).is_err()
             || chrono::DateTime::parse_from_rfc3339(&self.updated_at).is_err()
-            || self.source_ref.as_ref().is_some_and(|reference| {
-                reference
-                    .strip_prefix("tool_call:")
-                    .and_then(|id| id.parse::<rove_foundation::CallId>().ok())
-                    .is_none()
-            })
+            || self
+                .source_ref
+                .as_ref()
+                .is_some_and(|reference| !valid_source_ref(reference))
             || self.evidence_links.len() > MAX_EVIDENCE_LINKS
             || self.evidence_links.iter().any(|link| !link.validate())
             || self
@@ -134,9 +132,33 @@ impl MemoryRecord {
             source: match self.source.as_str() {
                 "llm_tool" => ManagedMemorySource::LlmTool,
                 "product_settings" => ManagedMemorySource::ProductSettings,
+                "extraction" => ManagedMemorySource::Extraction,
                 "other" => ManagedMemorySource::Other,
                 _ => ManagedMemorySource::Unknown,
             },
         }
     }
+}
+
+/// Provenance references are either one interactive tool call invocation or
+/// one background extraction attempt scoped to a run and a topic slug; both
+/// forms are canonical identities, never free text.
+fn valid_source_ref(reference: &str) -> bool {
+    if reference
+        .strip_prefix("tool_call:")
+        .and_then(|id| id.parse::<rove_foundation::CallId>().ok())
+        .is_some()
+    {
+        return true;
+    }
+    let Some(rest) = reference.strip_prefix("extraction:") else {
+        return false;
+    };
+    let mut parts = rest.splitn(2, ':');
+    let (Some(run), Some(slug)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    run.parse::<rove_foundation::types::RunId>()
+        .is_ok_and(|run_id| run_id.to_string() == run)
+        && management::is_valid_memory_topic_slug(slug)
 }

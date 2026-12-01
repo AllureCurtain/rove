@@ -152,6 +152,9 @@ pub enum MemoryCommand {
         /// Authorize only the current session's model evidence tools; omission preserves it.
         #[arg(long, action = clap::ArgAction::Set)]
         session_retrieval: Option<bool>,
+        /// Authorize background extraction of candidate memories from completed sessions; omission preserves it.
+        #[arg(long, action = clap::ArgAction::Set)]
+        background_extraction: Option<bool>,
     },
     /// Preview Markdown to SQLite conversion; stop other rove processes before applying.
     Migrate {
@@ -163,8 +166,12 @@ pub enum MemoryCommand {
     Status,
     /// Retry pending derived Markdown views from the authoritative database.
     Repair,
-    /// Run one bounded memory worker pass: drain due erasure and maintenance jobs.
-    Worker,
+    /// Run one bounded memory worker pass: drain due erasure jobs and execute due extraction.
+    Worker {
+        /// Return dead-lettered jobs to pending before the pass, after clearing what blocked them.
+        #[arg(long)]
+        redrive_dead: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]

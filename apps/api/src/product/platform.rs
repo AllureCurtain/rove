@@ -467,6 +467,7 @@ fn product_memory_topic(topic: ManagedMemoryTopicInfo) -> ProductMemoryTopic {
         source: match topic.source {
             ManagedMemorySource::ProductSettings => ProductMemorySource::ProductSettings,
             ManagedMemorySource::LlmTool => ProductMemorySource::LlmTool,
+            ManagedMemorySource::Extraction => ProductMemorySource::Extraction,
             ManagedMemorySource::Other => ProductMemorySource::Other,
             ManagedMemorySource::Unknown => ProductMemorySource::Unknown,
         },

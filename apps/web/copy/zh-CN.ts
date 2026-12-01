@@ -1519,6 +1519,7 @@ const zhCN = {
     permission_tool_retrieval: "允许模型通过记忆工具主动检索和读取",
     permission_session_retrieval: "允许模型检索和读取当前会话的证据，不包含其他会话或分叉来源会话。",
     permission_model_proposals: "允许模型提出待确认的记忆候选。关闭后人工仍可查看、新建、编辑和删除。",
+    permission_background_extraction: "允许从已完成的会话后台提取记忆候选。这会将已脱敏的终结运行记录发送给当前配置的模型提供方；候选始终需要人工确认。",
     title: "记忆",
     needWorkspace: "请先选择工作区以查看其持久记忆。",
     find: "查找主题",

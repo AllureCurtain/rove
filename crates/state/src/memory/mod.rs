@@ -3,6 +3,7 @@
 pub mod admission;
 pub mod durable;
 pub mod evidence;
+pub mod extraction;
 pub mod layered;
 pub mod management;
 pub mod paths;

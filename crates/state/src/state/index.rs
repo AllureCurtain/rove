@@ -1149,6 +1149,71 @@ impl StateIndex {
             .map_err(std::io::Error::other)?
     }
 
+    /// Runs ordered by run identifier ascending, strictly after `cursor` up to
+    /// and including `high_water`, for incremental background extraction.
+    /// Run identifiers are ULIDs, so identifier order is creation order and a
+    /// cursor position never reorders. The window is bounded by `limit`.
+    pub fn extraction_scan_runs(
+        &self,
+        cursor: Option<&str>,
+        high_water: RunId,
+        limit: usize,
+    ) -> std::io::Result<Vec<RunIndexRecord>> {
+        let conn = match self.connect_read_only() {
+            Ok(conn) => conn,
+            // A workspace without any run has no index file at all: the scan
+            // is empty rather than an error.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let mut stmt = conn
+            .prepare(
+                r#"
+                SELECT run_id, session_id, job_id, status, run_dir, trace_path,
+                       task_state_path, report_path, last_event_seq
+                FROM runs
+                WHERE (?1 IS NULL OR run_id > ?1) AND run_id <= ?2
+                ORDER BY run_id ASC
+                LIMIT ?3
+                "#,
+            )
+            .map_err(io_other)?;
+        let rows = stmt
+            .query_map(
+                params![cursor, high_water.to_string(), limit.clamp(1, 512) as i64],
+                run_record_from_row,
+            )
+            .map_err(io_other)?;
+        let mut records = Vec::new();
+        for row in rows {
+            records.push(row.map_err(io_other)?);
+        }
+        Ok(records)
+    }
+
+    /// The newest run identifier in the index, which is also the extraction
+    /// scan's natural high-water mark and initial cursor position.
+    pub fn newest_run_id(&self) -> std::io::Result<Option<RunId>> {
+        let conn = match self.connect_read_only() {
+            Ok(conn) => conn,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        conn.query_row(
+            "SELECT run_id FROM runs ORDER BY run_id DESC LIMIT 1",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(io_other)?
+        .map(|id| {
+            id.parse::<RunId>().map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "run index id is corrupt")
+            })
+        })
+        .transpose()
+    }
+
     /// Read one neighboring run without scanning or retaining an entire session.
     /// An anchor must belong to the requested session; browsing never changes
     /// the mutable job pointer used for execution and recovery.

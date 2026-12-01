@@ -4,6 +4,7 @@ pub mod assembly;
 pub mod config;
 pub mod factory;
 pub mod home;
+pub mod memory_extraction;
 pub mod project_trust;
 pub mod provider;
 pub mod provider_catalog;

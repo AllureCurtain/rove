@@ -3,7 +3,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use super::store;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 5;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 6;
 const APPLICATION_ID: i64 = 0x524d454d;
 
 pub(super) fn verify(connection: &Connection) -> std::io::Result<()> {
@@ -188,6 +188,37 @@ pub(super) fn migrate(connection: &mut Connection) -> std::io::Result<()> {
         )
         .map_err(store::database_error)?;
         tx.pragma_update(None, "user_version", 5)
+            .map_err(store::database_error)?;
+    }
+    if version < 6 {
+        tx.execute_batch(
+            "ALTER TABLE memory_permissions ADD COLUMN background_extraction INTEGER NOT NULL DEFAULT 0 CHECK(background_extraction IN (0,1));
+             ALTER TABLE memory_records ADD COLUMN content_hash TEXT NOT NULL DEFAULT '' CHECK(length(content_hash) = 0 OR length(content_hash) = 71);",
+        )
+        .map_err(store::database_error)?;
+        // Backfill content hashes for existing records so feedback-loop
+        // deduplication covers pre-upgrade memories. Tombstones keep the empty
+        // hash: their content is already covered by memory_exclusions.
+        let backfill = {
+            let mut statement = tx
+                .prepare("SELECT id, json_extract(payload,'$.content') FROM memory_records WHERE status!='tombstone'")
+                .map_err(store::database_error)?;
+            statement
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(store::database_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(store::database_error)?
+        };
+        for (id, content) in backfill {
+            tx.execute(
+                "UPDATE memory_records SET content_hash=?2 WHERE id=?1",
+                rusqlite::params![id, super::store::content_identity(&content)],
+            )
+            .map_err(store::database_error)?;
+        }
+        tx.pragma_update(None, "user_version", 6)
             .map_err(store::database_error)?;
     }
     tx.commit().map_err(store::database_error)

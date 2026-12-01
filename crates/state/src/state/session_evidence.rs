@@ -27,7 +27,7 @@ use rove_models::Role;
 const MAX_RUNS: usize = 32;
 const MAX_RUN_BYTES: usize = 256 * 1024;
 const MAX_RECORD_BYTES: usize = 128 * 1024;
-const MAX_RECORDS: usize = 8_192;
+pub(crate) const MAX_SCAN_RECORDS: usize = 8_192;
 const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 const MAX_HEADER_BYTES: u64 = 8_192;
 pub const MAX_READ_BYTES: usize = 16 * 1024;
@@ -63,16 +63,16 @@ pub struct EvidenceSearch {
     pub trust: &'static str,
 }
 
-struct EvidenceMessage {
-    source_ref: String,
-    role: &'static str,
-    text: String,
+pub(crate) struct EvidenceMessage {
+    pub(crate) source_ref: String,
+    pub(crate) role: &'static str,
+    pub(crate) text: String,
 }
 
-struct TraceWindow {
-    messages: Vec<EvidenceMessage>,
-    partial: bool,
-    bytes: usize,
+pub(crate) struct TraceWindow {
+    pub(crate) messages: Vec<EvidenceMessage>,
+    pub(crate) partial: bool,
+    pub(crate) bytes: usize,
 }
 
 impl SessionEvidenceSource {
@@ -113,7 +113,7 @@ impl SessionEvidenceSource {
         let index = self.index()?;
         self.verify_current(&index)?;
         let mut windows = std::collections::HashMap::new();
-        let mut budget = MAX_RECORDS;
+        let mut budget = MAX_SCAN_RECORDS;
         let mut links = Vec::new();
         for fragment in fragments {
             let (run_id, _) = parse_reference(&fragment.source_ref)?;
@@ -189,7 +189,7 @@ impl SessionEvidenceSource {
             trust: "untrusted_session_evidence",
         };
         records.truncate(MAX_RUNS);
-        let mut record_budget = MAX_RECORDS;
+        let mut record_budget = MAX_SCAN_RECORDS;
         for record in records {
             if record_budget == 0 {
                 output.partial = true;
@@ -256,7 +256,7 @@ impl SessionEvidenceSource {
             .session_evidence_runs(self.session_id, Some(run_id), 1)?
             .pop()
             .ok_or_else(unavailable)?;
-        let mut budget = MAX_RECORDS;
+        let mut budget = MAX_SCAN_RECORDS;
         let window = self.window(&record, &mut budget)?;
         window
             .messages
@@ -292,10 +292,25 @@ impl SessionEvidenceSource {
     }
 
     fn open_verified(&self, record: &RunIndexRecord) -> std::io::Result<(File, u64)> {
-        let path = checked_path(
-            &self.workspace,
-            &format!("runs/{}/trace.jsonl", record.run_id),
-        )?;
+        open_verified_trace(&self.workspace, record, Some(self.session_id))
+    }
+
+    fn window(&self, record: &RunIndexRecord, budget: &mut usize) -> std::io::Result<TraceWindow> {
+        scan_trace_window(&self.workspace, record, budget, Some(self.session_id))
+    }
+}
+
+/// Open a run's canonical trace verified against its index identity. The
+/// optional session binding additionally pins the trace to one session for
+/// host-bound evidence tools; extraction passes `None` because it works
+/// across sessions under operator authorization.
+pub(crate) fn open_verified_trace(
+    workspace: &rove_foundation::root::Workspace,
+    record: &RunIndexRecord,
+    session_binding: Option<SessionId>,
+) -> std::io::Result<(File, u64)> {
+    {
+        let path = checked_path(workspace, &format!("runs/{}/trace.jsonl", record.run_id))?;
         if !std::fs::metadata(&path)?.is_file() {
             return Err(unavailable());
         }
@@ -328,16 +343,26 @@ impl SessionEvidenceSource {
         if line.seq != 0
             || !matches!(line.event,
             TraceEntry::Meta(RunMeta::RunIdentity {session_id, job_id, run_id, ..})
-            if session_id == self.session_id && session_id == record.session_id
+            if session_binding.is_none_or(|bound| session_id == bound) && session_id == record.session_id
                 && run_id == record.run_id && job_id == record.job_id)
         {
             return Err(unavailable());
         }
         Ok((file, header.len() as u64))
     }
+}
 
-    fn window(&self, record: &RunIndexRecord, budget: &mut usize) -> std::io::Result<TraceWindow> {
-        let (mut file, header_len) = self.open_verified(record)?;
+/// Scan the bounded tail of a verified trace into redacted user/assistant
+/// messages with content-hashed references. Shared by host-bound session
+/// evidence and operator-authorized background extraction.
+pub(crate) fn scan_trace_window(
+    workspace: &rove_foundation::root::Workspace,
+    record: &RunIndexRecord,
+    budget: &mut usize,
+    session_binding: Option<SessionId>,
+) -> std::io::Result<TraceWindow> {
+    {
+        let (mut file, header_len) = open_verified_trace(workspace, record, session_binding)?;
         let end = file.metadata()?.len();
         let start = end.saturating_sub(MAX_RUN_BYTES as u64).max(header_len);
         file.seek(SeekFrom::Start(start))?;

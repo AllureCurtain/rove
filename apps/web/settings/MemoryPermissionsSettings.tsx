@@ -6,7 +6,7 @@ import { useCopy } from "../copy/CopyProvider";
 import type { ProductMemoryPermissions } from "./settings-platform-api-types";
 import type { SettingsPlatformClient } from "./settings-platform-client";
 
-const PURPOSES = ["automatic_recall", "tool_retrieval", "model_proposals", "session_retrieval"] as const;
+const PURPOSES = ["automatic_recall", "tool_retrieval", "model_proposals", "session_retrieval", "background_extraction"] as const;
 
 export function MemoryPermissionsSettings({ client, workspaceId }: {
   client: SettingsPlatformClient;
@@ -46,6 +46,7 @@ export function MemoryPermissionsSettings({ client, workspaceId }: {
         tool_retrieval: permissions.tool_retrieval,
         model_proposals: permissions.model_proposals,
         session_retrieval: permissions.session_retrieval ?? false,
+        background_extraction: permissions.background_extraction ?? false,
         expected_revision: permissions.revision,
         [purpose]: allowed,
       });

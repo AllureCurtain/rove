@@ -75,6 +75,7 @@ pub(crate) async fn set_memory_permissions(
             request.tool_retrieval,
             request.model_proposals,
             request.session_retrieval,
+            request.background_extraction,
         )
     })
     .await
@@ -111,5 +112,6 @@ fn product_permissions(permissions: permissions::MemoryPermissions) -> ProductMe
         permissions.tool_retrieval,
         permissions.model_proposals,
         permissions.session_retrieval,
+        permissions.background_extraction,
     )
 }

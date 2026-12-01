@@ -3204,6 +3204,7 @@ export interface components {
         /** @description Workspace authorization for model memory use, independent of topic confirmation. */
         ProductMemoryPermissions: {
             automatic_recall: boolean;
+            background_extraction?: boolean;
             model_proposals: boolean;
             /** Format: int64 */
             revision: number;
@@ -3217,7 +3218,7 @@ export interface components {
         /** @enum {string} */
         ProductMemoryScope: "global" | "project" | "session";
         /** @enum {string} */
-        ProductMemorySource: "product_settings" | "llm_tool" | "other" | "unknown";
+        ProductMemorySource: "product_settings" | "llm_tool" | "extraction" | "other" | "unknown";
         /** @enum {string} */
         ProductMemorySourceKind: "user_explicit" | "agent_observation" | "model_inference" | "external" | "unknown";
         /** @enum {string} */
@@ -5444,6 +5445,8 @@ export interface components {
         /** @description Whole-set operator update. Stale revisions are refused without changing grants. */
         UpdateProductMemoryPermissionsRequest: {
             automatic_recall: boolean;
+            /** @description Omission preserves this purpose for compatibility with older operators. */
+            background_extraction?: boolean | null;
             /** Format: int64 */
             expected_revision: number;
             model_proposals: boolean;

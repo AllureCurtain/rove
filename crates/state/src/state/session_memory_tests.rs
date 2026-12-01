@@ -61,6 +61,7 @@ impl Fixture {
             true,
             proposals,
             Some(retrieval),
+            None,
         )
         .unwrap();
     }
@@ -532,7 +533,7 @@ fn blocked_linked_writes_recheck_revocation_after_acquiring_the_cross_process_ba
     started_rx.recv().unwrap();
     let revision = locked.permissions().unwrap().revision;
     locked
-        .set_permissions(revision, true, true, true, Some(false))
+        .set_permissions(revision, true, true, true, Some(false), None)
         .unwrap();
     drop(locked);
     assert_eq!(

@@ -4767,6 +4767,9 @@
           "automatic_recall": {
             "type": "boolean"
           },
+          "background_extraction": {
+            "type": "boolean"
+          },
           "model_proposals": {
             "type": "boolean"
           },
@@ -4818,6 +4821,7 @@
         "enum": [
           "product_settings",
           "llm_tool",
+          "extraction",
           "other",
           "unknown"
         ],
@@ -11926,6 +11930,13 @@
         "properties": {
           "automatic_recall": {
             "type": "boolean"
+          },
+          "background_extraction": {
+            "description": "Omission preserves this purpose for compatibility with older operators.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "expected_revision": {
             "format": "int64",

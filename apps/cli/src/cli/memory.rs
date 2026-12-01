@@ -37,6 +37,7 @@ pub fn run(cwd: Option<String>, trust_project: bool, command: MemoryCommand) -> 
             tool_retrieval,
             model_proposals,
             session_retrieval,
+            background_extraction,
         } => serde_json::to_value(permissions::set_permissions(
             &directory,
             expected_revision,
@@ -44,6 +45,7 @@ pub fn run(cwd: Option<String>, trust_project: bool, command: MemoryCommand) -> 
             tool_retrieval,
             model_proposals,
             session_retrieval,
+            background_extraction,
         )?)?,
         MemoryCommand::Migrate { apply } => {
             serde_json::to_value(store::migrate_memory(&directory, apply)?)?
@@ -66,14 +68,29 @@ pub fn run(cwd: Option<String>, trust_project: bool, command: MemoryCommand) -> 
             let repaired = store.rebuild_views()?;
             serde_json::json!({"repaired_views": repaired, "status": store.status()?})
         }
-        MemoryCommand::Worker => {
+        MemoryCommand::Worker { redrive_dead } => {
             let _guard = management::management_guard()?;
             if !store::sqlite_memory_enabled(&directory)? {
                 anyhow::bail!("memory worker requires an explicitly migrated SQLite store");
             }
             let mut store = MemoryStore::open(&directory)?;
+            let redriven = redrive_dead
+                .then(|| store.redrive_dead_jobs())
+                .transpose()?;
             let report = store.worker_pass()?;
-            serde_json::json!({"pass": report, "queue": store.worker_status()?, "status": store.status()?})
+            let index = rove_state::state::index::StateIndex::new(&workspace.state_dir);
+            let extraction = rove_app_bootstrap::memory_extraction::run_extraction_cycle(
+                &mut store, &workspace, &index, &config,
+            )?;
+            serde_json::json!({
+                "pass": report,
+                "redriven_dead": redriven,
+                "extraction": extraction.pass,
+                "extraction_scan": extraction.scan,
+                "extraction_model_unavailable": extraction.model_unavailable,
+                "queue": store.worker_status()?,
+                "status": store.status()?,
+            })
         }
     };
     println!("{}", serde_json::to_string_pretty(&report)?);

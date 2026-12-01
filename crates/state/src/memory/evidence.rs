@@ -50,6 +50,10 @@ impl MemoryEvidenceLink {
         }
     }
 
+    pub(crate) fn source_ref(&self) -> &str {
+        &self.source_ref
+    }
+
     pub(super) fn exclusion_key(&self) -> String {
         format!(
             "{:x}",

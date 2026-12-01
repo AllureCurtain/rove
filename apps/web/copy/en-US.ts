@@ -1572,6 +1572,7 @@ const enUS: CopyDictionary = {
     permission_tool_retrieval: "Allow the model to search and read memory with tools",
     permission_session_retrieval: "Allow the model to search and read evidence in the current session. Other sessions and fork parents are excluded.",
     permission_model_proposals: "Allow the model to propose candidates. People can still inspect, create, edit, and delete memories when this is off.",
+    permission_background_extraction: "Allow background extraction of memory candidates from completed sessions. This sends redacted transcripts of finished runs to the configured model provider; candidates always need confirmation.",
     title: "Memory",
     needWorkspace: "Select a workspace to inspect its durable memory.",
     find: "Find topics",

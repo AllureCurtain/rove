@@ -62,8 +62,16 @@ impl Fixture {
             .unwrap()
             .unwrap()
             .revision;
-        permissions::set_permissions(&directory, revision, false, false, false, Some(enabled))
-            .unwrap();
+        permissions::set_permissions(
+            &directory,
+            revision,
+            false,
+            false,
+            false,
+            Some(enabled),
+            None,
+        )
+        .unwrap();
     }
 
     fn context(&self, bound: bool) -> ToolContext<'_> {
@@ -107,6 +115,7 @@ fn grant_linked(fixture: &Fixture) {
         true,
         true,
         Some(true),
+        None,
     )
     .unwrap();
 }
@@ -283,7 +292,7 @@ async fn linked_saves_refuse_missing_authority_revocation_and_a_different_memory
         "permission_denied"
     );
     let directory = fixture.workspace.state_dir.join("memory");
-    permissions::set_permissions(&directory, 1, true, true, true, Some(false)).unwrap();
+    permissions::set_permissions(&directory, 1, true, true, true, Some(false), None).unwrap();
     assert_eq!(
         executor
             .run(
@@ -297,7 +306,7 @@ async fn linked_saves_refuse_missing_authority_revocation_and_a_different_memory
             .error_code(),
         "permission_denied"
     );
-    permissions::set_permissions(&directory, 2, true, true, false, Some(true)).unwrap();
+    permissions::set_permissions(&directory, 2, true, true, false, Some(true), None).unwrap();
     assert_eq!(
         executor
             .run(

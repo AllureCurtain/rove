@@ -47,6 +47,7 @@ impl Fixture {
             false,
             false,
             Some(enabled),
+            None,
         )
         .unwrap();
     }
@@ -66,8 +67,16 @@ fn independent_default_deny_purpose_is_rechecked_for_search_and_old_references()
         fixture.source.search("Aurora", 8).unwrap_err().kind(),
         ErrorKind::PermissionDenied
     );
-    permissions::set_permissions(&fixture.source.memory_directory, 0, true, true, true, None)
-        .unwrap();
+    permissions::set_permissions(
+        &fixture.source.memory_directory,
+        0,
+        true,
+        true,
+        true,
+        None,
+        None,
+    )
+    .unwrap();
     assert_eq!(
         fixture.source.search("Aurora", 8).unwrap_err().kind(),
         ErrorKind::PermissionDenied

@@ -71,9 +71,9 @@ def main():
         checks.append("two-process apply is idempotent; views repair")
 
         initial_permissions = run("permissions")
-        assert initial_permissions == {"revision": 0, "automatic_recall": False, "tool_retrieval": False, "model_proposals": False, "session_retrieval": False}
+        assert initial_permissions == {"revision": 0, "automatic_recall": False, "tool_retrieval": False, "model_proposals": False, "session_retrieval": False, "background_extraction": False}
         granted = run("set-permissions", "--expected-revision", "0", "--automatic-recall", "true", "--tool-retrieval", "true", "--model-proposals", "false")
-        assert granted == {"revision": 1, "automatic_recall": True, "tool_retrieval": True, "model_proposals": False, "session_retrieval": False}
+        assert granted == {"revision": 1, "automatic_recall": True, "tool_retrieval": True, "model_proposals": False, "session_retrieval": False, "background_extraction": False}
         run("set-permissions", "--expected-revision", "0", "--automatic-recall", "false", "--tool-retrieval", "false", "--model-proposals", "false", success=False)
         assert run("permissions") == granted
         checks.append("purpose grants are operator-owned and stale revisions cannot undo changes")
@@ -121,7 +121,7 @@ def main():
         assert run("set-permissions", "--expected-revision", "1", "--automatic-recall", "false", "--tool-retrieval", "false", "--model-proposals", "false", trusted=True) == session_grant
         assert not run("set-permissions", "--expected-revision", "1", "--automatic-recall", "false", "--tool-retrieval", "false", "--model-proposals", "false", "--session-retrieval", "false", trusted=True)["session_retrieval"]
         with sqlite3.connect(custom / "memory.sqlite") as connection:
-            connection.executescript("DROP TABLE memory_evidence_exclusions; DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; ALTER TABLE memory_permissions DROP COLUMN session_retrieval; PRAGMA user_version=2;")
+            connection.executescript("DROP TABLE memory_evidence_exclusions; DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; ALTER TABLE memory_permissions DROP COLUMN session_retrieval; ALTER TABLE memory_permissions DROP COLUMN background_extraction; ALTER TABLE memory_records DROP COLUMN content_hash; PRAGMA user_version=2;")
         assert run("migrate", trusted=True)["schema_upgrade_required"]
         run("migrate", "--apply", trusted=True)
         assert run("permissions", trusted=True) == {**initial_permissions, "revision": 2}
@@ -157,26 +157,30 @@ def main():
         run("provenance", "../rules", trusted=True, success=False)
         checks.append("operator provenance is bounded, excludes topic/source text and refuses unsafe slugs")
 
-        before_grants = run("set-permissions", "--expected-revision", "2", "--automatic-recall", "true", "--tool-retrieval", "true", "--model-proposals", "true", "--session-retrieval", "true", trusted=True)
+        before_grants = run("set-permissions", "--expected-revision", "2", "--automatic-recall", "true", "--tool-retrieval", "true", "--model-proposals", "true", "--session-retrieval", "true", "--background-extraction", "true", trusted=True)
+        assert before_grants["background_extraction"]
         before_epoch = run("status", trusted=True)["status"]["epoch"]
         with sqlite3.connect(custom / "memory.sqlite") as connection:
             before_payload = connection.execute("SELECT payload FROM memory_versions").fetchall()
-            connection.executescript("DROP TABLE memory_evidence_exclusions; DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; PRAGMA user_version=3;")
+            connection.executescript("DROP TABLE memory_evidence_exclusions; DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; ALTER TABLE memory_permissions DROP COLUMN background_extraction; ALTER TABLE memory_records DROP COLUMN content_hash; PRAGMA user_version=3;")
         before_upgrade = (custom / "memory.sqlite").read_bytes()
         run("provenance", "rules", trusted=True, success=False)
         assert run("migrate", trusted=True)["schema_upgrade_required"]
         assert (custom / "memory.sqlite").read_bytes() == before_upgrade
         run("migrate", "--apply", trusted=True)
-        assert run("permissions", trusted=True) == before_grants
+        # Purposes that existed at version 3 survive the upgrade; the new
+        # background-extraction purpose defaults deny because the rolled-back
+        # schema had no value to preserve.
+        assert run("permissions", trusted=True) == {**before_grants, "background_extraction": False}
         assert run("status", trusted=True)["status"]["epoch"] == before_epoch
-        assert run("status", trusted=True)["status"]["schema_version"] == 5
+        assert run("status", trusted=True)["status"]["schema_version"] == 6
         with sqlite3.connect(custom / "memory.sqlite") as connection:
             assert connection.execute("SELECT payload FROM memory_versions").fetchall() == before_payload
         assert run("provenance", "rules", trusted=True) == provenance
-        checks.append("explicit version-3 upgrade preserves all purposes, revision, epoch, payload bytes and provenance")
+        checks.append("explicit version-3 upgrade preserves prior purposes, revision, epoch, payload bytes and provenance; new purposes default deny")
 
         with sqlite3.connect(custom / "memory.sqlite") as connection:
-            connection.executescript("DROP TABLE memory_evidence_exclusions; DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; DROP TABLE memory_permissions; PRAGMA user_version=1;")
+            connection.executescript("DROP TABLE memory_evidence_exclusions; DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; DROP TABLE memory_permissions; ALTER TABLE memory_records DROP COLUMN content_hash; PRAGMA user_version=1;")
         before_upgrade = (custom / "memory.sqlite").read_bytes()
         run("permissions", trusted=True, success=False)
         assert run("migrate", trusted=True)["schema_upgrade_required"]

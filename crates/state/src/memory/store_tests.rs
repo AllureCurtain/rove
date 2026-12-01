@@ -22,7 +22,8 @@ fn initialized() -> (tempfile::TempDir, PathBuf) {
     let temp = tempfile::TempDir::new().unwrap();
     let directory = temp.path().join("memory");
     migrate_memory(&directory, true).unwrap();
-    super::super::permissions::set_permissions(&directory, 0, true, true, true, None).unwrap();
+    super::super::permissions::set_permissions(&directory, 0, true, true, true, None, None)
+        .unwrap();
     (temp, directory)
 }
 
@@ -73,7 +74,8 @@ fn preview_is_read_only_and_apply_preserves_legacy_admission_and_tombstones() {
     assert!(!directory.join(AUTHORITY_MARKER).exists());
     assert!(migrate_memory(&directory, true).unwrap().applied);
     assert!(migrate_memory(&directory, true).unwrap().already_enabled);
-    super::super::permissions::set_permissions(&directory, 0, true, true, true, None).unwrap();
+    super::super::permissions::set_permissions(&directory, 0, true, true, true, None, None)
+        .unwrap();
     let store = MemoryStore::open(&directory).unwrap();
     assert_eq!(store.status().unwrap().topics, 3);
     assert_eq!(store.status().unwrap().tombstones, 1);
@@ -84,11 +86,9 @@ fn preview_is_read_only_and_apply_preserves_legacy_admission_and_tombstones() {
     assert_eq!(search(&store, "database", false).len(), 1);
     assert_eq!(search(&store, "database", true).len(), 3);
     assert!(store.read("deleted").unwrap().is_none());
-    assert!(
-        !fs::read_to_string(directory.join("topics/deleted.md"))
-            .unwrap()
-            .contains("Should never survive")
-    );
+    // The imported tombstone's derived file is erased on materialization
+    // rather than republished: erasure converges to absence.
+    assert!(!directory.join("topics/deleted.md").exists());
 }
 
 #[test]
@@ -236,9 +236,9 @@ fn deletion_erases_history_fts_and_views_and_excludes_new_identity_replay() {
             .is_err()
     );
     store.rebuild_views().unwrap();
-    let document = fs::read_to_string(directory.join("topics/private.md")).unwrap();
-    assert!(document.contains("status: tombstone"));
-    assert!(!document.contains("removable"));
+    // Erasure converges to absence: neither the inline drain nor a later
+    // rebuild ever resurrects even the metadata-free tombstone stub.
+    assert!(!directory.join("topics/private.md").exists());
     assert!(
         !fs::read_to_string(directory.join("MEMORY.md"))
             .unwrap()
@@ -294,7 +294,8 @@ fn full_text_search_crosses_navigation_limit_and_handles_cjk_without_fts_syntax_
     )
     .unwrap();
     migrate_memory(&directory, true).unwrap();
-    super::super::permissions::set_permissions(&directory, 0, true, true, true, None).unwrap();
+    super::super::permissions::set_permissions(&directory, 0, true, true, true, None, None)
+        .unwrap();
     let store = MemoryStore::open(&directory).unwrap();
     assert_eq!(search(&store, "数据库", false)[0].slug, "zz-database");
     assert_eq!(search(&store, "Postgres", false)[0].slug, "zz-database");
@@ -483,4 +484,81 @@ fn symlink_and_hardlink_database_boundaries_are_rejected_without_modifying_the_t
     fs::remove_dir_all(directory.join("topics")).unwrap();
     symlink(temp.path(), directory.join("topics")).unwrap();
     assert!(migrate_memory(&directory, false).is_err());
+}
+
+#[test]
+fn deleting_a_sibling_does_not_freeze_confirmation_of_linked_memories() {
+    let (_temp, directory) = initialized();
+    super::super::permissions::set_permissions(&directory, 1, true, true, true, Some(true), None)
+        .unwrap();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    // One source message routinely yields several candidate facts. The links
+    // are constructed exactly as verified proposal evidence: a session-bound
+    // reference into one trace record.
+    let session = rove_foundation::SessionId::new();
+    let run = rove_foundation::RunId::new();
+    let reference = format!(
+        "ev1:{run}:7:{:x}",
+        sha2::Sha256::digest(b"trace-record-bytes"),
+        run = run
+    );
+    let link = crate::memory::evidence::MemoryEvidenceLink::verified(
+        session,
+        reference,
+        0,
+        "shared fact",
+        "user",
+    );
+    store
+        .propose_with_evidence(
+            topic("first", "First fact from shared evidence"),
+            invocation(),
+            vec![link.clone()],
+        )
+        .unwrap();
+    let second = store
+        .propose_with_evidence(
+            topic("second", "Second fact from shared evidence"),
+            invocation(),
+            vec![link.clone()],
+        )
+        .unwrap();
+    assert!(store.delete("first").unwrap());
+    // The sibling's unchanged-body confirmation retains its already-verified
+    // attestation: exclusion scopes fresh attachments, not existing ones.
+    let confirmed = store
+        .write_user(
+            topic("second", "Second fact from shared evidence"),
+            false,
+            Some(&second.updated_at),
+        )
+        .unwrap();
+    assert_eq!(confirmed.status, MemoryStatus::Confirmed);
+    assert_eq!(confirmed.evidence_links.len(), 1);
+    // Fresh attachments of the same source remain refused everywhere.
+    assert!(
+        store
+            .propose_with_evidence(
+                topic("third", "Third fact from shared evidence"),
+                invocation(),
+                vec![link],
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn whitespace_only_content_is_rejected_before_exclusion_collisions() {
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    assert!(
+        store
+            .write_user(topic("blank", "   \n\t  "), true, None)
+            .is_err()
+    );
+    assert!(
+        store
+            .write_user(topic("blank", "Real content"), true, None)
+            .is_ok()
+    );
 }

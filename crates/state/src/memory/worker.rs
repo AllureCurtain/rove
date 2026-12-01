@@ -141,8 +141,10 @@ impl MemoryStore {
     }
 
     /// One bounded worker pass: drain due derived-view obligations inline, then
-    /// claim and execute due worker jobs one at a time. Never leaves a job
-    /// half-completed: a crash mid-action replays the idempotent action.
+    /// claim and execute due deterministic worker jobs one at a time. Never
+    /// leaves a job half-completed: a crash mid-action replays the idempotent
+    /// action. Extraction jobs are not claimed here: executing them needs a
+    /// model, which only the host-driven extraction pass can provide.
     pub fn worker_pass(&mut self) -> std::io::Result<WorkerPassReport> {
         let mut report = WorkerPassReport::default();
         if let Ok(drained) = self.materialize_pending() {
@@ -150,7 +152,7 @@ impl MemoryStore {
         }
         for _ in 0..WORKER_PASS_JOB_LIMIT {
             let now = Utc::now();
-            let Some(job) = self.claim_next_job(now)? else {
+            let Some(job) = self.claim_next_job(now, WorkerJobKind::ErasureCleanup)? else {
                 break;
             };
             match self.execute_job(&job) {
@@ -174,8 +176,20 @@ impl MemoryStore {
         Ok(report)
     }
 
-    fn claim_next_job(&mut self, now: DateTime<Utc>) -> std::io::Result<Option<ClaimedJob>> {
-        let now_string = now.to_rfc3339();
+    /// Claim one due extraction job for the host-driven extraction pass.
+    pub(crate) fn claim_extraction_job(&mut self) -> std::io::Result<Option<ClaimedJob>> {
+        self.claim_next_job(Utc::now(), WorkerJobKind::Extraction)
+    }
+
+    fn claim_next_job(
+        &mut self,
+        now: DateTime<Utc>,
+        kind: WorkerJobKind,
+    ) -> std::io::Result<Option<ClaimedJob>> {
+        // Fixed-width formatting is load-bearing: the lexicographic comparison
+        // against stored timestamps is only a chronological comparison when
+        // both sides share one width and terminator.
+        let now_string = now.to_rfc3339_opts(SecondsFormat::Nanos, true);
         let lease_until = deadline(now, LEASE_DURATION);
         let tx = self
             .connection
@@ -184,10 +198,10 @@ impl MemoryStore {
         let candidate: Option<(i64, String, String, u32)> = tx
             .query_row(
                 "SELECT id,kind,payload,attempts FROM memory_worker_jobs
-                 WHERE (state='pending' AND available_at<=?1)
-                    OR (state='running' AND lease_until IS NOT NULL AND lease_until<?1)
+                 WHERE kind=?2 AND ((state='pending' AND available_at<=?1)
+                    OR (state='running' AND lease_until IS NOT NULL AND lease_until<?1))
                  ORDER BY id LIMIT 1",
-                [now_string],
+                params![now_string, kind.as_str()],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()
@@ -232,11 +246,11 @@ impl MemoryStore {
     fn execute_job(&mut self, job: &ClaimedJob) -> std::io::Result<()> {
         match job.kind {
             WorkerJobKind::ErasureCleanup => self.execute_erasure_cleanup(&job.payload),
-            // Extraction jobs are enqueued by the extraction stage; no producer
-            // exists at this stage, so any such row is foreign or premature.
+            // Unreachable through worker_pass, which only claims erasure jobs;
+            // extraction is executed exclusively by the host-driven pass.
             WorkerJobKind::Extraction => Err(Error::new(
                 ErrorKind::InvalidInput,
-                "memory extraction is not available in this build",
+                "memory extraction requires the host-driven extraction pass",
             )),
         }
     }
@@ -281,10 +295,10 @@ impl MemoryStore {
                 ));
             }
         }
-        erase_derived_topic_file(self.directory(), &payload.slug)
+        management::erase_derived_topic_file(self.directory(), &payload.slug)
     }
 
-    fn complete_job(&mut self, id: i64, attempts: u32) -> std::io::Result<bool> {
+    pub(crate) fn complete_job(&mut self, id: i64, attempts: u32) -> std::io::Result<bool> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -299,7 +313,89 @@ impl MemoryStore {
         Ok(changed == 1)
     }
 
-    fn fail_job(
+    /// Failure that retrying cannot fix: corrupt payloads, missing runs,
+    /// withdrawn consent. Dead-letters immediately rather than spending the
+    /// backoff budget on work that can never succeed.
+    pub(crate) fn fail_job_permanent(
+        &mut self,
+        id: i64,
+        attempts: u32,
+        error: &Error,
+    ) -> std::io::Result<()> {
+        let mut reason = error.to_string();
+        while reason.len() > 512 {
+            reason.pop();
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(store::database_error)?;
+        tx.execute(
+            "UPDATE memory_worker_jobs SET state='dead',lease_until=NULL,last_error=?3 WHERE id=?1 AND attempts=?2 AND state='running'",
+            params![id, attempts, reason],
+        )
+        .map_err(store::database_error)?;
+        tx.commit().map_err(store::database_error)?;
+        Ok(())
+    }
+
+    /// Return a claimed job to pending with a fixed short delay without an
+    /// error. Used when the work is not ready yet — a run still in flight —
+    /// so the failure backoff budget stays reserved for real failures. A job
+    /// whose run never terminates dead-letters once it outlives its caller's
+    /// patience bound instead of pinning the queue forever.
+    pub(crate) fn requeue_job_not_ready(
+        &mut self,
+        id: i64,
+        attempts: u32,
+        delay: Duration,
+    ) -> std::io::Result<()> {
+        let retry_at = deadline(Utc::now(), delay);
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(store::database_error)?;
+        tx.execute(
+            "UPDATE memory_worker_jobs SET state='pending',available_at=?3,lease_until=NULL WHERE id=?1 AND attempts=?2 AND state='running'",
+            params![id, attempts, retry_at],
+        )
+        .map_err(store::database_error)?;
+        tx.commit().map_err(store::database_error)?;
+        Ok(())
+    }
+
+    /// When the job was first enqueued, RFC 3339. Dead-letter patience bounds
+    /// compare against this so a not-ready loop cannot run forever.
+    pub(crate) fn job_created_at(&mut self, id: i64) -> std::io::Result<Option<String>> {
+        self.connection
+            .query_row(
+                "SELECT created_at FROM memory_worker_jobs WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(store::database_error)
+    }
+
+    /// Operator-driven redrive of dead-lettered jobs after the obstruction
+    /// that killed them is cleared. The attempt counter resets because the
+    /// dead letter records a resolved operator decision, not ongoing failure.
+    pub fn redrive_dead_jobs(&mut self) -> std::io::Result<usize> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(store::database_error)?;
+        let changed = tx
+            .execute(
+                "UPDATE memory_worker_jobs SET state='pending',attempts=0,available_at=?1,lease_until=NULL WHERE state='dead'",
+                [now_string()],
+            )
+            .map_err(store::database_error)?;
+        tx.commit().map_err(store::database_error)?;
+        Ok(changed)
+    }
+
+    pub(crate) fn fail_job(
         &mut self,
         id: i64,
         attempts: u32,
@@ -335,33 +431,13 @@ impl MemoryStore {
     }
 }
 
-struct ClaimedJob {
-    id: i64,
-    kind: WorkerJobKind,
-    payload: String,
+pub(crate) struct ClaimedJob {
+    pub(crate) id: i64,
+    #[allow(dead_code)]
+    pub(crate) kind: WorkerJobKind,
+    pub(crate) payload: String,
     /// The attempt counter after claiming; fences completion and failure.
-    attempts: u32,
-}
-
-/// Remove whatever occupies the derived topic path without following links or
-/// recursing into foreign directories. A foreign directory is dead-lettered
-/// for operator intervention rather than recursively deleted.
-fn erase_derived_topic_file(directory: &std::path::Path, slug: &str) -> std::io::Result<()> {
-    let topics = directory.join("topics");
-    let path = topics.join(format!("{slug}.md"));
-    let metadata = match std::fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    if metadata.is_dir() && !metadata.file_type().is_symlink() {
-        return Err(Error::new(
-            ErrorKind::PermissionDenied,
-            "memory erasure target is a foreign directory",
-        ));
-    }
-    std::fs::remove_file(&path)?;
-    Ok(())
+    pub(crate) attempts: u32,
 }
 
 #[cfg(test)]

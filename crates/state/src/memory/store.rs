@@ -291,6 +291,22 @@ impl MemoryStore {
             .filter(|current| current.content == topic.content)
             .map(|current| current.evidence_links.clone())
             .unwrap_or_default();
+        // Carried-forward links attach nothing fresh: they were verified at
+        // proposal time and exclusion is scoped to new attachments. Without
+        // this exemption, deleting one memory would freeze every sibling
+        // candidate that happens to share its source message, because the
+        // operator could neither confirm nor metadata-edit it again.
+        let carried = existing
+            .as_ref()
+            .filter(|current| current.content == topic.content)
+            .map(|current| {
+                current
+                    .evidence_links
+                    .iter()
+                    .map(MemoryEvidenceLink::exclusion_key)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         let mut record = record_from_write(
             topic,
             existing.as_ref(),
@@ -302,7 +318,7 @@ impl MemoryStore {
                 .and_then(|record| record.source_ref.clone()),
         );
         record.evidence_links = evidence_links;
-        self.commit_record(record)
+        self.commit_record_exempting(record, &carried, &[])
     }
 
     pub fn propose(
@@ -364,7 +380,89 @@ impl MemoryStore {
         self.commit_record(record)
     }
 
+    /// Commit one verified extraction candidate. Unlike interactive proposals,
+    /// the evidence here is the operator-authorized background scan of a
+    /// terminal run, so the session-evidence grant does not apply; the
+    /// extraction grant takes its place. Both grants are re-validated inside
+    /// the commit transaction so revocation between job claim and commit
+    /// cannot admit a candidate against withdrawn consent.
+    pub(crate) fn propose_extracted(
+        &mut self,
+        topic: ManagedMemoryTopicWrite,
+        source_ref: String,
+        evidence_links: Vec<MemoryEvidenceLink>,
+    ) -> std::io::Result<MemoryRecord> {
+        self.require_purpose(MemoryPurpose::BackgroundExtraction)?;
+        self.require_purpose(MemoryPurpose::ModelProposals)?;
+        management::validate_memory_topic_write(&topic)?;
+        if evidence_links.is_empty() {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "extraction candidates require verified evidence",
+            ));
+        }
+        // Same invocation-identity rule as interactive proposals: retrying a
+        // completed extraction must never rewrite the topic it first wrote.
+        let prior: Option<String> = self.connection.query_row(
+            "SELECT payload FROM memory_versions WHERE json_extract(payload,'$.source_ref')=?1 ORDER BY revision LIMIT 1",
+            [&source_ref], |row| row.get(0),
+        ).optional().map_err(database_error)?;
+        if let Some(prior) = prior {
+            let prior = decode_record(&prior)?;
+            if prior.slug == topic.slug
+                && same_topic(&prior, &topic)
+                && prior.evidence_links == evidence_links
+            {
+                return Ok(prior);
+            }
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "memory extraction invocation was already committed with different content",
+            ));
+        }
+        let existing = self.current(&topic.slug)?;
+        if let Some(current) = &existing
+            && current.status != MemoryStatus::Candidate
+        {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "only candidate memory topics may be updated by extraction; confirmed and deleted topics are protected",
+            ));
+        }
+        let mut record = record_from_write(
+            topic,
+            existing.as_ref(),
+            MemoryStatus::Candidate,
+            "extraction",
+            MemorySourceKind::ModelInference,
+            Some(source_ref),
+        );
+        record.evidence_links = evidence_links;
+        self.commit_record_exempting(
+            record,
+            &[],
+            &[
+                MemoryPurpose::BackgroundExtraction,
+                MemoryPurpose::ModelProposals,
+            ],
+        )
+    }
+
     fn commit_record(&mut self, record: MemoryRecord) -> std::io::Result<MemoryRecord> {
+        self.commit_record_exempting(record, &[], &[])
+    }
+
+    /// Commit one revision. `revalidate` lists consent purposes re-checked
+    /// inside the commit transaction itself, closing the window between a
+    /// caller's earlier check and the write; interactive paths pass nothing
+    /// because their caller holds the cross-process management guard across
+    /// check and commit.
+    fn commit_record_exempting(
+        &mut self,
+        record: MemoryRecord,
+        exempt_link_keys: &[String],
+        revalidate: &[MemoryPurpose],
+    ) -> std::io::Result<MemoryRecord> {
         record.validate()?;
         if record.revision > MAX_REVISIONS {
             return Err(Error::new(
@@ -376,6 +474,28 @@ impl MemoryStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(database_error)?;
+        if !revalidate.is_empty() {
+            let grants: (bool, bool) = tx
+                .query_row(
+                    "SELECT background_extraction, model_proposals FROM memory_permissions WHERE singleton=1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(database_error)?;
+            let permitted = revalidate.iter().all(|purpose| match purpose {
+                MemoryPurpose::BackgroundExtraction => grants.0,
+                MemoryPurpose::ModelProposals => grants.1,
+                // Only extraction commits revalidate; other purposes are
+                // gated before entry and never reach this list.
+                _ => true,
+            });
+            if !permitted {
+                return Err(Error::new(
+                    ErrorKind::PermissionDenied,
+                    "memory purpose authorization was revoked before the commit landed",
+                ));
+            }
+        }
         let actual: Option<u64> = tx
             .query_row(
                 "SELECT revision FROM memory_records WHERE id=?1",
@@ -418,6 +538,12 @@ impl MemoryStore {
             ));
         }
         for link in &record.evidence_links {
+            if exempt_link_keys
+                .iter()
+                .any(|exempt| *exempt == link.exclusion_key())
+            {
+                continue;
+            }
             let excluded: bool = tx
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM memory_evidence_exclusions WHERE value=?1)",
@@ -665,11 +791,20 @@ impl MemoryStore {
                     "memory view job has no current record",
                 )
             })?;
-            if let Err(error) = management::publish_derived_topic(
-                &self.directory,
-                &record.slug,
-                record.document().as_bytes(),
-            ) {
+            // Erasure converges here as well as in the worker queue: a
+            // tombstone's derived end state is absence, never a resurrected
+            // stub. Replaying either path after the other is harmless because
+            // removing a missing file is the desired end state.
+            let publication = if record.status == MemoryStatus::Tombstone {
+                management::erase_derived_topic_file(&self.directory, &record.slug)
+            } else {
+                management::publish_derived_topic(
+                    &self.directory,
+                    &record.slug,
+                    record.document().as_bytes(),
+                )
+            };
+            if let Err(error) = publication {
                 self.connection
                     .execute(
                         "UPDATE memory_view_jobs SET attempts=attempts+1 WHERE id=?1",
@@ -981,7 +1116,12 @@ fn insert_record(tx: &rusqlite::Transaction<'_>, record: &MemoryRecord) -> std::
             "memory payload exceeds its budget",
         ));
     }
-    tx.execute("INSERT INTO memory_records(id,slug,revision,status,payload) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,status=excluded.status,payload=excluded.payload", params![record.id, record.slug, record.revision, record.status.as_str(), payload]).map_err(database_error)?;
+    let content_hash = if record.status == MemoryStatus::Tombstone {
+        String::new()
+    } else {
+        content_identity(&record.content)
+    };
+    tx.execute("INSERT INTO memory_records(id,slug,revision,status,payload,content_hash) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,status=excluded.status,payload=excluded.payload,content_hash=excluded.content_hash", params![record.id, record.slug, record.revision, record.status.as_str(), payload, content_hash]).map_err(database_error)?;
     tx.execute(
         "INSERT INTO memory_versions(memory_id,revision,recorded_at,payload) VALUES(?1,?2,?3,?4)",
         params![record.id, record.revision, record.updated_at, payload],
@@ -1111,7 +1251,7 @@ fn bounded_document(path: &Path) -> std::io::Result<String> {
     })
 }
 
-fn content_identity(content: &str) -> String {
+pub(super) fn content_identity(content: &str) -> String {
     let normalized = content.split_whitespace().collect::<Vec<_>>().join(" ");
     format!("sha256:{:x}", Sha256::digest(normalized.as_bytes()))
 }

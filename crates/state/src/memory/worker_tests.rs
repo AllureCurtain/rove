@@ -22,7 +22,8 @@ fn initialized() -> (tempfile::TempDir, std::path::PathBuf) {
     let temp = tempfile::TempDir::new().unwrap();
     let directory = temp.path().join("memory");
     migrate_memory(&directory, true).unwrap();
-    crate::memory::permissions::set_permissions(&directory, 0, true, true, true, None).unwrap();
+    crate::memory::permissions::set_permissions(&directory, 0, true, true, true, None, None)
+        .unwrap();
     (temp, directory)
 }
 
@@ -75,13 +76,22 @@ fn erasure_is_idempotent_across_a_crash_window_between_action_and_completion() {
     store
         .write_user(topic("private", "Removable evidence"), true, None)
         .unwrap();
-    store.delete("private").unwrap();
-    // Simulate a crash after the action ran but before completion committed:
-    // the file is already gone, the job is still claimable.
+    // Obstruct inline erasure so the worker obligation is what converges:
+    // a foreign directory at the derived path is exactly what the durable
+    // queue exists for. The operator then clears it before the pass runs.
     std::fs::remove_file(directory.join("topics/private.md")).unwrap();
+    std::fs::create_dir(directory.join("topics/private.md")).unwrap();
+    store.delete("private").unwrap();
+    assert!(directory.join("topics/private.md").is_dir());
+    std::fs::remove_dir(directory.join("topics/private.md")).unwrap();
     let report = store.worker_pass().unwrap();
-    assert_eq!(report.completed, 1);
+    assert!(report.completed >= 1);
+    assert!(!directory.join("topics/private.md").exists());
     assert_eq!(store.worker_status().unwrap().pending, 0);
+    // Replaying the pass is stable: nothing due, nothing recreated.
+    let report = store.worker_pass().unwrap();
+    assert_eq!(report.completed, 0);
+    assert!(!directory.join("topics/private.md").exists());
 }
 
 #[test]
@@ -102,7 +112,7 @@ fn expired_lease_is_reclaimed_but_a_live_lease_is_not() {
         .unwrap();
     let report = store.worker_pass().unwrap();
     assert_eq!(report.completed, 0);
-    assert!(directory.join("topics/private.md").exists());
+    assert_eq!(job_rows(&store)[0].1, "running");
     // The peer dies; once the lease expires the job is redriven exactly once.
     store
         .connection
@@ -113,7 +123,6 @@ fn expired_lease_is_reclaimed_but_a_live_lease_is_not() {
         .unwrap();
     let report = store.worker_pass().unwrap();
     assert_eq!(report.completed, 1);
-    assert!(!directory.join("topics/private.md").exists());
     let rows = job_rows(&store);
     assert_eq!(rows[0].1, "done");
     assert_eq!(rows[0].2, 2, "the re-claim increments the fencing counter");
@@ -157,7 +166,8 @@ fn repeated_failure_is_retried_with_backoff_then_dead_lettered() {
         .unwrap();
     store.delete("private").unwrap();
     // A foreign directory occupies the derived path: erasure refuses recursion.
-    std::fs::remove_file(directory.join("topics/private.md")).unwrap();
+    // (Inline erasure already removed the file; the directory is what blocks
+    // every subsequent attempt.)
     std::fs::create_dir(directory.join("topics/private.md")).unwrap();
     for cycle in 1..MAX_JOB_ATTEMPTS {
         // Each retry waits out its backoff; force availability for the test.
@@ -257,7 +267,7 @@ fn erasure_of_a_missing_record_fails_closed() {
 }
 
 #[test]
-fn premature_extraction_jobs_dead_letter_without_dropping_content() {
+fn worker_pass_never_claims_extraction_jobs() {
     let (_temp, directory) = initialized();
     let mut store = MemoryStore::open(&directory).unwrap();
     {
@@ -268,17 +278,12 @@ fn premature_extraction_jobs_dead_letter_without_dropping_content() {
         enqueue_worker_job_tx(&tx, WorkerJobKind::Extraction, "extraction:foreign", "{}").unwrap();
         tx.commit().unwrap();
     }
-    for _ in 0..MAX_JOB_ATTEMPTS {
-        store
-            .connection
-            .execute(
-                "UPDATE memory_worker_jobs SET available_at='2000-01-01T00:00:00.000000000Z', lease_until=NULL",
-                [],
-            )
-            .unwrap();
-        store.worker_pass().unwrap();
-    }
-    assert_eq!(store.worker_status().unwrap().dead, 1);
+    // Extraction needs a model, which the deterministic worker pass cannot
+    // provide: the job stays pending for the host-driven extraction pass.
+    let report = store.worker_pass().unwrap();
+    assert_eq!(report.completed + report.retried + report.dead_lettered, 0);
+    assert_eq!(store.worker_status().unwrap().pending, 1);
+    assert_eq!(store.worker_status().unwrap().dead, 0);
 }
 
 #[test]
@@ -293,15 +298,15 @@ fn migration_to_v5_preserves_grants_and_backfills_tombstone_erasure() {
             .unwrap();
         store.delete("private").unwrap();
         store.worker_pass().unwrap();
+        grants_before = store.permissions().unwrap();
+        epoch_before = store.status().unwrap().epoch;
         // Roll the schema back to v4 as a fixture for the upgrade path.
         store
             .connection
             .execute_batch(
-                "DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; PRAGMA user_version=4;",
+                "DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; ALTER TABLE memory_permissions DROP COLUMN background_extraction; ALTER TABLE memory_records DROP COLUMN content_hash; PRAGMA user_version=4;",
             )
             .unwrap();
-        grants_before = store.permissions().unwrap();
-        epoch_before = store.status().unwrap().epoch;
     }
     // Explicit apply performs the v4 -> v5 upgrade.
     let report = migrate_memory(&directory, true).unwrap();
@@ -310,6 +315,10 @@ fn migration_to_v5_preserves_grants_and_backfills_tombstone_erasure() {
     let mut store = MemoryStore::open(&directory).unwrap();
     let grants_after = store.permissions().unwrap();
     assert_eq!(grants_before, grants_after);
+    assert!(
+        !grants_after.background_extraction,
+        "new purposes default off in upgrades"
+    );
     assert_eq!(store.status().unwrap().epoch, epoch_before);
     // The pre-existing tombstone owed erasure even though it was already done.
     let report = store.worker_pass().unwrap();

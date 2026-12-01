@@ -62,7 +62,7 @@ fn migrated_store_requires_separate_purpose_consent_and_keeps_operator_crud() {
 #[test]
 fn grants_are_independent_and_revocation_affects_every_fresh_controlled_read() {
     let (_temp, directory) = initialized();
-    let grant = set_permissions(&directory, 0, true, false, false, None).unwrap();
+    let grant = set_permissions(&directory, 0, true, false, false, None, None).unwrap();
     assert_eq!(grant.revision, 1);
     assert!(
         durable::recall_durable_memory_from_dir_sync(&directory, "Aurora", 8)
@@ -83,7 +83,7 @@ fn grants_are_independent_and_revocation_affects_every_fresh_controlled_read() {
         .is_err()
     );
     assert!(durable::read_topic_for_model_sync(&directory, "approved").is_err());
-    let grant = set_permissions(&directory, 1, false, true, false, None).unwrap();
+    let grant = set_permissions(&directory, 1, false, true, false, None, None).unwrap();
     assert_eq!(grant.revision, 2);
     assert!(durable::recall_durable_memory_from_dir_sync(&directory, "Aurora", 8).is_err());
     assert!(durable::read_memory_index_from_dir_sync(&directory).is_err());
@@ -102,7 +102,7 @@ fn grants_are_independent_and_revocation_affects_every_fresh_controlled_read() {
         .len(),
         1
     );
-    set_permissions(&directory, 2, false, false, true, None).unwrap();
+    set_permissions(&directory, 2, false, false, true, None, None).unwrap();
     let mut store = MemoryStore::open(&directory).unwrap();
     store
         .propose(
@@ -121,7 +121,7 @@ fn grants_are_independent_and_revocation_affects_every_fresh_controlled_read() {
         crate::memory::admission::MemoryStatus::Candidate
     );
     drop(store);
-    set_permissions(&directory, 3, false, false, false, None).unwrap();
+    set_permissions(&directory, 3, false, false, false, None, None).unwrap();
     assert!(durable::read_topic_for_model_sync(&directory, "approved").is_err());
     assert!(
         durable::read_topic_file_sync(&directory, "approved")
@@ -139,7 +139,7 @@ fn stale_grant_cannot_overwrite_revocation_and_noop_does_not_advance_epoch() {
         .unwrap()
         .epoch;
     assert_eq!(
-        set_permissions(&directory, 0, false, false, false, None)
+        set_permissions(&directory, 0, false, false, false, None, None)
             .unwrap()
             .revision,
         0
@@ -152,16 +152,16 @@ fn stale_grant_cannot_overwrite_revocation_and_noop_does_not_advance_epoch() {
             .epoch,
         initial_epoch
     );
-    set_permissions(&directory, 0, true, true, true, None).unwrap();
-    set_permissions(&directory, 1, false, false, false, None).unwrap();
+    set_permissions(&directory, 0, true, true, true, None, None).unwrap();
+    set_permissions(&directory, 1, false, false, false, None, None).unwrap();
     assert_eq!(
-        set_permissions(&directory, 1, true, true, true, None)
+        set_permissions(&directory, 1, true, true, true, None, None)
             .unwrap_err()
             .kind(),
         ErrorKind::AlreadyExists
     );
     assert_eq!(
-        set_permissions(&directory, u64::MAX, true, true, true, None)
+        set_permissions(&directory, u64::MAX, true, true, true, None, None)
             .unwrap_err()
             .kind(),
         ErrorKind::InvalidInput
@@ -184,7 +184,7 @@ fn version_one_upgrade_is_explicit_read_only_preview_and_defaults_to_no_grants()
         let store = MemoryStore::open(&directory).unwrap();
         store
             .connection
-            .execute_batch("DROP TABLE memory_evidence_exclusions; DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; DROP TABLE memory_permissions; PRAGMA user_version=1;")
+            .execute_batch("DROP TABLE memory_evidence_exclusions; DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; DROP TABLE memory_permissions; ALTER TABLE memory_records DROP COLUMN content_hash; PRAGMA user_version=1;")
             .unwrap();
     }
     let before = std::fs::read(directory.join("memory.sqlite")).unwrap();
@@ -204,7 +204,7 @@ fn version_one_upgrade_is_explicit_read_only_preview_and_defaults_to_no_grants()
             .already_enabled
     );
     let store = MemoryStore::open(&directory).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 5);
+    assert_eq!(store.status().unwrap().schema_version, 6);
     assert_eq!(store.permissions().unwrap(), MemoryPermissions::default());
     assert_eq!(store.read("approved").unwrap().unwrap().revision, 1);
 }
@@ -236,7 +236,7 @@ fn empty_database_after_interrupted_creation_requires_explicit_recovery() {
 
 #[test]
 fn unsupported_versions_cannot_use_the_interrupted_creation_recovery_path() {
-    for version in [-1, 6] {
+    for version in [-1, 7] {
         let (_temp, directory) = initialized();
         {
             let store = MemoryStore::open(&directory).unwrap();
@@ -265,28 +265,28 @@ fn legacy_storage_cannot_silently_gain_permission_enforcement_or_be_migrated() {
     let temp = tempfile::TempDir::new().unwrap();
     let directory = temp.path().join("missing");
     assert_eq!(read_permissions(&directory).unwrap(), None);
-    assert!(set_permissions(&directory, 0, true, true, true, None).is_err());
+    assert!(set_permissions(&directory, 0, true, true, true, None, None).is_err());
     assert!(!directory.exists());
 }
 
 #[test]
 fn missing_authority_never_reopens_legacy_grants() {
     let (_temp, directory) = initialized();
-    set_permissions(&directory, 0, true, true, true, None).unwrap();
+    set_permissions(&directory, 0, true, true, true, None, None).unwrap();
     std::fs::remove_file(directory.join("memory.sqlite")).unwrap();
     assert!(read_permissions(&directory).is_err());
-    assert!(set_permissions(&directory, 1, false, false, false, None).is_err());
+    assert!(set_permissions(&directory, 1, false, false, false, None, None).is_err());
     assert!(durable::read_topic_for_model_sync(&directory, "approved").is_err());
 }
 
 #[test]
 fn version_two_upgrade_preserves_grants_and_adds_session_retrieval_disabled() {
     let (_temp, directory) = initialized();
-    set_permissions(&directory, 0, true, true, true, None).unwrap();
+    set_permissions(&directory, 0, true, true, true, None, None).unwrap();
     {
         let store = MemoryStore::open(&directory).unwrap();
         store.connection.execute_batch(
-            "DROP TABLE memory_evidence_exclusions; DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; ALTER TABLE memory_permissions DROP COLUMN session_retrieval; PRAGMA user_version=2;"
+            "DROP TABLE memory_evidence_exclusions; DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; ALTER TABLE memory_permissions DROP COLUMN session_retrieval; ALTER TABLE memory_permissions DROP COLUMN background_extraction; ALTER TABLE memory_records DROP COLUMN content_hash; PRAGMA user_version=2;"
         ).unwrap();
     }
     let before = std::fs::read(directory.join("memory.sqlite")).unwrap();
@@ -318,16 +318,16 @@ fn version_two_upgrade_preserves_grants_and_adds_session_retrieval_disabled() {
 #[test]
 fn older_operator_updates_preserve_session_grants_without_implicitly_granting_them() {
     let (_temp, directory) = initialized();
-    let initial = set_permissions(&directory, 0, true, true, true, None).unwrap();
+    let initial = set_permissions(&directory, 0, true, true, true, None, None).unwrap();
     assert!(!initial.session_retrieval);
-    let granted = set_permissions(&directory, 1, true, true, true, Some(true)).unwrap();
+    let granted = set_permissions(&directory, 1, true, true, true, Some(true), None).unwrap();
     assert_eq!(granted.revision, 2);
-    let old_operator = set_permissions(&directory, 2, false, false, false, None).unwrap();
+    let old_operator = set_permissions(&directory, 2, false, false, false, None, None).unwrap();
     assert!(old_operator.session_retrieval);
     assert_eq!(old_operator.revision, 3);
-    assert!(set_permissions(&directory, 2, true, true, true, Some(true)).is_err());
+    assert!(set_permissions(&directory, 2, true, true, true, Some(true), None).is_err());
     assert!(
-        !set_permissions(&directory, 3, false, false, false, Some(false))
+        !set_permissions(&directory, 3, false, false, false, Some(false), None)
             .unwrap()
             .session_retrieval
     );
@@ -336,7 +336,7 @@ fn older_operator_updates_preserve_session_grants_without_implicitly_granting_th
 #[test]
 fn version_three_upgrade_preserves_every_grant_epoch_and_existing_revision_bytes() {
     let (_temp, directory) = initialized();
-    set_permissions(&directory, 0, true, true, true, Some(true)).unwrap();
+    set_permissions(&directory, 0, true, true, true, Some(true), None).unwrap();
     let (epoch, record, payload) = {
         let store = MemoryStore::open(&directory).unwrap();
         let payload: String = store
@@ -348,7 +348,7 @@ fn version_three_upgrade_preserves_every_grant_epoch_and_existing_revision_bytes
         assert!(!payload.contains("evidence_links"));
         store
             .connection
-            .execute_batch("DROP TABLE memory_evidence_exclusions; DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; PRAGMA user_version=3;")
+            .execute_batch("DROP TABLE memory_evidence_exclusions; DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; ALTER TABLE memory_permissions DROP COLUMN background_extraction; ALTER TABLE memory_records DROP COLUMN content_hash; PRAGMA user_version=3;")
             .unwrap();
         (
             store.status().unwrap().epoch,
@@ -369,7 +369,7 @@ fn version_three_upgrade_preserves_every_grant_epoch_and_existing_revision_bytes
     );
     store::migrate_memory(&directory, true).unwrap();
     let store = MemoryStore::open(&directory).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, 5);
+    assert_eq!(store.status().unwrap().schema_version, 6);
     assert_eq!(store.status().unwrap().epoch, epoch);
     assert_eq!(store.read("approved").unwrap().unwrap(), record);
     let after: String = store

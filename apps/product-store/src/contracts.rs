@@ -2033,6 +2033,8 @@ pub struct ProductMemoryPermissions {
     pub model_proposals: bool,
     #[serde(default)]
     pub session_retrieval: bool,
+    #[serde(default)]
+    pub background_extraction: bool,
 }
 
 impl ProductMemoryPermissions {
@@ -2042,6 +2044,7 @@ impl ProductMemoryPermissions {
         tool_retrieval: bool,
         model_proposals: bool,
         session_retrieval: bool,
+        background_extraction: bool,
     ) -> Self {
         Self {
             revision,
@@ -2049,6 +2052,7 @@ impl ProductMemoryPermissions {
             tool_retrieval,
             model_proposals,
             session_retrieval,
+            background_extraction,
         }
     }
 }
@@ -2078,6 +2082,9 @@ pub struct UpdateProductMemoryPermissionsRequest {
     /// Omission preserves this purpose for compatibility with older operators.
     #[serde(default)]
     pub session_retrieval: Option<bool>,
+    /// Omission preserves this purpose for compatibility with older operators.
+    #[serde(default)]
+    pub background_extraction: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -2108,6 +2115,7 @@ pub enum ProductMemoryLayer {
 pub enum ProductMemorySource {
     ProductSettings,
     LlmTool,
+    Extraction,
     Other,
     Unknown,
 }
