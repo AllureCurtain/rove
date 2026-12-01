@@ -54,6 +54,18 @@ impl MemoryEvidenceLink {
         &self.source_ref
     }
 
+    pub(crate) fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    pub(crate) fn offset(&self) -> usize {
+        self.offset
+    }
+
+    pub(crate) fn end(&self) -> usize {
+        self.end
+    }
+
     pub(super) fn exclusion_key(&self) -> String {
         format!(
             "{:x}",

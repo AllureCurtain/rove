@@ -68,6 +68,10 @@ pub const MAX_EXTRACTION_TRANSCRIPT_BYTES: usize = 16 * 1024;
 pub const MAX_EXTRACTION_SERIALIZED_BYTES: usize = 30 * 1024;
 /// Candidates committed from one run at most.
 pub const MAX_CANDIDATES_PER_RUN: usize = 4;
+/// Procedure observations admitted from one run at most. Tighter than memory
+/// candidates: a method is a heavier claim than a fact, and one session
+/// rarely demonstrates more than one reusable pattern.
+pub const MAX_PROCEDURES_PER_RUN: usize = 2;
 /// Extraction jobs executed per pass; each is one model call.
 pub const EXTRACTION_PASS_JOB_LIMIT: usize = 4;
 /// A fragment attests a contiguous copy, never a paraphrase; cap its size far
@@ -126,6 +130,35 @@ pub struct ExtractionEvidenceInput {
     pub fragment: String,
 }
 
+/// One model-produced procedure observation, untrusted until verified.
+/// Procedures are methods, not facts: the same transcript scan that makes
+/// durable facts visible makes repeated methods visible, so they ride the
+/// same job and the same verbatim-evidence discipline — but admission is
+/// corroboration-gated, never confirmation-shaped like memory candidates.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtractionProcedureInput {
+    pub slug: String,
+    pub title: String,
+    pub summary: String,
+    pub body: String,
+    pub mode: String,
+    pub risk_level: String,
+    #[serde(default)]
+    pub evidence: Vec<ExtractionEvidenceInput>,
+}
+
+/// Both halves of one extraction response. Procedures are auxiliary: their
+/// absence never invalidates a response (the pre-skill contract), and a
+/// malformed procedure entry skips itself rather than failing the memory
+/// candidates the same call produced — one model call's cost must never be
+/// burned twice by coupling the two contracts.
+#[derive(Debug, Default)]
+pub struct ExtractionOutput {
+    pub candidates: Vec<ExtractionCandidate>,
+    pub procedures: Vec<ExtractionProcedureInput>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ExtractionScanReport {
     pub scanned: usize,
@@ -141,6 +174,14 @@ pub struct ExtractionPassReport {
     pub committed_candidates: usize,
     pub skipped_candidates: usize,
     pub remaining: usize,
+    /// Procedure observations that became new rows this pass.
+    pub procedures_observed: usize,
+    /// Procedure observations merged into existing rows this pass.
+    pub procedures_corroborated: usize,
+    /// Rows that crossed corroboration into candidates this pass — the
+    /// events an operator surface most needs to notice.
+    pub procedures_ripened: usize,
+    pub procedures_skipped: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -185,7 +226,21 @@ pub fn extraction_system_prompt() -> &'static str {
      \"supersedes\" naming the slug of the existing memory this fact replaces, \
      and \"valid_from\"/\"valid_until\" as RFC3339 UTC bounds when the fact is \
      time-limited; both are proposals a human confirms, never silent rewrites. \
-     If nothing qualifies, answer {\"candidates\": []}."
+     If nothing qualifies, answer {\"candidates\": []}. \
+     The same object may carry a \"procedures\" array of at most 2 entries for \
+     reusable METHODS this session demonstrates: repeated workflows, explicit \
+     operator instructions of the form \"next time do X\", or validated fix \
+     recipes. A procedure is ordered steps with verification, never a fact — \
+     facts belong in candidates. Each entry: {\"slug\", \"title\", \"summary\", \
+     \"body\", \"mode\", \"risk_level\", \"evidence\": [{\"source_ref\", \"fragment\"}]}. \
+     Use a stable lowercase dotted-slug convention (e.g. \"build.fix-clippy\") so \
+     later sessions recognize the same method under the same name — \
+     corroboration across sessions is what makes a procedure admissible, and \
+     the slug is how corroboration matches. mode is one of \
+     diagnose/remediate/verify/general; risk_level is low/medium/high. The \
+     body is concise Markdown: purpose, preconditions, ordered steps, \
+     verification. Evidence fragments follow the same verbatim rule. Omit \
+     \"procedures\" or answer [] when nothing qualifies."
 }
 
 impl MemoryStore {
@@ -476,8 +531,8 @@ impl MemoryStore {
         model_output: &str,
     ) -> std::io::Result<ExtractionFinishReport> {
         let mut report = ExtractionFinishReport::default();
-        let candidates = match parse_candidates(model_output) {
-            Ok(candidates) => candidates,
+        let output = match parse_extraction_output(model_output) {
+            Ok(output) => output,
             Err(error) => {
                 if self.fail_job(ready.job.id, ready.job.attempts, Utc::now(), &error)? {
                     if ready.job.attempts >= worker::MAX_JOB_ATTEMPTS {
@@ -489,7 +544,40 @@ impl MemoryStore {
                 return Ok(report);
             }
         };
-        for candidate in candidates.into_iter().take(MAX_CANDIDATES_PER_RUN) {
+        for procedure in output.procedures.into_iter().take(MAX_PROCEDURES_PER_RUN) {
+            match self.admit_procedure(&ready.prompt, &ready.record, procedure) {
+                Ok(super::procedure::ProcedureAdmission::Observed) => {
+                    report.procedures_observed += 1;
+                }
+                Ok(super::procedure::ProcedureAdmission::Corroborated) => {
+                    report.procedures_corroborated += 1;
+                }
+                Ok(super::procedure::ProcedureAdmission::Ripened) => {
+                    report.procedures_corroborated += 1;
+                    report.procedures_ripened += 1;
+                }
+                Ok(super::procedure::ProcedureAdmission::Skipped) => {
+                    report.procedures_skipped += 1;
+                }
+                Err(error) => {
+                    // Same discipline as memory candidates: an error escaping
+                    // admission is a store failure, not an outcome.
+                    tracing::warn!(
+                        job = ready.job.id,
+                        "memory extraction procedure admission failed: {error}"
+                    );
+                    if self.fail_job(ready.job.id, ready.job.attempts, Utc::now(), &error)? {
+                        if ready.job.attempts >= worker::MAX_JOB_ATTEMPTS {
+                            report.dead_lettered = true;
+                        } else {
+                            report.retried = true;
+                        }
+                    }
+                    return Ok(report);
+                }
+            }
+        }
+        for candidate in output.candidates.into_iter().take(MAX_CANDIDATES_PER_RUN) {
             match self.admit_candidate(&ready.prompt, &ready.record, candidate) {
                 Ok(true) => report.committed += 1,
                 Ok(false) => report.skipped += 1,
@@ -697,6 +785,67 @@ impl MemoryStore {
             Err(error) => Err(error),
         }
     }
+
+    /// One procedure observation: verify evidence verbatim against the same
+    /// transcript, normalize the identity, and merge by slug inside the
+    /// admission transaction. Everything the memory half verifies applies
+    /// here unchanged — a method claim is exactly as forgeable as a fact
+    /// claim, and the evidence contract is what keeps either honest.
+    fn admit_procedure(
+        &mut self,
+        prompt: &ExtractionPrompt,
+        record: &RunIndexRecord,
+        procedure: ExtractionProcedureInput,
+    ) -> std::io::Result<super::procedure::ProcedureAdmission> {
+        use super::procedure::{
+            ProcedureAdmission, ProcedureMode, ProcedureRiskLevel, normalize_procedure_slug,
+        };
+        let Some(slug) = normalize_procedure_slug(&procedure.slug) else {
+            return Ok(ProcedureAdmission::Skipped);
+        };
+        let Some(mode) = ProcedureMode::parse(&procedure.mode) else {
+            return Ok(ProcedureAdmission::Skipped);
+        };
+        let Some(risk_level) = ProcedureRiskLevel::parse(&procedure.risk_level) else {
+            return Ok(ProcedureAdmission::Skipped);
+        };
+        if procedure.title.len() > 256
+            || procedure.title.lines().count() > 1
+            || procedure.summary.lines().count() > 1
+        {
+            // Frontmatter-carried fields are single-line by contract: a
+            // multi-line title or summary is not a procedure document, it is
+            // a parse hazard.
+            return Ok(ProcedureAdmission::Skipped);
+        }
+        if procedure.evidence.is_empty()
+            || procedure.evidence.len() > super::evidence::MAX_EVIDENCE_LINKS
+        {
+            return Ok(ProcedureAdmission::Skipped);
+        }
+        let mut links = Vec::new();
+        for input in &procedure.evidence {
+            let Some(link) = verify_fragment(record, prompt, input)? else {
+                return Ok(ProcedureAdmission::Skipped);
+            };
+            links.push(link);
+        }
+        links.sort();
+        links.dedup();
+        if links.is_empty() {
+            return Ok(ProcedureAdmission::Skipped);
+        }
+        self.admit_procedure_observation(super::procedure::ProcedureObservationInput {
+            session_id: &record.session_id.to_string(),
+            slug: &slug,
+            title: &procedure.title,
+            summary: &procedure.summary,
+            body: &procedure.body,
+            mode,
+            risk_level,
+            evidence: links,
+        })
+    }
 }
 
 /// The validation result for one claimed extraction job, carrying everything
@@ -728,6 +877,15 @@ pub struct ExtractionFinishReport {
     pub skipped: usize,
     pub retried: bool,
     pub dead_lettered: bool,
+    /// Procedure observations admitted as new rows.
+    pub procedures_observed: usize,
+    /// Procedure observations merged into existing rows.
+    pub procedures_corroborated: usize,
+    /// Rows that crossed the corroboration threshold into candidates.
+    pub procedures_ripened: usize,
+    /// Procedure observations refused on their face, by exclusion, or by
+    /// terminal-state admission discipline.
+    pub procedures_skipped: usize,
 }
 
 /// One bounded extraction pass: claim due extraction jobs and execute each
@@ -776,6 +934,10 @@ pub fn extraction_pass(
                 report.completed += usize::from(finish.completed);
                 report.retried += usize::from(finish.retried);
                 report.dead_lettered += usize::from(finish.dead_lettered);
+                report.procedures_observed += finish.procedures_observed;
+                report.procedures_corroborated += finish.procedures_corroborated;
+                report.procedures_ripened += finish.procedures_ripened;
+                report.procedures_skipped += finish.procedures_skipped;
             }
         }
     }
@@ -887,7 +1049,7 @@ fn utf8_char_width(byte: u8) -> usize {
     }
 }
 
-fn parse_candidates(output: &str) -> std::io::Result<Vec<ExtractionCandidate>> {
+fn parse_extraction_output(output: &str) -> std::io::Result<ExtractionOutput> {
     // Tolerate prose around exactly one JSON object; anything structurally
     // invalid fails the response as a model failure.
     let invalid = || {
@@ -922,10 +1084,26 @@ fn parse_candidates(output: &str) -> std::io::Result<Vec<ExtractionCandidate>> {
             "extraction response exceeds the candidate budget",
         ));
     }
-    let mut parsed = Vec::new();
+    let mut parsed = ExtractionOutput::default();
     for candidate in candidates {
         if let Ok(candidate) = serde_json::from_value::<ExtractionCandidate>(candidate.clone()) {
-            parsed.push(candidate);
+            parsed.candidates.push(candidate);
+        }
+    }
+    // Procedures are auxiliary: a missing array means none (the pre-skill
+    // contract), an oversized or malformed entry skips itself rather than
+    // failing the memory candidates the same call produced. Only a
+    // non-array "procedures" value is incoherent enough to ignore entirely.
+    if let Some(procedures) = value
+        .get("procedures")
+        .and_then(serde_json::Value::as_array)
+    {
+        for procedure in procedures.iter().take(MAX_PROCEDURES_PER_RUN * 2) {
+            if let Ok(procedure) =
+                serde_json::from_value::<ExtractionProcedureInput>(procedure.clone())
+            {
+                parsed.procedures.push(procedure);
+            }
         }
     }
     Ok(parsed)

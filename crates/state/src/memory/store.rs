@@ -745,6 +745,8 @@ impl MemoryStore {
         // live coverage already attests are never staged: they were never the
         // deleted memory's alone.
         let mut shingle_count = 0usize;
+        let mut staged_shingles: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
         for payload in &history {
             let previous = decode_record(payload)?;
             for hash in super::erasure::shingle_hashes(&previous.content) {
@@ -757,10 +759,11 @@ impl MemoryStore {
                 let inserted = tx
                     .execute(
                         "INSERT OR IGNORE INTO memory_erasure_shingles(memory_id, hash) VALUES(?1, ?2)",
-                        params![record.id, hash],
+                        params![record.id, hash.clone()],
                     )
                     .map_err(database_error)?;
                 shingle_count += inserted;
+                staged_shingles.insert(hash);
             }
         }
         let mut excluded_content_hashes = Vec::new();
@@ -803,6 +806,16 @@ impl MemoryStore {
         // Confirmed memories never cascade: they carry their own human
         // confirmation.
         cascade_deletion_to_candidates(&tx, &excluded_content_hashes, &record.slug, &record.id)?;
+        // Procedure candidates carry distilled prose rather than memory
+        // echoes, so exact-identity cascade cannot reach them — but their
+        // bodies quote transcript spans that quote memory, which is exactly
+        // what shingles recognize. A match retires the draft inside this
+        // transaction with the reason recorded.
+        super::procedure::cascade_deletion_to_procedure_candidates(
+            &tx,
+            &staged_shingles,
+            &record.slug,
+        )?;
         record.revision += 1;
         record.updated_at = next_timestamp(Some(&record));
         record.status = MemoryStatus::Tombstone;

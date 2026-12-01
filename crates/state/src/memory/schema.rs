@@ -3,7 +3,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use super::store;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 7;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 8;
 const APPLICATION_ID: i64 = 0x524d454d;
 
 pub(super) fn verify(connection: &Connection) -> std::io::Result<()> {
@@ -245,6 +245,41 @@ pub(super) fn migrate(connection: &mut Connection) -> std::io::Result<()> {
         )
         .map_err(store::database_error)?;
         tx.pragma_update(None, "user_version", 7)
+            .map_err(store::database_error)?;
+    }
+    if version < 8 {
+        // Skill extraction: machine-distilled procedure candidates. These are
+        // NOT memory records — a method is not a fact — so they never enter
+        // recall, search, FTS or the memory catalog. Rows begin as
+        // single-run observations and ripen into candidates only when
+        // corroborated across distinct sessions, because a procedure seen
+        // once is a session note wearing a costume. `evidence` and
+        // `contributing_sessions` are JSON: evidence links serialize exactly
+        // like memory evidence, and the session set is what corroboration
+        // counts — one session can never corroborate itself.
+        // Content-bearing fields are budgeted like memory content; the body
+        // is tighter because a distilled procedure is a method summary, not
+        // a transcript dump.
+        tx.execute_batch(
+            "CREATE TABLE memory_procedure_candidates (
+                slug TEXT PRIMARY KEY CHECK(length(slug) <= 128),
+                status TEXT NOT NULL CHECK(status IN ('observation','candidate','promoted','retired')),
+                revision INTEGER NOT NULL CHECK(revision > 0),
+                title TEXT NOT NULL CHECK(length(CAST(title AS BLOB)) <= 256),
+                summary TEXT NOT NULL CHECK(length(CAST(summary AS BLOB)) <= 1024),
+                body TEXT NOT NULL CHECK(length(CAST(body AS BLOB)) <= 8192),
+                mode TEXT NOT NULL CHECK(mode IN ('diagnose','remediate','verify','general')),
+                risk_level TEXT NOT NULL CHECK(risk_level IN ('low','medium','high')),
+                evidence TEXT NOT NULL CHECK(length(CAST(evidence AS BLOB)) <= 16384 AND json_valid(evidence)),
+                contributing_sessions TEXT NOT NULL CHECK(length(CAST(contributing_sessions AS BLOB)) <= 2048 AND json_valid(contributing_sessions)),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                status_note TEXT CHECK(length(CAST(COALESCE(status_note,'') AS BLOB)) <= 512),
+                promoted_path TEXT CHECK(length(CAST(COALESCE(promoted_path,'') AS BLOB)) <= 512)
+            );",
+        )
+        .map_err(store::database_error)?;
+        tx.pragma_update(None, "user_version", 8)
             .map_err(store::database_error)?;
     }
     tx.commit().map_err(store::database_error)

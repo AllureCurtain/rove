@@ -10,6 +10,7 @@ pub mod layered;
 pub mod management;
 pub mod paths;
 pub mod permissions;
+pub mod procedure;
 pub mod record;
 mod schema;
 pub mod session;

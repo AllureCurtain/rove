@@ -309,7 +309,7 @@ fn migration_to_v5_preserves_grants_and_backfills_tombstone_erasure() {
         store
             .connection
             .execute_batch(
-                "DROP TABLE memory_erasure_shingles; DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; ALTER TABLE memory_permissions DROP COLUMN background_extraction; ALTER TABLE memory_records DROP COLUMN content_hash; PRAGMA user_version=4;",
+                "DROP TABLE memory_procedure_candidates; DROP TABLE memory_erasure_shingles; DROP TABLE memory_worker_jobs; DROP TABLE memory_worker_cursors; ALTER TABLE memory_permissions DROP COLUMN background_extraction; ALTER TABLE memory_records DROP COLUMN content_hash; PRAGMA user_version=4;",
             )
             .unwrap();
     }
