@@ -1918,7 +1918,14 @@ export interface components {
             memory_type: components["schemas"]["ProductMemoryType"];
             scope: components["schemas"]["ProductMemoryScope"];
             slug: string;
+            /**
+             * @description Slug of the existing fact this write replaces; applied atomically at
+             *     write time. RFC3339 valid-time bounds are canonicalized server-side.
+             */
+            supersedes?: string | null;
             title: string;
+            valid_from?: string | null;
+            valid_until?: string | null;
         };
         /**
          * @description The fields a client writes to attach a note to a transcript span. `entry_id`
@@ -3237,8 +3244,26 @@ export interface components {
             source_kind?: components["schemas"]["ProductMemorySourceKind"];
             source_ref?: string | null;
             status?: components["schemas"]["ProductMemoryStatus"];
+            /**
+             * @description Machine-authored explanation of the current status (derivation
+             *     cascade), cleared by the next write.
+             */
+            status_note?: string | null;
+            /**
+             * @description Slug of the confirmed successor, once the store applied one. Never
+             *     cleared, so a deleted successor cannot revive the outdated fact.
+             */
+            superseded_by?: string | null;
+            /**
+             * @description Slug this write claims to replace; the supersession applies only at
+             *     confirmation.
+             */
+            supersedes?: string | null;
             title: string;
             updated_at?: string | null;
+            /** @description Valid-time bounds in canonical RFC3339 UTC; absent means unbounded. */
+            valid_from?: string | null;
+            valid_until?: string | null;
         };
         ProductMemoryTopicContentResponse: {
             content: string;
@@ -5462,7 +5487,10 @@ export interface components {
             expected_updated_at?: string | null;
             memory_type: components["schemas"]["ProductMemoryType"];
             scope: components["schemas"]["ProductMemoryScope"];
+            supersedes?: string | null;
             title: string;
+            valid_from?: string | null;
+            valid_until?: string | null;
         };
         /**
          * @description An update carries only the fields it is changing. Annotations are

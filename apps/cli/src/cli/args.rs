@@ -136,6 +136,10 @@ pub enum MemoryCommand {
         topic: String,
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=20))]
         limit: u8,
+        /// Resolve the revision visible at this RFC3339 instant instead of
+        /// listing recent revisions; metadata only, never topic content.
+        #[arg(long)]
+        as_of: Option<String>,
     },
     /// Inspect workspace memory permissions (SQLite only).
     Permissions,

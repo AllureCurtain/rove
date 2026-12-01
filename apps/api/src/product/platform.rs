@@ -116,15 +116,29 @@ pub(crate) async fn create_product_memory_topic(
     validate_product_memory_slug(&request.slug)?;
     let memory_dir = product_memory_dir(&state, &query.workspace_id).await?;
     let content = request.content.clone();
-    let topic = product_memory_write(
-        request.slug,
-        request.title,
-        request.memory_type,
-        request.scope,
-        request.confidence,
-        request.description,
-        request.content,
-    );
+    let supersedes = product_memory_supersedes(request.supersedes.as_ref(), &request.slug)?;
+    let valid_from = product_memory_valid_time(request.valid_from.as_ref())?;
+    let valid_until = product_memory_valid_time(request.valid_until.as_ref())?;
+    if let (Some(from), Some(until)) = (&valid_from, &valid_until)
+        && from >= until
+    {
+        return Err(ApiError::bad_request_with_code(
+            ProductErrorCode::ProductInvalidInput.as_str(),
+            "memory valid_until must be later than valid_from",
+        ));
+    }
+    let topic = product_memory_write(ProductMemoryWriteInput {
+        slug: request.slug,
+        title: request.title,
+        memory_type: request.memory_type,
+        scope: request.scope,
+        confidence: request.confidence,
+        description: request.description,
+        content: request.content,
+        supersedes,
+        valid_from,
+        valid_until,
+    });
     let topic = tokio::task::spawn_blocking(move || {
         create_memory_topic_for_product_sync(&memory_dir, topic)
     })
@@ -223,15 +237,29 @@ pub(crate) async fn update_product_memory_topic(
     let memory_dir = product_memory_dir(&state, &query.workspace_id).await?;
     let expected_updated_at = request.expected_updated_at.clone();
     let content = request.content.clone();
-    let topic = product_memory_write(
+    let supersedes = product_memory_supersedes(request.supersedes.as_ref(), &slug)?;
+    let valid_from = product_memory_valid_time(request.valid_from.as_ref())?;
+    let valid_until = product_memory_valid_time(request.valid_until.as_ref())?;
+    if let (Some(from), Some(until)) = (&valid_from, &valid_until)
+        && from >= until
+    {
+        return Err(ApiError::bad_request_with_code(
+            ProductErrorCode::ProductInvalidInput.as_str(),
+            "memory valid_until must be later than valid_from",
+        ));
+    }
+    let topic = product_memory_write(ProductMemoryWriteInput {
         slug,
-        request.title,
-        request.memory_type,
-        request.scope,
-        request.confidence,
-        request.description,
-        request.content,
-    );
+        title: request.title,
+        memory_type: request.memory_type,
+        scope: request.scope,
+        confidence: request.confidence,
+        description: request.description,
+        content: request.content,
+        supersedes,
+        valid_from,
+        valid_until,
+    });
     let topic = tokio::task::spawn_blocking(move || {
         update_memory_topic_for_product_sync(&memory_dir, topic, expected_updated_at.as_deref())
     })
@@ -494,10 +522,18 @@ fn product_memory_topic(topic: ManagedMemoryTopicInfo) -> ProductMemoryTopic {
             || description_truncated
             || created_at_truncated
             || updated_at_truncated,
+        supersedes: topic.supersedes,
+        superseded_by: topic.superseded_by,
+        valid_from: topic.valid_from,
+        valid_until: topic.valid_until,
+        status_note: topic.status_note,
     }
 }
 
-fn product_memory_write(
+/// The scalar content of a product memory write, bundled so the conversion
+/// stays within the argument budget — every field is already validated or
+/// canonicalized at the handler boundary.
+struct ProductMemoryWriteInput {
     slug: String,
     title: String,
     memory_type: ProductMemoryType,
@@ -505,27 +541,79 @@ fn product_memory_write(
     confidence: f32,
     description: String,
     content: String,
-) -> ManagedMemoryTopicWrite {
+    supersedes: Option<String>,
+    valid_from: Option<String>,
+    valid_until: Option<String>,
+}
+
+fn product_memory_write(input: ProductMemoryWriteInput) -> ManagedMemoryTopicWrite {
     ManagedMemoryTopicWrite {
-        slug,
-        title,
-        memory_type: match memory_type {
+        slug: input.slug,
+        title: input.title,
+        memory_type: match input.memory_type {
             ProductMemoryType::User => MemoryType::User,
             ProductMemoryType::Feedback => MemoryType::Feedback,
             ProductMemoryType::Project => MemoryType::Project,
             ProductMemoryType::Reference => MemoryType::Reference,
         },
-        scope: match scope {
+        scope: match input.scope {
             ProductMemoryScope::Global => MemoryScope::Global,
             ProductMemoryScope::Project => MemoryScope::Project,
             ProductMemoryScope::Session => MemoryScope::Session,
         },
-        confidence,
-        description,
-        content,
-        supersedes: None,
-        valid_from: None,
-        valid_until: None,
+        confidence: input.confidence,
+        description: input.description,
+        content: input.content,
+        supersedes: input.supersedes,
+        valid_from: input.valid_from,
+        valid_until: input.valid_until,
+    }
+}
+
+/// Canonicalize one operator-supplied valid-time bound into the fixed-width
+/// UTC form the store validates and compares lexicographically. Unparseable
+/// input is rejected at the boundary rather than dropped — a dropped bound
+/// would recall a time-limited fact forever.
+fn product_memory_valid_time(raw: Option<&String>) -> Result<Option<String>, ApiError> {
+    match raw {
+        None => Ok(None),
+        Some(value) if value.trim().is_empty() => Ok(None),
+        Some(value) => rove_state::memory::record::canonical_valid_time(value)
+            .map(Some)
+            .ok_or_else(|| {
+                ApiError::bad_request_with_code(
+                    ProductErrorCode::ProductInvalidInput.as_str(),
+                    "memory valid-time bounds must be RFC3339 timestamps",
+                )
+            }),
+    }
+}
+
+/// Normalize an operator-supplied supersession target into its slug. Invalid
+/// or self-referential targets are rejected at the boundary.
+fn product_memory_supersedes(
+    raw: Option<&String>,
+    own_slug: &str,
+) -> Result<Option<String>, ApiError> {
+    match raw {
+        None => Ok(None),
+        Some(value) if value.trim().is_empty() => Ok(None),
+        Some(value) => {
+            let slug = rove_state::memory::management::normalize_memory_topic_name(value)
+                .ok_or_else(|| {
+                    ApiError::bad_request_with_code(
+                        ProductErrorCode::ProductInvalidInput.as_str(),
+                        "memory supersession target is not a valid topic name",
+                    )
+                })?;
+            if slug == own_slug {
+                return Err(ApiError::bad_request_with_code(
+                    ProductErrorCode::ProductInvalidInput.as_str(),
+                    "a memory cannot supersede itself",
+                ));
+            }
+            Ok(Some(slug))
+        }
     }
 }
 

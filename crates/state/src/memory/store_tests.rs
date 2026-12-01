@@ -565,3 +565,431 @@ fn whitespace_only_content_is_rejected_before_exclusion_collisions() {
             .is_ok()
     );
 }
+
+fn temporal_topic(
+    slug: &str,
+    content: &str,
+    supersedes: Option<&str>,
+    valid_from: Option<&str>,
+    valid_until: Option<&str>,
+) -> ManagedMemoryTopicWrite {
+    let mut write = topic(slug, content);
+    write.supersedes = supersedes.map(str::to_string);
+    // Input boundaries canonicalize before the write reaches the store; the
+    // helper mirrors them. Non-canonical input is a test bug unless the test
+    // is explicitly probing rejection — those construct the write inline.
+    write.valid_from = valid_from.map(|raw| {
+        crate::memory::record::canonical_valid_time(raw).unwrap_or_else(|| raw.to_string())
+    });
+    write.valid_until = valid_until.map(|raw| {
+        crate::memory::record::canonical_valid_time(raw).unwrap_or_else(|| raw.to_string())
+    });
+    write
+}
+
+#[test]
+fn supersession_marks_the_predecessor_and_excludes_it_from_current_recall() {
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    store
+        .write_user(topic("old-fact", "use the legacy alpha store"), true, None)
+        .unwrap();
+    // A confirmed write carrying supersedes retires the target atomically.
+    let successor = store
+        .write_user(
+            temporal_topic(
+                "new-fact",
+                "use the aurora store",
+                Some("old-fact"),
+                None,
+                None,
+            ),
+            true,
+            None,
+        )
+        .unwrap();
+    assert_eq!(successor.supersedes.as_deref(), Some("old-fact"));
+    let predecessor = store.read("old-fact").unwrap().unwrap();
+    assert_eq!(predecessor.superseded_by.as_deref(), Some("new-fact"));
+    assert_eq!(predecessor.revision, 2, "the marking is a real revision");
+    assert_eq!(
+        predecessor.status,
+        MemoryStatus::Confirmed,
+        "supersession is orthogonal to admission status"
+    );
+    // Current-fact surfaces exclude the superseded record.
+    assert_eq!(search(&store, "store", false).len(), 1);
+    assert_eq!(search(&store, "aurora", false)[0].slug, "new-fact");
+    assert!(
+        search(&store, "legacy alpha", false).is_empty(),
+        "the predecessor no longer recalls: {:?}",
+        search(&store, "legacy alpha", false)
+    );
+    // …but it stays readable as history with its verdict attached.
+    assert!(store.read("old-fact").unwrap().is_some());
+}
+
+#[test]
+fn supersession_is_strict_on_first_application_and_lenient_when_carried() {
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    // First application against a missing target fails the write outright.
+    assert!(
+        store
+            .write_user(
+                temporal_topic("new-fact", "content", Some("missing-target"), None, None),
+                true,
+                None,
+            )
+            .is_err()
+    );
+    assert!(store.read("new-fact").unwrap().is_none());
+    store
+        .write_user(topic("old-fact", "original"), true, None)
+        .unwrap();
+    store
+        .write_user(
+            temporal_topic("new-fact", "revision one", Some("old-fact"), None, None),
+            true,
+            None,
+        )
+        .unwrap();
+    // Deleting the target afterwards must not freeze later edits of the
+    // successor: the carried edge re-applies leniently.
+    store.delete("old-fact").unwrap();
+    let updated_at = store.read("new-fact").unwrap().unwrap().updated_at;
+    let revision = store
+        .write_user(
+            temporal_topic("new-fact", "revision two", Some("old-fact"), None, None),
+            false,
+            Some(&updated_at),
+        )
+        .unwrap();
+    assert_eq!(revision.content, "revision two");
+    assert_eq!(revision.supersedes.as_deref(), Some("old-fact"));
+}
+
+#[test]
+fn candidate_supersession_defers_until_confirmation() {
+    let (_temp, directory) = initialized();
+    super::super::permissions::set_permissions(&directory, 1, true, true, true, None, None)
+        .unwrap();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    store
+        .write_user(topic("established", "the established fact"), true, None)
+        .unwrap();
+    // A model proposal may CLAIM a supersession; nothing applies while the
+    // memory is a candidate.
+    store
+        .propose(
+            temporal_topic(
+                "challenger",
+                "the challenging fact",
+                Some("established"),
+                None,
+                None,
+            ),
+            invocation(),
+        )
+        .unwrap();
+    assert!(
+        store
+            .read("established")
+            .unwrap()
+            .unwrap()
+            .superseded_by
+            .is_none(),
+        "the claim alone must not retire the target"
+    );
+    assert_eq!(
+        store
+            .read("challenger")
+            .unwrap()
+            .unwrap()
+            .supersedes
+            .as_deref(),
+        Some("established"),
+        "the claim is recorded on the candidate"
+    );
+    // Confirming the candidate applies the supersession atomically.
+    let challenger = store.read("challenger").unwrap().unwrap();
+    store
+        .write_user(
+            temporal_topic(
+                "challenger",
+                "the challenging fact",
+                Some("established"),
+                None,
+                None,
+            ),
+            false,
+            Some(&challenger.updated_at),
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .read("established")
+            .unwrap()
+            .unwrap()
+            .superseded_by
+            .as_deref(),
+        Some("challenger")
+    );
+}
+
+#[test]
+fn valid_time_windows_exclude_out_of_window_facts_from_current_recall() {
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    store
+        .write_user(
+            temporal_topic(
+                "expired",
+                "the expired arrangement",
+                None,
+                Some("2020-01-01T00:00:00Z"),
+                Some("2020-12-31T23:59:59Z"),
+            ),
+            true,
+            None,
+        )
+        .unwrap();
+    store
+        .write_user(
+            temporal_topic(
+                "future",
+                "the future arrangement",
+                None,
+                Some("2999-01-01T00:00:00Z"),
+                None,
+            ),
+            true,
+            None,
+        )
+        .unwrap();
+    store
+        .write_user(topic("evergreen", "the evergreen arrangement"), true, None)
+        .unwrap();
+    let hits = search(&store, "arrangement", false);
+    let slugs: Vec<&str> = hits.iter().map(|hit| hit.slug.as_str()).collect();
+    assert_eq!(
+        slugs,
+        vec!["evergreen"],
+        "only current facts recall: {slugs:?}"
+    );
+    // The records themselves remain readable with their bounds intact.
+    let expired = store.read("expired").unwrap().unwrap();
+    assert_eq!(
+        expired.valid_until.as_deref(),
+        Some("2020-12-31T23:59:59.000000Z"),
+        "bounds are stored in canonical form"
+    );
+}
+
+#[test]
+fn inverted_or_noncanonical_temporal_writes_are_rejected() {
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    assert!(
+        store
+            .write_user(
+                temporal_topic(
+                    "inverted",
+                    "content",
+                    None,
+                    Some("2026-06-01T00:00:00.000000Z"),
+                    Some("2026-01-01T00:00:00.000000Z"),
+                ),
+                true,
+                None,
+            )
+            .is_err(),
+        "an inverted interval never reaches the store"
+    );
+    {
+        // Canonicalization ACCEPTS parseable input (the tool boundary rewrites
+        // +08:00 into canonical Z form rather than rejecting it), so probe the
+        // store's strictness with a write that bypasses canonicalization: the
+        // field is already RFC3339-Z but lacks the fixed-width micros.
+        let mut write = topic("noncanonical", "content");
+        write.valid_from = Some("2026-01-01T00:00:00Z".to_string());
+        assert!(
+            store.write_user(write, true, None).is_err(),
+            "a stored bound must be in the canonical fixed-width form"
+        );
+    }
+    assert!(
+        store
+            .write_user(
+                temporal_topic("self-ref", "content", Some("self-ref"), None, None),
+                true,
+                None,
+            )
+            .is_err(),
+        "a memory cannot supersede itself"
+    );
+}
+
+#[test]
+fn deletion_cascade_disputes_echoing_candidates_but_not_independent_sharers() {
+    let (_temp, directory) = initialized();
+    super::super::permissions::set_permissions(&directory, 1, true, true, true, None, None)
+        .unwrap();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    let echo = "the exact body that gets copied verbatim into a derivation";
+    store.propose(topic("origin", echo), invocation()).unwrap();
+    store
+        .propose(topic("echoing-copy", echo), invocation())
+        .unwrap();
+    store
+        .propose(
+            topic("independent", "an unrelated fact entirely"),
+            invocation(),
+        )
+        .unwrap();
+    // The cascade must not touch the deleted record itself: confirming the
+    // deletion is impossible, but the store must stay consistent.
+    store.delete("origin").unwrap();
+    let echoing = store.read("echoing-copy").unwrap().unwrap();
+    assert_eq!(echoing.status, MemoryStatus::Disputed);
+    assert!(
+        echoing
+            .status_note
+            .as_deref()
+            .is_some_and(|note| note.contains("derivation cascade")),
+        "the note names the cause: {:?}",
+        echoing.status_note
+    );
+    assert_eq!(
+        store.read("independent").unwrap().unwrap().status,
+        MemoryStatus::Candidate,
+        "independent candidates are untouched"
+    );
+    let tombstone = store.current("origin").unwrap().unwrap();
+    assert_eq!(tombstone.status, MemoryStatus::Tombstone);
+}
+
+#[test]
+fn deletion_cascade_never_disputes_confirmed_echoes() {
+    let (_temp, directory) = initialized();
+    super::super::permissions::set_permissions(&directory, 1, true, true, true, None, None)
+        .unwrap();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    let echo = "a confirmed memory whose content matches exactly";
+    store.write_user(topic("victim", echo), true, None).unwrap();
+    store
+        .write_user(topic("confirmed-echo", echo), true, None)
+        .unwrap();
+    store.delete("victim").unwrap();
+    assert_eq!(
+        store.read("confirmed-echo").unwrap().unwrap().status,
+        MemoryStatus::Confirmed,
+        "confirmed memories carry their own human confirmation and never cascade"
+    );
+}
+
+#[test]
+fn deletion_captures_shingles_and_scrubs_write_time_temporal_fields() {
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    let content = "a long enough body to produce several shingles over sixty four bytes of normalized text at least";
+    store
+        .write_user(
+            temporal_topic(
+                "shingled",
+                content,
+                Some("neverexisted-but-carried-leniently-no"),
+                Some("2020-01-01T00:00:00Z"),
+                Some("2999-01-01T00:00:00Z"),
+            ),
+            true,
+            None,
+        )
+        .unwrap_err();
+    store
+        .write_user(
+            temporal_topic(
+                "shingled",
+                content,
+                None,
+                Some("2020-01-01T00:00:00Z"),
+                Some("2999-01-01T00:00:00Z"),
+            ),
+            true,
+            None,
+        )
+        .unwrap();
+    store.delete("shingled").unwrap();
+    // One store handle per process lifetime: query through the same handle.
+    let shingle_count: i64 = store
+        .connection
+        .query_row("SELECT count(*) FROM memory_erasure_shingles", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(
+        shingle_count > 0,
+        "the tombstone transaction captures shingles"
+    );
+    // Hashes are 64 hex characters — content never enters the table.
+    let hash: String = store
+        .connection
+        .query_row(
+            "SELECT hash FROM memory_erasure_shingles LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(hash.len(), 64);
+    let tombstone = store.current("shingled").unwrap().unwrap();
+    assert!(tombstone.valid_from.is_none() && tombstone.valid_until.is_none());
+    assert!(tombstone.supersedes.is_none());
+}
+
+#[test]
+fn history_at_resolves_point_in_time_revisions() {
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    store
+        .write_user(topic("evolving", "revision one body"), true, None)
+        .unwrap();
+    let first = store.read("evolving").unwrap().unwrap();
+    let midway = store
+        .write_user(
+            topic("evolving", "revision two body"),
+            false,
+            Some(&first.updated_at),
+        )
+        .unwrap();
+    assert_eq!(midway.revision, 2);
+    // Before creation: nothing. At revision one's interval: the first body.
+    assert!(
+        store
+            .history_at("evolving", "2000-01-01T00:00:00Z")
+            .unwrap()
+            .is_none()
+    );
+    let at_first = store
+        .history_at("evolving", &first.updated_at)
+        .unwrap()
+        .unwrap();
+    assert_eq!(at_first.revision, 1);
+    assert_eq!(at_first.content, "revision one body");
+    // At revision two's own timestamp the second body wins.
+    let at_second = store
+        .history_at("evolving", &midway.updated_at)
+        .unwrap()
+        .unwrap();
+    assert_eq!(at_second.revision, 2);
+    assert_eq!(at_second.content, "revision two body");
+    // The tombstone is a point-in-time truth too.
+    store.delete("evolving").unwrap();
+    let tombstone = store.current("evolving").unwrap().unwrap();
+    let at_end = store
+        .history_at("evolving", &tombstone.updated_at)
+        .unwrap()
+        .unwrap();
+    assert_eq!(at_end.status, MemoryStatus::Tombstone);
+    // Non-timestamps never reach the query.
+    assert!(store.history_at("evolving", "not a time").is_err());
+}

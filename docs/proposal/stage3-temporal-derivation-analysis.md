@@ -1,5 +1,19 @@
 # Stage 3 design analysis: temporal facts + derivation-aware erasure
 
+> **Superseded positions (2026-12-01)**: this document is the pre-implementation
+> analysis. During implementation two positions were reversed and are recorded in
+> `docs/decisions.md` ("Temporal facts live in the payload; supersession is
+> orthogonal to status; erasure recognizes content, not provenance"):
+>
+> - the derivations table and graph cascade were REJECTED — prose derivations
+>   have no attributable links, so erasure recognizes content overlap instead;
+> - the fifth `superseded` lifecycle status was REJECTED — supersession is
+>   orthogonal to admission status and lives in payload fields.
+>
+> What follows is preserved as the analysis record; read the decisions entry and
+> `docs/memory-subsystem.md` for the implemented design.
+
+
 ## Problem decomposition
 
 ### Part A — temporal facts (bitemporal)

@@ -383,13 +383,13 @@ impl MemoryStore {
             }
             Err(error) => return Err(error),
         };
-        let mut paths: Vec<std::path::PathBuf> = entries
-            .flatten()
-            .map(|entry| entry.path())
-            .collect();
+        let mut paths: Vec<std::path::PathBuf> =
+            entries.flatten().map(|entry| entry.path()).collect();
         // ULID filenames sort in creation order; scanning newest-first makes
         // the file cap cover the most likely carriers of a recent deletion.
-        paths.sort_by_key(|path| std::cmp::Reverse(path.file_name().map(|name| name.to_os_string())));
+        paths.sort_by_key(|path| {
+            std::cmp::Reverse(path.file_name().map(|name| name.to_os_string()))
+        });
         let mut scanned = 0usize;
         for path in paths {
             if scanned >= MAX_SCAN_FILES {

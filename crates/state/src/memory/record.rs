@@ -205,6 +205,11 @@ impl MemoryRecord {
             created_at: Some(self.created_at.clone()),
             updated_at: Some(self.updated_at.clone()),
             description: self.description.clone(),
+            supersedes: self.supersedes.clone(),
+            superseded_by: self.superseded_by.clone(),
+            valid_from: self.valid_from.clone(),
+            valid_until: self.valid_until.clone(),
+            status_note: self.status_note.clone(),
             metadata_truncated: false,
             source: match self.source.as_str() {
                 "llm_tool" => ManagedMemorySource::LlmTool,

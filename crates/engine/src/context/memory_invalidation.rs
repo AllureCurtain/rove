@@ -1183,6 +1183,9 @@ mod tests {
                         confidence: 0.95,
                         description: String::new(),
                         content: "Use Aurora database".into(),
+                        supersedes: None,
+                        valid_from: None,
+                        valid_until: None,
                     },
                     true,
                     None,
@@ -1351,6 +1354,9 @@ mod tests {
                 confidence: 0.9,
                 description: String::new(),
                 content: content.into(),
+                supersedes: None,
+                valid_from: None,
+                valid_until: None,
             }
         }
         let temp = tempfile::TempDir::new().unwrap();

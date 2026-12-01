@@ -245,6 +245,61 @@ impl MemoryStore {
             .collect()
     }
 
+    /// The revision of `slug` visible at `as_of`: the version row whose
+    /// recorded interval covers that instant. Temporal comparisons parse the
+    /// stored timestamps rather than comparing strings, because revisions
+    /// written before the canonical-width fix carry variable-width RFC3339.
+    /// Returns `None` when the topic did not exist yet or the instant falls
+    /// in a gap (theoretically impossible for contiguous replacement, kept
+    /// total for corrupted rows). The tombstone revision is returned like
+    /// any other — point-in-time truth includes the deletion.
+    pub fn history_at(&self, slug: &str, as_of: &str) -> std::io::Result<Option<MemoryRecord>> {
+        let as_of = super::record::canonical_valid_time(as_of).ok_or_else(|| {
+            Error::new(
+                ErrorKind::InvalidInput,
+                "memory as-of instant must be an RFC3339 timestamp",
+            )
+        })?;
+        let as_of = chrono::DateTime::parse_from_rfc3339(&as_of)
+            .map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid as-of timestamp"))?
+            .with_timezone(&Utc);
+        let Some(record) = self.current(slug)? else {
+            return Ok(None);
+        };
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT payload, recorded_at, replaced_at FROM memory_versions WHERE memory_id=?1 ORDER BY revision",
+            )
+            .map_err(database_error)?;
+        let rows = statement
+            .query_map([&record.id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .map_err(database_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(database_error)?;
+        for (payload, recorded_at, replaced_at) in rows {
+            let parse = |raw: &str| {
+                chrono::DateTime::parse_from_rfc3339(raw)
+                    .ok()
+                    .map(|time| time.with_timezone(&Utc))
+            };
+            let Some(recorded) = parse(&recorded_at) else {
+                continue;
+            };
+            let replaced = replaced_at.as_deref().and_then(parse);
+            if recorded <= as_of && replaced.is_none_or(|replaced| replaced > as_of) {
+                return decode_record(&payload).map(Some);
+            }
+        }
+        Ok(None)
+    }
+
     pub fn write_user(
         &mut self,
         topic: ManagedMemoryTopicWrite,
@@ -1331,10 +1386,7 @@ fn insert_record(tx: &rusqlite::Transaction<'_>, record: &MemoryRecord) -> std::
         "INSERT INTO memory_versions(memory_id,revision,recorded_at,payload) VALUES(?1,?2,?3,?4)",
         params![record.id, record.revision, record.updated_at, payload],
     )
-    .map_err(|error| {
-        eprintln!("version insert failed for slug={} id={} rev={}: {error}", record.slug, record.id, record.revision);
-        database_error(error)
-    })?;
+    .map_err(database_error)?;
     index_record(tx, record)?;
     tx.execute(
         "DELETE FROM memory_view_jobs WHERE memory_id=?1",
@@ -1423,10 +1475,14 @@ fn next_timestamp(previous: Option<&MemoryRecord>) -> String {
     let previous = previous
         .and_then(|record| chrono::DateTime::parse_from_rfc3339(&record.updated_at).ok())
         .map(|time| time.with_timezone(&Utc));
+    // Fixed-width UTC micros with the Z suffix: lexicographic order over the
+    // stored strings is then exactly temporal order, which memory_versions
+    // as-of queries rely on. chrono's default RFC3339 emits a variable-width
+    // fraction and a +00:00 offset, neither of which compares correctly.
     previous
         .map(|previous| now.max(previous + chrono::Duration::microseconds(1)))
         .unwrap_or(now)
-        .to_rfc3339()
+        .to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
 }
 
 fn same_topic(record: &MemoryRecord, topic: &ManagedMemoryTopicWrite) -> bool {

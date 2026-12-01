@@ -25,9 +25,17 @@ pub fn run(cwd: Option<String>, trust_project: bool, command: MemoryCommand) -> 
     workspace.state_dir = config.state_dir();
     let directory = resolved_directory(&workspace, &config)?;
     let report = match command {
-        MemoryCommand::Provenance { topic, limit } => {
+        MemoryCommand::Provenance {
+            topic,
+            limit,
+            as_of,
+        } => {
             serde_json::json!({
                 "revisions": read_provenance(&directory, &topic, limit)?,
+                "as_of": match as_of {
+                    Some(instant) => Some(read_provenance_at(&directory, &topic, &instant)?),
+                    None => None,
+                },
                 "trust": "point_in_time_source_identity_only"
             })
         }
@@ -123,17 +131,44 @@ fn read_provenance(
     Ok(store
         .history(topic, usize::from(limit))?
         .into_iter()
-        .map(|record| {
-            serde_json::json!({
-                "memory_id": record.id,
-                "revision": record.revision,
-                "status": record.status,
-                "source_kind": record.source_kind,
-                "source_ref": record.source_ref,
-                "evidence_links": record.evidence_links,
-            })
-        })
+        .map(|record| provenance_metadata(&record))
         .collect())
+}
+
+/// Revision metadata — never content, title or description, which stay
+/// product-only. Temporal provenance (supersession chain, valid-time bounds,
+/// status notes) is identity metadata and belongs in operator output.
+fn provenance_metadata(record: &rove_state::memory::record::MemoryRecord) -> serde_json::Value {
+    serde_json::json!({
+        "memory_id": record.id,
+        "revision": record.revision,
+        "status": record.status,
+        "source_kind": record.source_kind,
+        "source_ref": record.source_ref,
+        "evidence_links": record.evidence_links,
+        "supersedes": record.supersedes,
+        "superseded_by": record.superseded_by,
+        "valid_from": record.valid_from,
+        "valid_until": record.valid_until,
+        "status_note": record.status_note,
+        "updated_at": record.updated_at,
+    })
+}
+
+fn read_provenance_at(
+    directory: &std::path::Path,
+    topic: &str,
+    as_of: &str,
+) -> anyhow::Result<serde_json::Value> {
+    let _guard = management::management_guard()?;
+    if !store::sqlite_memory_enabled(directory)? {
+        anyhow::bail!("memory provenance requires an explicitly migrated SQLite store");
+    }
+    let store = MemoryStore::open(directory)?;
+    Ok(match store.history_at(topic, as_of)? {
+        Some(record) => provenance_metadata(&record),
+        None => serde_json::Value::Null,
+    })
 }
 
 fn resolved_directory(workspace: &Workspace, config: &AppConfig) -> anyhow::Result<PathBuf> {

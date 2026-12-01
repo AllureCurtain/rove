@@ -65,6 +65,17 @@ pub struct ManagedMemoryTopicInfo {
     pub description: String,
     pub source: ManagedMemorySource,
     pub metadata_truncated: bool,
+    /// Supersession claim and verdict: `supersedes` is what the write asked
+    /// to replace, `superseded_by` is the confirmed successor the store
+    /// recorded. Display-only — writes never read these back.
+    pub supersedes: Option<String>,
+    pub superseded_by: Option<String>,
+    /// Valid-time bounds in canonical RFC3339 UTC; `None` means unbounded.
+    pub valid_from: Option<String>,
+    pub valid_until: Option<String>,
+    /// Machine-authored explanation of the current status, when the system
+    /// itself changed it (derivation cascade).
+    pub status_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1056,6 +1067,17 @@ fn list_memory_topics_unlocked(memory_dir: &Path) -> std::io::Result<Vec<Managed
                 .unwrap_or_else(|| description.to_string()),
             source: managed_memory_source(frontmatter.get("source").map(String::as_str)),
             metadata_truncated: metadata_content.truncated,
+            supersedes: frontmatter
+                .get("supersedes")
+                .filter(|slug| is_valid_memory_topic_slug(slug))
+                .cloned(),
+            superseded_by: frontmatter
+                .get("superseded_by")
+                .filter(|slug| is_valid_memory_topic_slug(slug))
+                .cloned(),
+            valid_from: frontmatter.get("valid_from").cloned(),
+            valid_until: frontmatter.get("valid_until").cloned(),
+            status_note: frontmatter.get("status_note").cloned(),
         });
     }
     Ok(topics)

@@ -1006,8 +1006,27 @@
           "slug": {
             "type": "string"
           },
+          "supersedes": {
+            "description": "Slug of the existing fact this write replaces; applied atomically at\nwrite time. RFC3339 valid-time bounds are canonicalized server-side.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "title": {
             "type": "string"
+          },
+          "valid_from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valid_until": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -4890,10 +4909,44 @@
           "status": {
             "$ref": "#/components/schemas/ProductMemoryStatus"
           },
+          "status_note": {
+            "description": "Machine-authored explanation of the current status (derivation\ncascade), cleared by the next write.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "superseded_by": {
+            "description": "Slug of the confirmed successor, once the store applied one. Never\ncleared, so a deleted successor cannot revive the outdated fact.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "supersedes": {
+            "description": "Slug this write claims to replace; the supersession applies only at\nconfirmation.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "title": {
             "type": "string"
           },
           "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valid_from": {
+            "description": "Valid-time bounds in canonical RFC3339 UTC; absent means unbounded.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valid_until": {
             "type": [
               "string",
               "null"
@@ -11990,8 +12043,26 @@
           "scope": {
             "$ref": "#/components/schemas/ProductMemoryScope"
           },
+          "supersedes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "title": {
             "type": "string"
+          },
+          "valid_from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valid_until": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

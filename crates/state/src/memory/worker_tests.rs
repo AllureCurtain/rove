@@ -345,3 +345,86 @@ fn worker_pass_drains_pending_views_before_jobs() {
     assert!(report.drained_views >= 1);
     assert_eq!(store.status().unwrap().pending_views, 0);
 }
+
+#[test]
+fn worker_erasure_scan_redacts_verbatim_prose_and_preserves_unrelated_content() {
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    let content = "Use the Aurora database for every service in this workspace because it scales horizontally across regions";
+    store
+        .write_user(topic("private", content), true, None)
+        .unwrap();
+    // A session note quotes the memory verbatim inside unrelated prose.
+    let sessions = directory.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let note = format!(
+        "# Session notes\n\n- decided: {content}\n- unrelated operational note stays intact\n"
+    );
+    std::fs::write(sessions.join("01JYZ000000000000000000000AA.md"), &note).unwrap();
+    store.delete("private").unwrap();
+    // Shingles are staged in the tombstone transaction; the scan consumes them.
+    let staged: i64 = store
+        .connection
+        .query_row("SELECT count(*) FROM memory_erasure_shingles", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(staged > 0);
+    let report = store.worker_pass().unwrap();
+    assert!(report.completed >= 1);
+    let redacted =
+        std::fs::read_to_string(sessions.join("01JYZ000000000000000000000AA.md")).unwrap();
+    assert!(
+        redacted.contains(crate::memory::erasure::REDACTION_MARKER),
+        "the verbatim span is redacted: {redacted}"
+    );
+    assert!(
+        !redacted.contains("scales horizontally"),
+        "the copied tail is covered: {redacted}"
+    );
+    assert!(
+        redacted.contains("unrelated operational note stays intact"),
+        "unrelated prose survives: {redacted}"
+    );
+    // The scan consumes the shingles; a second pass has nothing to do and the
+    // marker does not match itself, so redaction is idempotent.
+    let remaining: i64 = store
+        .connection
+        .query_row("SELECT count(*) FROM memory_erasure_shingles", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(remaining, 0);
+    let before = redacted.clone();
+    store.worker_pass().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(sessions.join("01JYZ000000000000000000000AA.md")).unwrap(),
+        before,
+        "re-scanning is byte-stable"
+    );
+}
+
+#[test]
+fn worker_erasure_scan_leaves_non_echoing_prose_and_short_files_untouched() {
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    store
+        .write_user(
+            topic("private", "Use the Aurora database for every service in this workspace because it scales horizontally across regions"),
+            true,
+            None,
+        )
+        .unwrap();
+    let sessions = directory.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    // A paraphrase shares vocabulary but no 64-byte window: it must survive.
+    let paraphrase = "# Notes\n\nthe database should be Aurora, it scales well\n";
+    std::fs::write(sessions.join("01JYZ000000000000000000000AB.md"), paraphrase).unwrap();
+    store.delete("private").unwrap();
+    store.worker_pass().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(sessions.join("01JYZ000000000000000000000AB.md")).unwrap(),
+        paraphrase,
+        "paraphrases are out of scope by design"
+    );
+}

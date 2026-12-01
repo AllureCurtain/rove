@@ -55,6 +55,9 @@ export interface MemoryTopicDraft {
   confidence: string;
   description: string;
   content: string;
+  supersedes: string;
+  validFrom: string;
+  validUntil: string;
   expectedUpdatedAt?: string;
 }
 
@@ -67,6 +70,9 @@ export function createEmptyMemoryTopicDraft(): MemoryTopicDraft {
     confidence: "0.8",
     description: "",
     content: "",
+    supersedes: "",
+    validFrom: "",
+    validUntil: "",
   };
 }
 
@@ -81,11 +87,36 @@ export function memoryTopicDraftFromDetail(
     confidence: String(detail.topic.confidence),
     description: detail.topic.description,
     content: detail.content,
+    supersedes: detail.topic.supersedes ?? "",
+    validFrom: detail.topic.valid_from ?? "",
+    validUntil: detail.topic.valid_until ?? "",
   };
   if (detail.topic.updated_at != null) {
     draft.expectedUpdatedAt = detail.topic.updated_at;
   }
   return draft;
+}
+
+function temporalRequestFields(draft: MemoryTopicDraft): {
+  supersedes?: string;
+  valid_from?: string;
+  valid_until?: string;
+} {
+  const fields: {
+    supersedes?: string;
+    valid_from?: string;
+    valid_until?: string;
+  } = {};
+  if (draft.supersedes.trim().length > 0) {
+    fields.supersedes = draft.supersedes.trim();
+  }
+  if (draft.validFrom.trim().length > 0) {
+    fields.valid_from = draft.validFrom.trim();
+  }
+  if (draft.validUntil.trim().length > 0) {
+    fields.valid_until = draft.validUntil.trim();
+  }
+  return fields;
 }
 
 function createRequestFromDraft(
@@ -99,6 +130,7 @@ function createRequestFromDraft(
     confidence: Number(draft.confidence),
     description: draft.description,
     content: draft.content,
+    ...temporalRequestFields(draft),
   };
 }
 
@@ -112,6 +144,7 @@ function updateRequestFromDraft(
     confidence: Number(draft.confidence),
     description: draft.description,
     content: draft.content,
+    ...temporalRequestFields(draft),
   };
   if (draft.expectedUpdatedAt !== undefined) {
     request.expected_updated_at = draft.expectedUpdatedAt;
@@ -772,6 +805,51 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
                   }
                 />
               </div>
+              <div className="field">
+                <label htmlFor="memory-editor-supersedes">{t("memory.supersedes")}</label>
+                <input
+                  id="memory-editor-supersedes"
+                  value={draft.supersedes}
+                  disabled={saving}
+                  placeholder={t("memory.supersedesPlaceholder")}
+                  onChange={(event) =>
+                    setDraft((current) => ({
+                      ...current,
+                      supersedes: event.target.value,
+                    }))
+                  }
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="memory-editor-valid-from">{t("memory.validFrom")}</label>
+                <input
+                  id="memory-editor-valid-from"
+                  value={draft.validFrom}
+                  disabled={saving}
+                  placeholder={t("memory.validFromPlaceholder")}
+                  onChange={(event) =>
+                    setDraft((current) => ({
+                      ...current,
+                      validFrom: event.target.value,
+                    }))
+                  }
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="memory-editor-valid-until">{t("memory.validUntil")}</label>
+                <input
+                  id="memory-editor-valid-until"
+                  value={draft.validUntil}
+                  disabled={saving}
+                  placeholder={t("memory.validUntilPlaceholder")}
+                  onChange={(event) =>
+                    setDraft((current) => ({
+                      ...current,
+                      validUntil: event.target.value,
+                    }))
+                  }
+                />
+              </div>
             </div>
             <div className="field settings-stack-12">
               <label htmlFor="memory-editor-content">{t("memory.content")}</label>
@@ -888,6 +966,7 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
                       {t("memory.summary", { type: t(`memory.type_${topic.memory_type}`), scope: t(`memory.scope_${topic.scope}`), confidence: Math.round(topic.confidence * 100) })}
                       {` · ${t(`memory.source_${topic.source}`)}`}
                       {` · ${t(`memory.status_${topic.status}`)}`}
+                      {topic.superseded_by ? ` · ${t("memory.supersededBadge")}` : ""}
                       {topic.metadata_truncated ? ` · ${t("memory.metadataTruncated")}` : ""}
                     </span>
                   </div>
@@ -1039,6 +1118,32 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
                     {state.detail.topic.updated_at?.trim() || t("memory.notRecorded")}
                   </strong>
                 </div>
+                {state.detail.topic.supersedes ? (
+                  <div>
+                    <span>{t("memory.supersedes")}</span>
+                    <strong className="settings-break">{state.detail.topic.supersedes}</strong>
+                  </div>
+                ) : null}
+                {state.detail.topic.superseded_by ? (
+                  <div>
+                    <span>{t("memory.supersededBy")}</span>
+                    <strong className="settings-break">{state.detail.topic.superseded_by}</strong>
+                  </div>
+                ) : null}
+                {state.detail.topic.valid_from || state.detail.topic.valid_until ? (
+                  <div>
+                    <span>{t("memory.validWindow")}</span>
+                    <strong className="settings-break">
+                      {`${state.detail.topic.valid_from ?? "…"} → ${state.detail.topic.valid_until ?? "…"}`}
+                    </strong>
+                  </div>
+                ) : null}
+                {state.detail.topic.status_note ? (
+                  <div>
+                    <span>{t("memory.statusNote")}</span>
+                    <strong className="settings-break">{state.detail.topic.status_note}</strong>
+                  </div>
+                ) : null}
               </div>
 
               <div>

@@ -83,6 +83,18 @@ impl Tool for SaveMemoryTool {
                         "default": 0.7,
                         "description": "Confidence score 0.0-1.0 for this memory entry"
                     },
+                    "valid_from": {
+                        "type": "string",
+                        "description": "Optional RFC3339 instant when the fact starts being true, such as 2026-01-01T00:00:00Z. A proposal the operator confirms in Settings, never a silent rewrite; current-fact recall applies it only after confirmation."
+                    },
+                    "valid_until": {
+                        "type": "string",
+                        "description": "Optional RFC3339 instant when the fact stops being true. Must be later than valid_from when both are given."
+                    },
+                    "supersedes": {
+                        "type": "string",
+                        "description": "Optional topic name of the existing memory this fact replaces. The supersession applies only when an operator confirms this proposal."
+                    },
                     "evidence": {
                         "type": "array", "minItems": 1, "maxItems": 8,
                         "description": "Optional current-session provenance. Up to 16 KiB in total; no source text is copied. Copy source_ref, offset, text_sha256 and length (end minus offset) from an exact session_search/session_read window of up to 4096 bytes.",
@@ -128,6 +140,25 @@ impl Tool for SaveMemoryTool {
             .map(|v| v as f32)
             .unwrap_or(0.7)
             .clamp(0.0, 1.0);
+        let valid_from = optional_valid_time(&args, "valid_from")?;
+        let valid_until = optional_valid_time(&args, "valid_until")?;
+        if let (Some(from), Some(until)) = (&valid_from, &valid_until)
+            && from >= until
+        {
+            return Err(ToolError::InvalidInput {
+                reason: "memory valid_until must be later than valid_from".to_string(),
+            });
+        }
+        let supersedes = match args.get("supersedes").and_then(|value| value.as_str()) {
+            None => None,
+            Some(raw) if raw.trim().is_empty() => None,
+            Some(raw) => Some(normalize_topic(raw)?),
+        };
+        if supersedes.as_deref() == Some(slug.as_str()) {
+            return Err(ToolError::InvalidInput {
+                reason: "a memory cannot supersede itself".to_string(),
+            });
+        }
 
         let memory_dir = memory_dir(ctx)?;
         let evidence = match args.get("evidence") {
@@ -163,6 +194,9 @@ impl Tool for SaveMemoryTool {
                     now: &now,
                     source_ref: &source_ref,
                     content: &content,
+                    supersedes: supersedes.as_deref(),
+                    valid_from: valid_from.as_deref(),
+                    valid_until: valid_until.as_deref(),
                     evidence,
                 },
             )
@@ -412,6 +446,9 @@ struct MemoryTopicWrite<'a> {
     now: &'a str,
     source_ref: &'a str,
     content: &'a str,
+    supersedes: Option<&'a str>,
+    valid_from: Option<&'a str>,
+    valid_until: Option<&'a str>,
     evidence: Option<(SessionEvidenceSource, Vec<MemoryEvidenceInput>)>,
 }
 
@@ -432,9 +469,9 @@ fn save_memory_topic_sync(memory_dir: &Path, topic: MemoryTopicWrite<'_>) -> std
                 confidence: topic.confidence,
                 description: String::new(),
                 content: topic.content.into(),
-                supersedes: None,
-                valid_from: None,
-                valid_until: None,
+                supersedes: topic.supersedes.map(str::to_string),
+                valid_from: topic.valid_from.map(str::to_string),
+                valid_until: topic.valid_until.map(str::to_string),
             },
             topic.source_ref.into(),
             fragments,
@@ -452,9 +489,9 @@ fn save_memory_topic_sync(memory_dir: &Path, topic: MemoryTopicWrite<'_>) -> std
                 confidence: topic.confidence,
                 description: String::new(),
                 content: topic.content.into(),
-                supersedes: None,
-                valid_from: None,
-                valid_until: None,
+                supersedes: topic.supersedes.map(str::to_string),
+                valid_from: topic.valid_from.map(str::to_string),
+                valid_until: topic.valid_until.map(str::to_string),
             },
             topic.source_ref.into(),
         )?;
@@ -518,8 +555,16 @@ fn save_memory_topic_sync(memory_dir: &Path, topic: MemoryTopicWrite<'_>) -> std
         .get("created_at")
         .cloned()
         .unwrap_or_else(|| topic.now.to_string());
+    let temporal = [
+        ("supersedes", topic.supersedes),
+        ("valid_from", topic.valid_from),
+        ("valid_until", topic.valid_until),
+    ]
+    .iter()
+    .filter_map(|(key, value)| value.map(|value| format!("{key}: {value}\n")))
+    .collect::<String>();
     let topic_document = format!(
-        "---\ntitle: {}\ntype: {}\nscope: {}\nsource: llm_tool\nsource_kind: {}\nsource_ref: {}\nstatus: {}\nconfidence: {:.2}\ncreated_at: {created_at}\nupdated_at: {}\n---\n\n{}\n",
+        "---\ntitle: {}\ntype: {}\nscope: {}\nsource: llm_tool\nsource_kind: {}\nsource_ref: {}\nstatus: {}\nconfidence: {:.2}\n{temporal}created_at: {created_at}\nupdated_at: {}\n---\n\n{}\n",
         topic.title,
         topic.memory_type.as_str(),
         topic.scope.as_str(),
@@ -747,6 +792,23 @@ fn normalize_topic(raw: &str) -> Result<String, ToolError> {
     rove_state::memory::management::normalize_memory_topic_name(raw).ok_or_else(unsafe_topic_error)
 }
 
+/// Parse an optional RFC3339 valid-time argument into the canonical UTC
+/// micros form the store's lexicographic comparisons require. Absent and
+/// empty mean unbounded; present-but-unparseable is rejected rather than
+/// silently dropped, because a dropped bound would recall a time-limited
+/// fact forever.
+fn optional_valid_time(args: &Value, key: &str) -> Result<Option<String>, ToolError> {
+    match args.get(key).and_then(|value| value.as_str()) {
+        None => Ok(None),
+        Some(raw) if raw.trim().is_empty() => Ok(None),
+        Some(raw) => rove_state::memory::record::canonical_valid_time(raw)
+            .map(Some)
+            .ok_or_else(|| ToolError::InvalidInput {
+                reason: format!("memory {key} must be an RFC3339 timestamp; got {raw}"),
+            }),
+    }
+}
+
 fn validate_content(raw: &str) -> Result<String, ToolError> {
     if raw.trim().is_empty() {
         return Err(ToolError::InvalidInput {
@@ -902,6 +964,9 @@ mod tests {
                     now: "2026-07-27T00:00:00Z",
                     source_ref: "tool_call:test",
                     content: "writers serialize through one guard",
+                    supersedes: None,
+                    valid_from: None,
+                    valid_until: None,
                     evidence: None,
                 },
             )
