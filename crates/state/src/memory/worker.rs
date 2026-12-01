@@ -38,9 +38,9 @@ const MAX_BACKOFF_SECONDS: u64 = 600;
 /// Bound on session files scanned per erasure job. ULID filenames sort in
 /// creation order, so the scan covers the newest files first — the most
 /// likely carriers of a recently deleted memory. The cap bounds one job's
-/// scan cost; it is NOT per-pass paging (completion consumes the shingles,
-/// so files beyond the cap are never scanned), and it is therefore sized
-/// to cover any realistic notes fleet rather than a page.
+/// scan cost; it is NOT per-pass paging (the erasure job is one-shot per
+/// deletion, so files beyond the cap are never scanned), and it is therefore
+/// sized to cover any realistic notes fleet rather than a page.
 const MAX_SCAN_FILES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -394,8 +394,13 @@ impl MemoryStore {
     /// byte-matches a distinctive fragment of the deleted content IS the
     /// copy, whatever wrote it. Runs after the file erase so a replayed job
     /// that already cleared the view still converges the scan; replay safety
-    /// comes from redaction idempotence (the marker never matches) and from
-    /// deleting the shingle rows only after every file scanned.
+    /// comes from redaction idempotence (the marker never matches). The
+    /// shingle rows are permanent erasure state, exactly like the exclusion
+    /// hashes: prompt-assembly projection of compaction summaries needs them
+    /// for as long as a summary quoting the deleted memory can be injected,
+    /// which is potentially forever. Scan completion therefore no longer
+    /// consumes them — the reversal of the original completion-consumption
+    /// doctrine is recorded in docs/decisions.md.
     fn scan_prose_derivations(
         &mut self,
         memory_id: &str,
@@ -444,7 +449,7 @@ impl MemoryStore {
             }
         }
         if paths.is_empty() {
-            return self.clear_erasure_shingles(memory_id);
+            return Ok(());
         }
         // ULID filenames sort in creation order; scanning newest-first makes
         // the file cap cover the most likely carriers of a recent deletion.
@@ -455,12 +460,15 @@ impl MemoryStore {
         for path in paths {
             if scanned >= MAX_SCAN_FILES {
                 // The cap is coverage-bounding, not per-pass paging: files
-                // beyond it are never scanned because completion consumes
-                // the shingles. The bound exists so one erasure job cannot
-                // scan an unbounded notes fleet in a single worker pass;
-                // 4,096 newest files covers any realistic fleet, and the
-                // operator's primitive for the residue is deleting the
-                // affected session file.
+                // beyond it are never scanned because the erasure job is
+                // one-shot per deletion. The bound exists so one erasure job
+                // cannot scan an unbounded notes fleet in a single worker
+                // pass; 4,096 newest files covers any realistic fleet, and
+                // the operator's primitive for the residue is deleting the
+                // affected session file. The surviving shingles still
+                // redact verbatim copies of this memory at prompt-assembly
+                // projection even in unscanned files' content that reaches a
+                // compaction summary — the projection is the second line.
                 break;
             }
             if path.extension().and_then(|ext| ext.to_str()) != Some("md") {
@@ -500,16 +508,6 @@ impl MemoryStore {
                 );
             }
         }
-        self.clear_erasure_shingles(memory_id)
-    }
-
-    fn clear_erasure_shingles(&mut self, memory_id: &str) -> std::io::Result<()> {
-        self.connection
-            .execute(
-                "DELETE FROM memory_erasure_shingles WHERE memory_id=?1",
-                [memory_id],
-            )
-            .map_err(store::database_error)?;
         Ok(())
     }
 

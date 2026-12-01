@@ -103,6 +103,15 @@ pub struct ActiveMemoryGuard {
     /// model would have seen had no repair run.
     last_visible: Option<VisibleState>,
     last_redaction_fingerprint: u64,
+    /// Monotonic counter of successful snapshot captures. Shingle state
+    /// changes only with captures (deletion bumps the content epoch), so
+    /// (generation, summary-hash) is a sound cache key for summary
+    /// projection: a stale generation means re-scan, never reuse.
+    capture_generation: u64,
+    /// Cache of the last projected compaction summary: (generation,
+    /// summary-hash) → redacted text. In steady state the key is stable and
+    /// the byte-scan costs nothing per turn.
+    projected_summary_cache: Option<(u64, u64, String)>,
 }
 
 /// The memory-invalidatable state a prompt converges to: what the repair
@@ -151,6 +160,8 @@ impl ActiveMemoryGuard {
             withdrawal_latched: false,
             last_visible: None,
             last_redaction_fingerprint: 0,
+            capture_generation: 0,
+            projected_summary_cache: None,
         };
         guard.capture();
         guard
@@ -173,6 +184,7 @@ impl ActiveMemoryGuard {
         ) {
             Ok(snapshot) => {
                 self.snapshot = Some(snapshot);
+                self.capture_generation += 1;
                 // The token advances only WITH the snapshot it describes: a
                 // failed capture must leave the old token in place so the
                 // next poll still sees a change and retries instead of
@@ -201,6 +213,48 @@ impl ActiveMemoryGuard {
                 tracing::warn!(error = %error, "memory invalidation probe failed");
             }
         }
+    }
+
+    /// Project a compaction summary through the erasure-shingle lens:
+    /// verbatim copies of deleted memory redact out of the text the model
+    /// is about to see, while the stored summary — trace event and
+    /// checkpoint alike — is never mutated. This is the same
+    /// content-recognition mechanism the erasure scan applies to session
+    /// notes, projected rather than written because summaries are
+    /// operational state re-injected every turn: rewriting the checkpoint
+    /// copy would be undone by any trace-driven recovery, and rewriting the
+    /// trace violates the immutability doctrine the rest of this subsystem
+    /// stands on. Re-derivation after crash or resume replays the same
+    /// original summary and re-derives the same redactions, exactly like
+    /// the history projection. Cost is zero in steady state: the cache key
+    /// (capture generation, summary content hash) is stable, and shingles
+    /// change only with captures — deletion bumps the content epoch, which
+    /// the probe already watches.
+    pub fn project_compact_summary(&mut self, summary: &str) -> String {
+        let generation = self.capture_generation;
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        summary.hash(&mut hasher);
+        let summary_hash = hasher.finish();
+        if let Some((cached_generation, cached_hash, cached_text)) = &self.projected_summary_cache
+            && *cached_generation == generation
+            && *cached_hash == summary_hash
+        {
+            return cached_text.clone();
+        }
+        let projected = match self.snapshot.as_ref() {
+            Some(snapshot) if !snapshot.erasure_shingles.is_empty() => {
+                let spans = rove_state::memory::erasure::find_redaction_spans(
+                    summary,
+                    &snapshot.erasure_shingles,
+                );
+                rove_state::memory::erasure::apply_redactions(summary, &spans)
+            }
+            _ => summary.to_string(),
+        };
+        self.projected_summary_cache = Some((generation, summary_hash, projected.clone()));
+        projected
     }
 
     pub fn snapshot(&self) -> Option<&MemorySnapshot> {

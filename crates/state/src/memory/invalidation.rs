@@ -148,6 +148,14 @@ pub struct MemorySnapshot {
     /// nothing, or the backend is unmanaged — the projection treats all three
     /// as "no memory section", which is what an operator revocation means.
     pub recall_hits: Vec<RecallHit>,
+    /// Erasure shingle hashes of deleted memory content, unioned across the
+    /// workspace and user stores. They are permanent erasure state (hashes
+    /// only, never content) and transport through the snapshot because
+    /// deletion already bumps the content epoch, so prompt-assembly
+    /// projection of compaction summaries recognizes verbatim copies without
+    /// any store handle in the hot path. Bounded per deletion by the shingle
+    /// cap; legacy stores carry no shingles and contribute nothing.
+    pub erasure_shingles: HashSet<String>,
 }
 
 impl MemorySnapshot {
@@ -313,6 +321,13 @@ fn compose_user_store_snapshot(
         workspace_permissions.tool_retrieval =
             workspace_permissions.tool_retrieval && permissions.tool_retrieval;
     }
+    // Erasure shingles union across stores exactly like liveness: a summary
+    // quoting a deleted GLOBAL memory must redact in every workspace, and
+    // the union cannot split attribution — nor needs to, because the
+    // projection redacts content, not identities.
+    snapshot
+        .erasure_shingles
+        .extend(load_erasure_shingles(&user_store));
 }
 
 fn capture_sqlite_snapshot(
@@ -369,11 +384,31 @@ fn capture_sqlite_snapshot(
     } else {
         Vec::new()
     };
+    let erasure_shingles = load_erasure_shingles(&store);
     Ok(MemorySnapshot {
         permissions: Some(permissions),
         live_slugs,
         recall_hits,
+        erasure_shingles,
     })
+}
+
+/// Erasure shingle hashes of one store. Failure degrades to empty — the
+/// projection then simply does not redact summaries this capture, the same
+/// best-effort posture as every other enforcement read. Shingles are
+/// permanent erasure state, so no job-completion condition filters them.
+fn load_erasure_shingles(store: &MemoryStore) -> HashSet<String> {
+    let Ok(mut statement) = store
+        .connection
+        .prepare("SELECT DISTINCT hash FROM memory_erasure_shingles")
+    else {
+        return HashSet::new();
+    };
+    let rows = statement.query_map([], |row| row.get::<_, String>(0));
+    match rows {
+        Ok(rows) => rows.flatten().collect(),
+        Err(_) => HashSet::new(),
+    }
 }
 
 fn capture_legacy_snapshot(
@@ -471,6 +506,10 @@ fn capture_legacy_snapshot(
         permissions: None,
         live_slugs,
         recall_hits,
+        // Legacy stores carry no shingles: shingling is schema-v7 SQLite
+        // erasure state. Composition with the user store still unions the
+        // user half below.
+        erasure_shingles: HashSet::new(),
     })
 }
 
