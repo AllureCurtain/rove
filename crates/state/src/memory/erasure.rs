@@ -130,15 +130,25 @@ fn shingle_hashes_of_normalized(bytes: &[u8]) -> Vec<String> {
 }
 
 /// Locate redaction spans in `text` for any of the shingle hashes. Returns
-/// merged spans in ORIGINAL byte coordinates. Each matched window expands
-/// outward to the whole normalized words it touches — never a fixed width —
-/// so redaction covers the partial words at a copy's edges without reaching
-/// into unrelated prose. Coverage is exact for verbatim copies down to a
-/// tight bound: any copied run of SHINGLE_BYTES + SHINGLE_STRIDE normalized
+/// merged spans in ORIGINAL byte coordinates. Coverage geometry, stated
+/// precisely: a copied run of SHINGLE_BYTES + SHINGLE_STRIDE normalized
 /// bytes fully contains one generation window, and the scan visits every
 /// byte position, so byte-identical windows hash identically wherever the
-/// run begins. Copies shorter than that escape entirely — the documented
-/// lower bound — and partial words at copy edges are recovered by snapping.
+/// run begins — a FULL copy of the memory matches end to end. A copied
+/// FRAGMENT matches only the generation windows fully inside it: up to
+/// SHINGLE_STRIDE-1 normalized bytes at each fragment edge match nothing.
+/// Space-delimited scripts recover single edge words through snapping but
+/// leak longer multi-word edge pieces — a documented limit, because wider
+/// Latin margins would redact the operator's own sentences wholesale.
+/// Spaceless scripts have no word snapping at all, so the same leak is
+/// closed by the boundary-script margin instead: spans extend outward
+/// through up to SHINGLE_STRIDE-1 bytes of CJK, kana or hangul glyphs —
+/// never through spaces, and stopping at punctuation rather than consuming
+/// it, because sentence punctuation almost always belongs to the note's
+/// structure rather than the copy. That margin can consume a few glyphs of
+/// prose abutting a true copy; erasure beats precision at copy edges is
+/// the subsystem's documented trade. Copies shorter than one shingle plus
+/// stride escape entirely — the documented lower bound.
 pub fn find_redaction_spans(text: &str, hashes: &HashSet<String>) -> Vec<(usize, usize)> {
     if hashes.is_empty() {
         return Vec::new();
@@ -148,7 +158,7 @@ pub fn find_redaction_spans(text: &str, hashes: &HashSet<String>) -> Vec<(usize,
     if bytes.len() < SHINGLE_BYTES {
         return Vec::new();
     }
-    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut windows: Vec<(usize, usize)> = Vec::new();
     // Scan byte by byte, not word by word: surrounding prose can merge into
     // the copy's first word, so scan-side word starts are unknowable — only
     // byte stepping guarantees the scan visits every position a verbatim
@@ -156,20 +166,49 @@ pub fn find_redaction_spans(text: &str, hashes: &HashSet<String>) -> Vec<(usize,
     // hash lookups are trivially cheap.
     for start in 0..=(bytes.len() - SHINGLE_BYTES) {
         if hashes.contains(&shingle_hash(&bytes[start..start + SHINGLE_BYTES])) {
-            spans.push(snap_to_word_boundaries(bytes, start, start + SHINGLE_BYTES));
+            windows.push((start, start + SHINGLE_BYTES));
         }
     }
 
-    if spans.is_empty() {
+    if windows.is_empty() {
         return Vec::new();
     }
-    // Merge overlapping spans — adjacent ones stay separate so the whitespace
-    // between two quoted fragments survives instead of widening the redaction.
+    // Merge the raw matched windows first: only the extreme ends of a
+    // contiguous run carry fragment-edge uncertainty, and margin-extending
+    // every interior window would redact prose that continuous coverage
+    // proves is copy.
+    windows.sort_unstable();
+    let mut cores: Vec<(usize, usize)> = Vec::new();
+    for (window_start, window_end) in windows {
+        if let Some((_, last_end)) = cores.last_mut()
+            && window_start <= *last_end
+        {
+            *last_end = window_end.max(*last_end);
+            continue;
+        }
+        cores.push((window_start, window_end));
+    }
+    let mut spans: Vec<(usize, usize)> = cores
+        .into_iter()
+        .map(|(core_start, core_end)| {
+            let (snapped_start, snapped_end) = snap_to_word_boundaries(bytes, core_start, core_end);
+            let margin_start = margin_snap_backward(bytes, core_start);
+            let margin_end = margin_snap_forward(bytes, core_end);
+            (snapped_start.min(margin_start), snapped_end.max(margin_end))
+        })
+        .collect();
+    // Word snapping is unbounded through letter runs and can reach across a
+    // neighbouring span in pathological layouts, so the merge input is
+    // sorted rather than assumed.
     spans.sort_unstable();
+    // Re-merge: the margin extension can close the gap between two nearby
+    // copies. Spans that merely touch stay separate so the whitespace
+    // between two quoted fragments survives instead of widening the
+    // redaction — a margin-closed overlap is a genuine merge, not touching.
     let mut merged: Vec<(usize, usize)> = Vec::new();
     for (span_start, span_end) in spans {
         if let Some((_, last_end)) = merged.last_mut()
-            && span_start <= *last_end
+            && span_start < *last_end
         {
             *last_end = span_end.max(*last_end);
             continue;
@@ -188,6 +227,65 @@ pub fn find_redaction_spans(text: &str, hashes: &HashSet<String>) -> Vec<(usize,
             (original_start, original_end)
         })
         .collect()
+}
+
+/// A glyph of a spaceless script the fragment-edge margin extends through:
+/// the boundary characters minus the ASCII space (which delimits the note's
+/// own words) and minus the CJK punctuation block, which almost always
+/// belongs to the surrounding sentence structure rather than to the copy —
+/// consuming it would eat into the operator's prose at every quoted
+/// sentence boundary. The cost is bounded and documented: a copy whose edge
+/// region contains such punctuation leaks the few bytes between the last
+/// match and that punctuation.
+fn is_margin_glyph(character: char) -> bool {
+    is_boundary_char(character) && character != ' ' && !matches!(character, '\u{3000}'..='\u{303F}')
+}
+
+/// Extend a span start backward through up to SHINGLE_STRIDE-1 normalized
+/// bytes of spaceless-script glyphs: the fragment-edge leak window. The
+/// copy's start is at most one stride before the first fully contained
+/// generation window, so this many bytes is exactly the recall-complete
+/// bound — wider would be pure precision loss, narrower leaks copy bytes.
+fn margin_snap_backward(bytes: &[u8], start: usize) -> usize {
+    let mut position = start;
+    let mut budget = SHINGLE_STRIDE - 1;
+    while position > 0 && budget > 0 {
+        let mut lead = position - 1;
+        while lead > 0 && (bytes[lead] & 0xC0) == 0x80 {
+            lead -= 1;
+        }
+        match decode_char_at(bytes, lead) {
+            Some(character) if is_margin_glyph(character) => {
+                position = lead;
+                budget = budget.saturating_sub(character.len_utf8());
+            }
+            _ => break,
+        }
+    }
+    position
+}
+
+/// Extend a span end forward through the same boundary-script margin as
+/// [`margin_snap_backward`]. Mid-character positions re-anchor to the next
+/// lead byte first: bytes that are part of a glyph the match already
+/// overlaps belong to the copy side, never the margin.
+fn margin_snap_forward(bytes: &[u8], end: usize) -> usize {
+    let mut position = end.min(bytes.len());
+    let mut budget = SHINGLE_STRIDE - 1;
+    while position < bytes.len() && budget > 0 {
+        if (bytes[position] & 0xC0) == 0x80 {
+            position += 1;
+            continue;
+        }
+        match decode_char_at(bytes, position) {
+            Some(character) if is_margin_glyph(character) => {
+                position += character.len_utf8();
+                budget = budget.saturating_sub(character.len_utf8());
+            }
+            _ => break,
+        }
+    }
+    position
 }
 
 /// A snap-boundary character: the ASCII space separating space-delimited

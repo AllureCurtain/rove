@@ -169,8 +169,8 @@ pub(crate) async fn create_product_memory_topic(
         supersedes,
         valid_from,
         valid_until,
-        scope_session: product_memory_scope_binding(request.scope_session)?,
-        scope_agent: product_memory_scope_binding(request.scope_agent)?,
+        scope_session: product_memory_scope_binding(request.scope_session, 64, "session")?,
+        scope_agent: product_memory_scope_binding(request.scope_agent, 256, "agent")?,
     });
     let topic = tokio::task::spawn_blocking(move || {
         if global_scope && !rove_state::memory::store::sqlite_memory_enabled(&memory_dir)? {
@@ -224,9 +224,9 @@ pub(crate) async fn get_product_memory_topic(
         let user_dir = product_user_memory_dir(&state);
         let workspace_clone = workspace_memory_dir.clone();
         let slug_probe = slug.clone();
-        tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || -> std::io::Result<std::path::PathBuf> {
             let resolution =
-                resolve_product_memory_slug(&workspace_clone, user_dir.as_deref(), &slug_probe);
+                resolve_product_memory_slug(&workspace_clone, user_dir.as_deref(), &slug_probe)?;
             // Reads and deletes follow the same composition as recall: the
             // live workspace copy is what the operator sees first, then the
             // user copy when the workspace store lacks a live record — a
@@ -234,7 +234,7 @@ pub(crate) async fn get_product_memory_topic(
             // claim about the user's global fact, so it neither shadows the
             // user copy nor shields it from deletion. Unknown slugs resolve
             // to the workspace store so not-found behavior is unchanged.
-            if resolution.workspace_live {
+            Ok(if resolution.workspace_live {
                 workspace_clone
             } else if resolution.user_live
                 && let Some(user_dir) = user_dir
@@ -242,10 +242,11 @@ pub(crate) async fn get_product_memory_topic(
                 user_dir
             } else {
                 workspace_clone
-            }
+            })
         })
         .await
         .map_err(|_| product_memory_internal())?
+        .map_err(map_memory_io_error)?
     };
     let requested_slug = slug.clone();
     let result = tokio::task::spawn_blocking(move || {
@@ -306,22 +307,28 @@ pub(crate) async fn update_product_memory_topic(
         let user_dir = product_user_memory_dir(&state);
         let workspace_clone = workspace_memory_dir.clone();
         let slug_probe = slug.clone();
-        tokio::task::spawn_blocking(move || {
-            let resolution =
-                resolve_product_memory_slug(&workspace_clone, user_dir.as_deref(), &slug_probe);
-            // The write scope selects the target store outright: `global`
-            // memory lives only in the user store, everything else only in
-            // the workspace store — placement is the write invariant, so an
-            // update never wanders across the boundary by accident.
-            let target = if global_scope {
-                user_dir.clone()
-            } else {
-                Some(workspace_clone)
-            };
-            (target, resolution)
-        })
+        tokio::task::spawn_blocking(
+            move || -> std::io::Result<(Option<std::path::PathBuf>, MemorySlugResolution)> {
+                let resolution = resolve_product_memory_slug(
+                    &workspace_clone,
+                    user_dir.as_deref(),
+                    &slug_probe,
+                )?;
+                // The write scope selects the target store outright: `global`
+                // memory lives only in the user store, everything else only in
+                // the workspace store — placement is the write invariant, so an
+                // update never wanders across the boundary by accident.
+                let target = if global_scope {
+                    user_dir.clone()
+                } else {
+                    Some(workspace_clone)
+                };
+                Ok((target, resolution))
+            },
+        )
         .await
         .map_err(|_| product_memory_internal())?
+        .map_err(map_memory_io_error)?
     };
     let target_exists = if global_scope {
         resolution.user_live
@@ -376,15 +383,32 @@ pub(crate) async fn update_product_memory_topic(
         supersedes,
         valid_from,
         valid_until,
-        scope_session: product_memory_scope_binding(request.scope_session)?,
-        scope_agent: product_memory_scope_binding(request.scope_agent)?,
+        scope_session: product_memory_scope_binding(request.scope_session, 64, "session")?,
+        scope_agent: product_memory_scope_binding(request.scope_agent, 256, "agent")?,
     });
+    let shadowed_user_copy = global_scope && resolution.workspace_live && resolution.user_live;
     let topic = tokio::task::spawn_blocking(move || {
         update_memory_topic_for_product_sync(&memory_dir, topic, expected_updated_at.as_deref())
     })
     .await
     .map_err(|_| product_memory_internal())?
-    .map_err(map_memory_io_error)?;
+    .map_err(|error| {
+        // A global-scope update of a slug the workspace copy shadows targets
+        // the user copy, whose revision token reads in this workspace can
+        // never expose — composition serves the workspace copy and LIST
+        // filters the shadowed slug. A bare CAS conflict then reads as
+        // "changed since it was loaded" against a record the operator can
+        // prove has not changed. The write itself is legitimate (the correct
+        // token obtained elsewhere still passes), so the honest response is
+        // the conflict with the shadowing named and the remedy stated.
+        if shadowed_user_copy && error.kind() == std::io::ErrorKind::PermissionDenied {
+            return ApiError::conflict_with_code(
+                ProductErrorCode::ProductMemoryConflict.as_str(),
+                "the workspace copy of this slug shadows the global copy this update targets, so its revision token cannot be read here; delete the shadowing workspace copy or update the global copy from a workspace without one",
+            );
+        }
+        map_memory_io_error(error)
+    })?;
     Ok(Json(ProductMemoryTopicContentResponse {
         topic: product_memory_topic(topic),
         content,
@@ -422,9 +446,9 @@ pub(crate) async fn delete_product_memory_topic(
         let user_dir = product_user_memory_dir(&state);
         let workspace_clone = workspace_memory_dir.clone();
         let slug_probe = slug.clone();
-        tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || -> std::io::Result<std::path::PathBuf> {
             let resolution =
-                resolve_product_memory_slug(&workspace_clone, user_dir.as_deref(), &slug_probe);
+                resolve_product_memory_slug(&workspace_clone, user_dir.as_deref(), &slug_probe)?;
             // Reads and deletes follow the same composition as recall: the
             // live workspace copy is what the operator sees first, then the
             // user copy when the workspace store lacks a live record — a
@@ -432,7 +456,7 @@ pub(crate) async fn delete_product_memory_topic(
             // claim about the user's global fact, so it neither shadows the
             // user copy nor shields it from deletion. Unknown slugs resolve
             // to the workspace store so not-found behavior is unchanged.
-            if resolution.workspace_live {
+            Ok(if resolution.workspace_live {
                 workspace_clone
             } else if resolution.user_live
                 && let Some(user_dir) = user_dir
@@ -440,10 +464,11 @@ pub(crate) async fn delete_product_memory_topic(
                 user_dir
             } else {
                 workspace_clone
-            }
+            })
         })
         .await
         .map_err(|_| product_memory_internal())?
+        .map_err(map_memory_io_error)?
     };
     let outcome: MemoryTopicDeleteOutcome = tokio::task::spawn_blocking(move || {
         delete_memory_topic_for_product_sync(&memory_dir, &slug)
@@ -533,22 +558,25 @@ fn resolve_product_memory_slug(
     workspace_dir: &std::path::Path,
     user_dir: Option<&std::path::Path>,
     slug: &str,
-) -> MemorySlugResolution {
+) -> std::io::Result<MemorySlugResolution> {
+    // A listing failure is never evidence of absence: resolving a mutation
+    // on "absent" computed from a broken store redirects the operation into
+    // the other store, which for a delete destroys the copy the operator
+    // never asked about. Errors propagate instead, and the caller answers
+    // loudly rather than guessing.
     let workspace_live = list_memory_topics_for_product_sync(workspace_dir)
-        .map(|topics| topics.iter().any(|topic| topic.slug == slug))
-        .unwrap_or(false);
-    let user_live = user_dir
-        .filter(|dir| rove_state::memory::store::sqlite_memory_enabled(dir).unwrap_or(false))
-        .and_then(|dir| {
+        .map(|topics| topics.iter().any(|topic| topic.slug == slug))?;
+    let user_live = match user_dir {
+        Some(dir) if rove_state::memory::store::sqlite_memory_enabled(dir)? => {
             list_memory_topics_for_product_sync(dir)
-                .map(|topics| topics.iter().any(|topic| topic.slug == slug))
-                .ok()
-        })
-        .unwrap_or(false);
-    MemorySlugResolution {
+                .map(|topics| topics.iter().any(|topic| topic.slug == slug))?
+        }
+        _ => false,
+    };
+    Ok(MemorySlugResolution {
         workspace_live,
         user_live,
-    }
+    })
 }
 
 fn product_memory_crossing_conflict() -> ApiError {
@@ -786,17 +814,29 @@ fn product_memory_write(input: ProductMemoryWriteInput) -> ManagedMemoryTopicWri
 /// Boundary validation for operator-supplied scope bindings: single-line,
 /// bounded, no control characters — the same shape the record validator
 /// enforces, surfaced as a 400 rather than a store error.
-fn product_memory_scope_binding(raw: Option<String>) -> Result<Option<String>, ApiError> {
+/// Scope binding validation at the API boundary enforces the same caps the
+/// record layer does — 64 bytes for a session identity, 256 for an agent —
+/// as 400 input errors, rather than letting an over-long session binding
+/// reach `MemoryRecord::validate` and surface as a storage-conflict 409.
+fn product_memory_scope_binding(
+    raw: Option<String>,
+    byte_cap: usize,
+    label: &str,
+) -> Result<Option<String>, ApiError> {
     match raw {
         None => Ok(None),
         Some(value)
-            if value.len() <= 256 && !value.is_empty() && !value.chars().any(char::is_control) =>
+            if value.len() <= byte_cap
+                && !value.is_empty()
+                && !value.chars().any(char::is_control) =>
         {
             Ok(Some(value))
         }
         Some(_) => Err(ApiError::bad_request_with_code(
             ProductErrorCode::ProductInvalidInput.as_str(),
-            "memory scope bindings must be non-empty single-line values of at most 256 bytes",
+            format!(
+                "memory {label} binding must be a non-empty single-line value of at most {byte_cap} bytes"
+            ),
         )),
     }
 }

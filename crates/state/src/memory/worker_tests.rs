@@ -364,7 +364,8 @@ fn worker_erasure_scan_redacts_verbatim_prose_and_preserves_unrelated_content() 
     );
     std::fs::write(sessions.join("01JYZ000000000000000000000AA.md"), &note).unwrap();
     store.delete("private").unwrap();
-    // Shingles are staged in the tombstone transaction; the scan consumes them.
+    // Shingles are staged in the tombstone transaction; they are permanent
+    // erasure state — the scan never consumes them.
     let staged: i64 = store
         .connection
         .query_row("SELECT count(*) FROM memory_erasure_shingles", [], |row| {
@@ -388,15 +389,17 @@ fn worker_erasure_scan_redacts_verbatim_prose_and_preserves_unrelated_content() 
         redacted.contains("unrelated operational note stays intact"),
         "unrelated prose survives: {redacted}"
     );
-    // The scan consumes the shingles; a second pass has nothing to do and the
-    // marker does not match itself, so redaction is idempotent.
+    // Completion leaves the shingles in place — they are permanent erasure
+    // state feeding the prompt-assembly projection — and the count is stable:
+    // replaying the scan neither grows nor shrinks the set, and the marker
+    // does not match itself, so redaction is idempotent.
     let remaining: i64 = store
         .connection
         .query_row("SELECT count(*) FROM memory_erasure_shingles", [], |row| {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(remaining, 0);
+    assert_eq!(remaining, staged, "shingles persist verbatim");
     let before = redacted.clone();
     store.worker_pass().unwrap();
     assert_eq!(
@@ -468,15 +471,15 @@ fn one_unreadable_note_never_aborts_erasure_of_the_healthy_ones() {
         redacted.contains(crate::memory::erasure::REDACTION_MARKER),
         "the healthy file is still redacted: {redacted}"
     );
-    let consumed: i64 = store
+    let remaining: i64 = store
         .connection
         .query_row("SELECT count(*) FROM memory_erasure_shingles", [], |row| {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(
-        consumed, 0,
-        "the scan completes instead of dead-lettering on binary content"
+    assert!(
+        remaining > 0,
+        "the scan completes instead of dead-lettering on binary content — and permanent shingles persist"
     );
     // The binary file itself is untouched — it cannot be scanned as text.
     assert_eq!(
@@ -525,6 +528,236 @@ fn a_full_verbatim_copy_loses_its_tail_words_too() {
         redacted.contains(crate::memory::erasure::REDACTION_MARKER),
         "the copy is redacted: {redacted}"
     );
+}
+
+#[test]
+fn unenumerable_scan_directories_fail_the_job_instead_of_completing_empty() {
+    // Regression: directory enumeration errors were skipped with a warning,
+    // so a sessions directory the scan could not read completed the job on
+    // zero coverage — the verbatim copies it held survived permanently with
+    // the shingles consumed. Coverage gaps must fail the job after the
+    // healthy scan: retry heals transient errors, and a permanent gap
+    // dead-letters loudly with last_error instead of finalizing an erasure
+    // that never ran. The fixture makes the store's own sessions path a
+    // regular file — ENOTDIR is portable across platforms and CI users,
+    // unlike chmod-based permission tricks.
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    let content = "Use the Aurora database for every service in this workspace because it scales horizontally across regions";
+    store
+        .write_user(topic("private", content), true, None)
+        .unwrap();
+    // The copy itself lives in a healthy extra scan dir; the store's own
+    // sessions path is the broken one.
+    let healthy = directory.join("healthy-sessions");
+    std::fs::create_dir_all(&healthy).unwrap();
+    let copy_path = healthy.join("01JYZ000000000000000000000AA.md");
+    std::fs::write(&copy_path, format!("# notes\n\n- {content}\n")).unwrap();
+    let broken = directory.join("sessions");
+    std::fs::write(&broken, "not a directory").unwrap();
+    store.delete("private").unwrap();
+    let report = store
+        .worker_pass_scanning(std::slice::from_ref(&healthy))
+        .unwrap();
+    assert_eq!(
+        report.completed, 0,
+        "the job must not complete on a broken corpus: {report:?}"
+    );
+    assert_eq!(report.retried, 1, "the coverage gap retries: {report:?}");
+    // The failure is recorded with its reason so the operator sees WHY the
+    // erasure stalled, and the shingles survive for the next attempt.
+    let last_error: String = store
+        .connection
+        .query_row(
+            "SELECT last_error FROM memory_worker_jobs WHERE state='pending'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        last_error.contains("unscanned session files") || last_error.contains("scanned nothing"),
+        "the failure reason names the coverage gap: {last_error}"
+    );
+    let shingles: i64 = store
+        .connection
+        .query_row("SELECT count(*) FROM memory_erasure_shingles", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(shingles > 0, "a gap never drops the permanent shingles");
+    // Copy intact in the healthy dir because the scan bailed before
+    // scanning it? No — the scan runs BEFORE the completion decision, so
+    // the healthy copy IS redacted even though the job fails: failing early
+    // is the behavior this test forbids.
+    let scanned = std::fs::read_to_string(&copy_path).unwrap();
+    assert!(
+        scanned.contains(crate::memory::erasure::REDACTION_MARKER),
+        "healthy files are redacted before the coverage failure is reported: {scanned}"
+    );
+    // Heal the directory and force the retry due: the job then completes,
+    // the copy redacts, and the permanent shingles stay in place.
+    std::fs::remove_file(&broken).unwrap();
+    std::fs::create_dir_all(&broken).unwrap();
+    store
+        .connection
+        .execute(
+            "UPDATE memory_worker_jobs SET available_at='1970-01-01T00:00:00.000000000Z'",
+            [],
+        )
+        .unwrap();
+    let healed = store
+        .worker_pass_scanning(std::slice::from_ref(&healthy))
+        .unwrap();
+    assert_eq!(
+        healed.completed, 1,
+        "the healed corpus completes: {healed:?}"
+    );
+    let remaining: i64 = store
+        .connection
+        .query_row("SELECT count(*) FROM memory_erasure_shingles", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(
+        remaining > 0,
+        "completion leaves the permanent shingles in place"
+    );
+}
+
+#[test]
+fn require_nonempty_corpus_refuses_vacuous_completion() {
+    // The host's corpus-completeness contract: when copies can exist beyond
+    // the scanned directories — the user-level store whenever any workspace
+    // exists — an empty scan corpus means the erasure scanned nothing
+    // anywhere copies live, so the job fails into retry instead of
+    // finalizing. Without the assertion (partial-corpus hosts like the TUI
+    // launch drain) the same pass completes exactly as before.
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    let content = "Use the Aurora database for every service in this workspace because it scales horizontally across regions";
+    store
+        .write_user(topic("private", content), true, None)
+        .unwrap();
+    store.delete("private").unwrap();
+    let report = store.worker_pass_scanning_complete(&[], true).unwrap();
+    assert_eq!(report.completed, 0, "no vacuous completion: {report:?}");
+    assert_eq!(report.retried, 1);
+    let shingles: i64 = store
+        .connection
+        .query_row("SELECT count(*) FROM memory_erasure_shingles", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(
+        shingles > 0,
+        "the shingles survive for the corpus-carrying pass"
+    );
+    // Redrive the same pass with a healthy corpus: the job completes.
+    let healthy = directory.join("healthy-sessions");
+    std::fs::create_dir_all(&healthy).unwrap();
+    std::fs::write(
+        healthy.join("01JYZ000000000000000000000AA.md"),
+        format!("# notes\n\n- {content}\n"),
+    )
+    .unwrap();
+    store
+        .connection
+        .execute(
+            "UPDATE memory_worker_jobs SET available_at='1970-01-01T00:00:00.000000000Z'",
+            [],
+        )
+        .unwrap();
+    let completed = store
+        .worker_pass_scanning_complete(std::slice::from_ref(&healthy), true)
+        .unwrap();
+    assert_eq!(completed.completed, 1);
+    let redacted =
+        std::fs::read_to_string(healthy.join("01JYZ000000000000000000000AA.md")).unwrap();
+    assert!(redacted.contains(crate::memory::erasure::REDACTION_MARKER));
+}
+
+#[test]
+fn repeated_coverage_gaps_dead_letter_with_the_scan_gap_recorded() {
+    // A permanently unenumerable corpus must settle loudly: dead-lettered
+    // with the coverage-gap reason in last_error, never completed — the
+    // operator-facing signal that erasure did NOT happen is the whole point
+    // of failing the job.
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    let content = "Use the Aurora database for every service in this workspace because it scales horizontally across regions";
+    store
+        .write_user(topic("private", content), true, None)
+        .unwrap();
+    std::fs::write(directory.join("sessions"), "not a directory").unwrap();
+    store.delete("private").unwrap();
+    for cycle in 1..MAX_JOB_ATTEMPTS {
+        let report = store.worker_pass().unwrap();
+        assert_eq!(report.completed, 0);
+        assert_eq!(report.dead_lettered, 0, "cycle {cycle} still retries");
+        assert_eq!(report.retried, 1);
+        store
+            .connection
+            .execute(
+                "UPDATE memory_worker_jobs SET available_at='1970-01-01T00:00:00.000000000Z'",
+                [],
+            )
+            .unwrap();
+    }
+    let final_pass = store.worker_pass().unwrap();
+    assert_eq!(final_pass.dead_lettered, 1);
+    let (state, last_error): (String, String) = store
+        .connection
+        .query_row(
+            "SELECT state,last_error FROM memory_worker_jobs",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(state, "dead");
+    assert!(
+        last_error.contains("scanned nothing"),
+        "the dead letter records the coverage gap: {last_error}"
+    );
+}
+
+#[test]
+fn cjk_fragment_copies_redact_through_the_boundary_margin() {
+    // Regression: generation windows only match fully inside a copied
+    // fragment, so up to SHINGLE_STRIDE-1 normalized bytes at each fragment
+    // edge matched nothing — and with every CJK glyph a snap boundary,
+    // nothing recovered them. The boundary-script margin must cover the
+    // fragment end to end. 50 source characters, a contiguous 32-character
+    // fragment embedded in a note: pre-fix, 11 of the 32 characters
+    // survived verbatim.
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    let content: String =
+        "数据库连接池上限必须保持为三十二个连接因为生产环境的并发模型需要双人复核每一个变更才能合并发布上线".to_string();
+    assert!(content.chars().count() >= 8 + 32);
+    store
+        .write_user(topic("private", &content), true, None)
+        .unwrap();
+    let fragment: String = content.chars().skip(8).take(32).collect();
+    let sessions = directory.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        sessions.join("01JYZ000000000000000000000AA.md"),
+        format!("要点摘录 {fragment} 归档"),
+    )
+    .unwrap();
+    store.delete("private").unwrap();
+    let report = store.worker_pass().unwrap();
+    assert_eq!(report.completed, 1);
+    let redacted =
+        std::fs::read_to_string(sessions.join("01JYZ000000000000000000000AA.md")).unwrap();
+    for piece in fragment.chars().collect::<Vec<_>>().chunks(8) {
+        let piece: String = piece.iter().collect();
+        assert!(
+            !redacted.contains(&piece),
+            "no fragment piece survives verbatim — {piece:?} in {redacted}"
+        );
+    }
+    assert!(redacted.contains(crate::memory::erasure::REDACTION_MARKER));
 }
 
 #[test]

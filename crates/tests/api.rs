@@ -3227,6 +3227,151 @@ async fn product_memory_cross_store_resolution_never_leaks_mutations() {
 }
 
 #[tokio::test]
+async fn product_memory_resolution_errors_never_redirect_mutations_into_the_other_store() {
+    // Delta-review regression: the slug resolver read a store LISTING ERROR
+    // as absence, so deleting a slug live in both stores with the workspace
+    // store corrupt resolved to the user store and destroyed the global
+    // copy the operator never asked about. A resolution error must abort
+    // the mutation loudly — never redirect it.
+    let server = tempfile::TempDir::new().unwrap();
+    rove_state::memory::store::migrate_memory(&server.path().join("platform-memory"), true)
+        .unwrap();
+    let user_root = tempfile::TempDir::new().unwrap();
+    let mut config = test_config();
+    config.memory.durable_dir = "platform-memory".into();
+    config.user_state_roots = Some(UserStateRoots::from_root(user_root.path()));
+    let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
+    let workspace = create_product_workspace(&app, server.path()).await;
+    let workspace_id = workspace["id"].as_str().unwrap();
+    let topic_url = format!("/product/memory/topics?workspace_id={workspace_id}");
+    let slug_url =
+        |slug: &str| format!("/product/memory/topics/{slug}?workspace_id={workspace_id}");
+
+    let mut copy = serde_json::json!({
+        "slug": "dual-slug",
+        "title": "Dual",
+        "memory_type": "project",
+        "scope": "project",
+        "confidence": 0.8,
+        "description": "",
+        "content": "the workspace arrangement"
+    });
+    assert_eq!(
+        request_json(&app, "POST", &topic_url, copy.clone())
+            .await
+            .status(),
+        StatusCode::CREATED
+    );
+    copy["scope"] = serde_json::json!("global");
+    assert_eq!(
+        request_json(&app, "POST", &topic_url, copy.clone())
+            .await
+            .status(),
+        StatusCode::CREATED
+    );
+
+    // Corrupt the workspace store beyond listing: any resolution now errors.
+    std::fs::write(
+        server.path().join("platform-memory").join("memory.sqlite"),
+        b"not a sqlite database at all",
+    )
+    .unwrap();
+
+    let deleted = request_json(
+        &app,
+        "DELETE",
+        &slug_url("dual-slug"),
+        serde_json::json!({}),
+    )
+    .await;
+    assert!(
+        !deleted.status().is_success(),
+        "a broken workspace store must fail the delete, never redirect it: {}",
+        deleted.status()
+    );
+    {
+        let user_store =
+            rove_state::memory::store::MemoryStore::open(&user_root.path().join("memory")).unwrap();
+        assert!(
+            user_store.read("dual-slug").unwrap().is_some(),
+            "the user copy survives the failed resolution untouched"
+        );
+    }
+}
+
+#[tokio::test]
+async fn product_memory_shadowed_copy_cas_conflict_names_the_shadowing() {
+    // Delta-review regression: a global-scoped update of a slug the
+    // workspace copy shadows targets the user copy, whose revision token
+    // reads in this workspace can never expose — reads compose
+    // workspace-first. The bare CAS conflict then read as "changed since
+    // it was loaded" against a record that never changed, with no hint at
+    // the cause. The conflict must name the shadowing and its remedy.
+    let server = tempfile::TempDir::new().unwrap();
+    rove_state::memory::store::migrate_memory(&server.path().join("platform-memory"), true)
+        .unwrap();
+    let user_root = tempfile::TempDir::new().unwrap();
+    let mut config = test_config();
+    config.memory.durable_dir = "platform-memory".into();
+    config.user_state_roots = Some(UserStateRoots::from_root(user_root.path()));
+    let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
+    let workspace = create_product_workspace(&app, server.path()).await;
+    let workspace_id = workspace["id"].as_str().unwrap();
+    let topic_url = format!("/product/memory/topics?workspace_id={workspace_id}");
+    let slug_url =
+        |slug: &str| format!("/product/memory/topics/{slug}?workspace_id={workspace_id}");
+
+    let mut copy = serde_json::json!({
+        "slug": "shadowed-slug",
+        "title": "Shadowed",
+        "memory_type": "project",
+        "scope": "project",
+        "confidence": 0.8,
+        "description": "",
+        "content": "the workspace arrangement"
+    });
+    assert_eq!(
+        request_json(&app, "POST", &topic_url, copy.clone())
+            .await
+            .status(),
+        StatusCode::CREATED
+    );
+    copy["scope"] = serde_json::json!("global");
+    assert_eq!(
+        request_json(&app, "POST", &topic_url, copy.clone())
+            .await
+            .status(),
+        StatusCode::CREATED
+    );
+    // Read through the composition: the workspace copy and its token.
+    let read = get_response(&app, &slug_url("shadowed-slug")).await;
+    let read: serde_json::Value = decode_json(read).await;
+    let token = read["topic"]["updated_at"].as_str().unwrap().to_string();
+
+    let update = serde_json::json!({
+        "title": "Shadowed",
+        "memory_type": "project",
+        "scope": "global",
+        "confidence": 0.9,
+        "description": "",
+        "content": "revised global fact",
+        "expected_updated_at": token
+    });
+    let response = request_json(&app, "PUT", &slug_url("shadowed-slug"), update).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::CONFLICT,
+        "the wrong token is still a conflict — but it must explain itself"
+    );
+    let body: serde_json::Value = decode_json(response).await;
+    let message = body["error"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("shadow"),
+        "the conflict names the shadowing and its remedy: {message}"
+    );
+}
+
+#[tokio::test]
 async fn product_memory_candidate_confirmation_preserves_evidence_and_checks_revision() {
     let server = tempfile::TempDir::new().unwrap();
     let mut config = test_config();

@@ -203,6 +203,26 @@ impl MemoryStore {
         })
     }
 
+    /// Whether any erasure job is outstanding — pending at any backoff
+    /// horizon or running. The API memory worker probes this before paying
+    /// for fleet-wide scan-corpus resolution: with no erasure work anywhere,
+    /// the user-level drain needs no corpus and costs one store open instead
+    /// of a resolution per workspace. Completion correctness never depends
+    /// on the probe (the scan itself refuses vacuous completion when the
+    /// host asserts copies can exist), so the probe is free to err toward
+    /// false, which an error degrades to.
+    pub fn erasure_jobs_outstanding(&self) -> std::io::Result<bool> {
+        let count: i64 = self
+            .connection
+            .query_row(
+                "SELECT count(*) FROM memory_worker_jobs WHERE kind=?1 AND state IN ('pending','running')",
+                [WorkerJobKind::ErasureCleanup.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(store::database_error)?;
+        Ok(count > 0)
+    }
+
     /// One bounded worker pass: drain due derived-view obligations inline, then
     /// claim and execute due deterministic worker jobs one at a time. Never
     /// leaves a job half-completed: a crash mid-action replays the idempotent
@@ -218,11 +238,33 @@ impl MemoryStore {
     /// user-level store needs the union: a global fact quotes into every
     /// workspace's session notes, so the host supplies the workspace session
     /// directories it knows about, and erasure of a global memory scans them
-    /// all. Directories that are missing or unreadable contribute nothing —
-    /// one workspace's state must never shield copies in the others.
+    /// all. Missing directories contribute nothing (there is nothing to
+    /// scan); directories that exist but cannot be enumerated are coverage
+    /// gaps that fail the job rather than completing an erasure that never
+    /// ran — silently finalizing would leave verbatim copies in place
+    /// forever.
     pub fn worker_pass_scanning(
         &mut self,
         extra_scan_dirs: &[std::path::PathBuf],
+    ) -> std::io::Result<WorkerPassReport> {
+        self.worker_pass_scanning_complete(extra_scan_dirs, false)
+    }
+
+    /// `worker_pass_scanning` with an explicit corpus-completeness contract.
+    /// `require_nonempty_corpus` is the host's assertion that copies CAN
+    /// exist outside the store's own sessions directory — true for the
+    /// user-level store whenever any workspace exists, false for a lone
+    /// workspace store whose own notes are the whole corpus. When the
+    /// assertion holds but the scan corpus comes back empty, completing the
+    /// job would finalize an erasure that scanned nothing anywhere copies
+    /// can live, so the job fails instead. Hosts that scan only a partial
+    /// fleet by design (the TUI launch drain knows one workspace) pass
+    /// false: their completion is documented as partial, and the API host's
+    /// fleet-wide pass is the authoritative completer.
+    pub fn worker_pass_scanning_complete(
+        &mut self,
+        extra_scan_dirs: &[std::path::PathBuf],
+        require_nonempty_corpus: bool,
     ) -> std::io::Result<WorkerPassReport> {
         let mut report = WorkerPassReport::default();
         if let Ok(drained) = self.materialize_pending() {
@@ -233,7 +275,7 @@ impl MemoryStore {
             let Some(job) = self.claim_next_job(now, WorkerJobKind::ErasureCleanup)? else {
                 break;
             };
-            match self.execute_job(&job, extra_scan_dirs) {
+            match self.execute_job(&job, extra_scan_dirs, require_nonempty_corpus) {
                 Ok(()) => {
                     if self.complete_job(job.id, job.attempts)? {
                         report.completed += 1;
@@ -325,10 +367,11 @@ impl MemoryStore {
         &mut self,
         job: &ClaimedJob,
         extra_scan_dirs: &[std::path::PathBuf],
+        require_nonempty_corpus: bool,
     ) -> std::io::Result<()> {
         match job.kind {
             WorkerJobKind::ErasureCleanup => {
-                self.execute_erasure_cleanup(&job.payload, extra_scan_dirs)
+                self.execute_erasure_cleanup(&job.payload, extra_scan_dirs, require_nonempty_corpus)
             }
             // Unreachable through worker_pass, which only claims erasure jobs;
             // extraction is executed exclusively by the host-driven pass.
@@ -347,6 +390,7 @@ impl MemoryStore {
         &mut self,
         payload: &str,
         extra_scan_dirs: &[std::path::PathBuf],
+        require_nonempty_corpus: bool,
     ) -> std::io::Result<()> {
         let payload: ErasureCleanupPayload = serde_json::from_str(payload).map_err(|_| {
             Error::new(
@@ -384,7 +428,7 @@ impl MemoryStore {
             }
         }
         management::erase_derived_topic_file(self.directory(), &payload.slug)?;
-        self.scan_prose_derivations(&payload.memory_id, extra_scan_dirs)
+        self.scan_prose_derivations(&payload.memory_id, extra_scan_dirs, require_nonempty_corpus)
     }
 
     /// Scan prose derivations — session notes and summaries — for verbatim
@@ -405,6 +449,7 @@ impl MemoryStore {
         &mut self,
         memory_id: &str,
         extra_scan_dirs: &[std::path::PathBuf],
+        require_nonempty_corpus: bool,
     ) -> std::io::Result<()> {
         let hashes: std::collections::HashSet<String> = {
             let mut statement = self
@@ -425,30 +470,66 @@ impl MemoryStore {
         // the user-level store: it has no session notes of its own because
         // sessions belong to workspaces, so without the extras an erasure
         // there would scan nothing at all. Missing directories contribute
-        // nothing (there is simply nothing to scan); unreadable ones skip
-        // with a warning rather than failing the job — one workspace's
-        // broken state must never shield copies in the others.
+        // nothing (there is simply nothing to scan); a directory that
+        // exists but cannot be enumerated is a coverage gap, never a skip —
+        // completing the job on zero or partial coverage would finalize an
+        // erasure that never ran, leaving verbatim copies permanently in
+        // place with the shingles consumed. Coverage gaps fail the job
+        // after the healthy files are scanned: retry covers the transient
+        // cases, and a permanently broken corpus dead-letters loudly
+        // instead of completing silently.
         let mut scan_dirs = vec![self.directory().join("sessions")];
         scan_dirs.extend(extra_scan_dirs.iter().cloned());
         let mut seen_dirs = std::collections::HashSet::new();
         scan_dirs.retain(|dir| seen_dirs.insert(dir.clone()));
+        let mut coverage_gap = false;
         let mut paths: Vec<std::path::PathBuf> = Vec::new();
         for scan_dir in &scan_dirs {
             match std::fs::read_dir(scan_dir) {
                 Ok(entries) => {
-                    paths.extend(entries.flatten().map(|entry| entry.path()));
+                    for entry in entries {
+                        match entry {
+                            Ok(entry) => paths.push(entry.path()),
+                            Err(error) => {
+                                coverage_gap = true;
+                                tracing::warn!(
+                                    path = %scan_dir.display(),
+                                    error = %error,
+                                    "memory erasure could not enumerate a session note"
+                                );
+                            }
+                        }
+                    }
                 }
                 Err(error) if error.kind() == ErrorKind::NotFound => {}
                 Err(error) => {
+                    coverage_gap = true;
                     tracing::warn!(
                         path = %scan_dir.display(),
                         error = %error,
-                        "memory erasure skipped an unreadable session directory"
+                        "memory erasure could not enumerate a session directory"
                     );
                 }
             }
         }
         if paths.is_empty() {
+            if coverage_gap {
+                return Err(Error::other(
+                    "memory erasure scanned nothing because its session directories could not be enumerated",
+                ));
+            }
+            if require_nonempty_corpus {
+                // The host asserts copies can exist beyond the store's own
+                // sessions directory, yet nothing anywhere scanned:
+                // completing now finalizes an erasure that never ran.
+                return Err(Error::other(
+                    "memory erasure scanned nothing while copies may exist outside the scanned corpus",
+                ));
+            }
+            // Permanent shingles: completion consumes nothing — the rows are
+            // erasure state like the exclusion hashes, replay safety comes
+            // from redaction idempotence, and the compaction-summary
+            // projection needs them for as long as a quoting summary lives.
             return Ok(());
         }
         // ULID filenames sort in creation order; scanning newest-first makes
@@ -476,15 +557,29 @@ impl MemoryStore {
             }
             let metadata = match std::fs::symlink_metadata(&path) {
                 Ok(metadata) => metadata,
-                Err(_) => continue,
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    // The note vanished between enumeration and scan — a
+                    // concurrent cleanup, never a coverage gap.
+                    continue;
+                }
+                Err(error) => {
+                    coverage_gap = true;
+                    tracing::warn!(
+                        path = %path.display(),
+                        error = %error,
+                        "memory erasure could not inspect a session note"
+                    );
+                    continue;
+                }
             };
             if metadata.file_type().is_symlink() || !metadata.is_file() {
                 continue;
             }
             if metadata.len() > super::erasure::MAX_SCAN_FILE_BYTES {
-                // An externally grown file beyond the scan budget is skipped
-                // rather than partially redacted; the operator's erasure
-                // primitive for it is deleting the run's session file.
+                // An externally grown file beyond the scan budget is a
+                // documented exclusion, not a coverage gap: partial redaction
+                // is worse than none, and the operator's erasure primitive
+                // for it is deleting the run's session file.
                 tracing::warn!(
                     path = %path.display(),
                     "memory erasure skipped an oversized session note"
@@ -492,21 +587,38 @@ impl MemoryStore {
                 continue;
             }
             scanned += 1;
-            // One file's failure must never abort the job: an unreadable or
-            // non-UTF-8 note is binary-ish by definition and permanently
-            // unscannable as text, while a contended rewrite settles as
-            // skipped-after-retries. Failing the whole job here used to
-            // dead-letter erasure entirely — the deleted content then
-            // survived verbatim in every healthy file the scan never
-            // reached. The skipped file retains any copy it holds; the
-            // operator's primitive for it is deleting that session file.
+            // One file's failure must never abort the scan of its healthy
+            // siblings — failing the whole pass here used to dead-letter
+            // erasure entirely and leave copies everywhere. The distinction
+            // is permanence: invalid UTF-8 is binary content that can never
+            // be scanned as text — a documented exclusion like the oversized
+            // file, never worth a retry — while IO errors and rewrite
+            // contention are coverage gaps: the copy may be scannable next
+            // pass, so the job fails after the scan and retries, dead-
+            // lettering loudly if the gap never heals. A gap never consumes
+            // the shingles.
             if let Err(error) = scan_redact_file(&path, memory_id, &hashes) {
-                tracing::warn!(
-                    path = %path.display(),
-                    error = %error,
-                    "memory erasure skipped an unreadable session note"
-                );
+                if error.kind() == ErrorKind::InvalidData {
+                    tracing::warn!(
+                        path = %path.display(),
+                        error = %error,
+                        "memory erasure skipped a session note that is not text"
+                    );
+                } else {
+                    coverage_gap = true;
+                    tracing::warn!(
+                        path = %path.display(),
+                        error = %error,
+                        "memory erasure could not scan a session note"
+                    );
+                }
             }
+        }
+
+        if coverage_gap {
+            return Err(Error::other(
+                "memory erasure finished with unscanned session files; the job retries so the copies they may hold are not finalized in place",
+            ));
         }
         Ok(())
     }

@@ -1513,6 +1513,8 @@ const zhCN = {
     status_disputed: "有争议",
     confirmCandidate: "确认这条记忆",
     confirmFailed: "记忆未能确认，请刷新后重试。",
+    confirmNeedsBinding: "此候选声明了窄范围但缺少绑定，无法原样确认。请先编辑主题并补充会话或代理绑定。",
+    scopeBindingRequired: "此范围需要绑定：保存前请填写会话或代理绑定。",
     supersedes: "取代",
     supersededBy: "被取代于",
     supersededBadge: "已被取代",

@@ -417,6 +417,29 @@ interface DelayedSessionVisibility {
   remainingReads: number;
 }
 
+/// The server's narrow-scope invariant, mirrored so e2e coverage cannot
+/// diverge from real behavior: session and agent scopes are invisible
+/// without their binding and are refused as invalid input on every write.
+function memoryScopeBindingError(body: {
+  scope: string;
+  scope_session?: string | null;
+  scope_agent?: string | null;
+}): string | null {
+  if (
+    body.scope === "session" &&
+    (body.scope_session == null || body.scope_session.trim().length === 0)
+  ) {
+    return "a session-scoped memory requires its session binding";
+  }
+  if (
+    body.scope === "agent" &&
+    (body.scope_agent == null || body.scope_agent.trim().length === 0)
+  ) {
+    return "an agent-scoped memory requires its agent binding";
+  }
+  return null;
+}
+
 export async function installMockProductApi(
   page: Page,
   options: MockProductApiOptions = {},
@@ -2359,6 +2382,14 @@ export async function installMockProductApi(
         );
       }
       const body = request.postDataJSON() as CreateProductMemoryTopicRequest;
+      const bindingError = memoryScopeBindingError(body);
+      if (bindingError !== null) {
+        return json(
+          route,
+          { code: "product_invalid_input", error: bindingError },
+          400,
+        );
+      }
       if (state.memoryTopics[body.slug] !== undefined) {
         return json(
           route,
@@ -2388,6 +2419,8 @@ export async function installMockProductApi(
           updated_at: timestamp,
           description: body.description ?? "",
           metadata_truncated: false,
+          scope_session: body.scope_session ?? null,
+          scope_agent: body.scope_agent ?? null,
         },
         content: body.content,
         truncated: false,
@@ -2430,6 +2463,14 @@ export async function installMockProductApi(
         );
       }
       const body = request.postDataJSON() as UpdateProductMemoryTopicRequest;
+      const bindingError = memoryScopeBindingError(body);
+      if (bindingError !== null) {
+        return json(
+          route,
+          { code: "product_invalid_input", error: bindingError },
+          400,
+        );
+      }
       if (body.expected_updated_at !== current.topic.updated_at) {
         return json(
           route,
@@ -2455,6 +2496,8 @@ export async function installMockProductApi(
             Date.parse(NOW) + state.memoryMutationRequests * 1_000,
           ).toISOString(),
           description: body.description ?? "",
+          scope_session: body.scope_session ?? null,
+          scope_agent: body.scope_agent ?? null,
         },
         content: body.content,
         truncated: false,

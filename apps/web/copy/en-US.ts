@@ -1566,6 +1566,8 @@ const enUS: CopyDictionary = {
     status_disputed: "Disputed",
     confirmCandidate: "Confirm memory",
     confirmFailed: "The memory could not be confirmed. Refresh and retry.",
+    confirmNeedsBinding: "This candidate declares a narrow scope without its binding and can never be confirmed as-is. Edit the topic to add the session or agent binding first.",
+    scopeBindingRequired: "This scope requires its binding: fill in the session or agent binding before saving.",
     supersedes: "Replaces",
     supersededBy: "Replaced by",
     supersededBadge: "superseded",
