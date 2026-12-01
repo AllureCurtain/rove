@@ -113,6 +113,19 @@ fn shingle_hashes_of_normalized(bytes: &[u8]) -> Vec<String> {
         }
         start += SHINGLE_STRIDE;
     }
+    // End-aligned coverage window: stride windows never reach the tail bytes
+    // after the last multiple-of-stride start, so a full verbatim copy would
+    // keep its final up-to-stride-minus-one bytes unredacted. Anchoring one
+    // window flush against the content end makes every byte of a complete
+    // copy match some generation window — the coverage theorem extends from
+    // detection to full-copy erasure.
+    let tail_start = bytes.len() - SHINGLE_BYTES;
+    if !tail_start.is_multiple_of(SHINGLE_STRIDE) {
+        let hash = shingle_hash(&bytes[tail_start..]);
+        if seen.insert(hash.clone()) {
+            hashes.push(hash);
+        }
+    }
     hashes
 }
 
@@ -177,17 +190,86 @@ pub fn find_redaction_spans(text: &str, hashes: &HashSet<String>) -> Vec<(usize,
         .collect()
 }
 
+/// A snap-boundary character: the ASCII space separating space-delimited
+/// words, or a character of a spaceless script where every glyph is its own
+/// word unit (CJK ideographs, kana, hangul and their punctuation). Latin,
+/// Cyrillic, Greek and other alphabetic scripts — including their multi-byte
+/// letters like `é` — are deliberately NOT boundaries: they belong to the
+/// word around them, and treating them as breaks would under-redact copy
+/// tails. The spaceless boundary exists because pure space-snapping treats
+/// an entire CJK note as one word, redacting the whole file for a single
+/// embedded copy; per-character boundaries bound that over-redaction to the
+/// copy plus at most a few adjacent glyphs — the erasure-beats-precision
+/// trade already documented, narrowed to what spaceless text actually needs.
+fn is_boundary_char(character: char) -> bool {
+    character == ' '
+        || matches!(character,
+            '\u{3000}'..='\u{303F}'
+            | '\u{3040}'..='\u{30FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7AF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FF61}'..='\u{FF9F}'
+            | '\u{20000}'..='\u{2EBEF}')
+}
+
+/// Decode the character starting at `bytes[lead]` where `lead` is the
+/// position of a non-continuation byte, or `None` when the bytes do not form
+/// valid UTF-8 there. Positions mid-character yield no decode and scan as
+/// non-boundary, which errs toward wider redaction — the safe direction.
+fn decode_char_at(bytes: &[u8], lead: usize) -> Option<char> {
+    let width = match bytes[lead] {
+        0x00..=0x7F => 1,
+        0xC0..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF7 => 4,
+        _ => return None,
+    };
+    if lead + width > bytes.len() {
+        return None;
+    }
+    std::str::from_utf8(&bytes[lead..lead + width])
+        .ok()
+        .and_then(|slice| slice.chars().next())
+}
+
 /// Expand a normalized-text span to the boundaries of the words it touches.
-/// Normalized text separates words with single ASCII spaces, which cannot
-/// appear inside a multi-byte UTF-8 sequence, so byte scanning is exact.
+/// Normalized text separates words with single ASCII spaces; scanning works
+/// in characters because word membership is a script property, not a byte
+/// shape. Byte positions are never assumed to be character boundaries — a
+/// pathological match can start anywhere — so the scan re-anchors on lead
+/// bytes rather than slicing. Cost is linear in the overhang only.
 fn snap_to_word_boundaries(bytes: &[u8], start: usize, end: usize) -> (usize, usize) {
     let mut snapped_start = start;
-    while snapped_start > 0 && bytes[snapped_start - 1] != b' ' {
-        snapped_start -= 1;
+    while snapped_start > 0 {
+        // The character ending at snapped_start begins at the nearest
+        // preceding non-continuation byte.
+        let mut lead = snapped_start - 1;
+        while lead > 0 && (bytes[lead] & 0xC0) == 0x80 {
+            lead -= 1;
+        }
+        match decode_char_at(bytes, lead) {
+            Some(character) if !is_boundary_char(character) => {
+                snapped_start = lead;
+            }
+            _ => break,
+        }
     }
-    let mut snapped_end = end;
-    while snapped_end < bytes.len() && bytes[snapped_end] != b' ' {
-        snapped_end += 1;
+    let mut snapped_end = end.min(bytes.len());
+    while snapped_end < bytes.len() {
+        // Positions mid-character scan as part of the copy: re-anchor to
+        // the next lead byte before testing.
+        if (bytes[snapped_end] & 0xC0) == 0x80 {
+            snapped_end += 1;
+            continue;
+        }
+        match decode_char_at(bytes, snapped_end) {
+            Some(character) if !is_boundary_char(character) => {
+                snapped_end += character.len_utf8();
+            }
+            _ => break,
+        }
     }
     (snapped_start, snapped_end)
 }
@@ -261,6 +343,19 @@ mod tests {
         assert!(find_redaction_spans("use aurora database", &hashes).is_empty());
         // Short content produces no shingles at all.
         assert!(shingle_hashes("tiny").is_empty());
+    }
+
+    #[test]
+    fn normalization_never_folds_case() {
+        let memory = "Use Aurora Database For Every Service In This Project Because It Scales Horizontally Across Regions";
+        let hashes = hash_set(memory);
+        // A case-shifted copy shares every letter but no byte: normalization
+        // collapses whitespace only, so case-shifted copies escape by design —
+        // the precision-over-recall trade, pinned because documentation once
+        // claimed case folding that never existed.
+        let lowered = memory.to_lowercase();
+        assert_ne!(lowered, memory);
+        assert!(find_redaction_spans(&lowered, &hashes).is_empty());
     }
 
     #[test]

@@ -37,8 +37,11 @@ const BASE_BACKOFF_SECONDS: u64 = 5;
 const MAX_BACKOFF_SECONDS: u64 = 600;
 /// Bound on session files scanned per erasure job. ULID filenames sort in
 /// creation order, so the scan covers the newest files first — the most
-/// likely carriers of a recently deleted memory.
-const MAX_SCAN_FILES: usize = 512;
+/// likely carriers of a recently deleted memory. The cap bounds one job's
+/// scan cost; it is NOT per-pass paging (completion consumes the shingles,
+/// so files beyond the cap are never scanned), and it is therefore sized
+/// to cover any realistic notes fleet rather than a page.
+const MAX_SCAN_FILES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkerJobKind {
@@ -158,6 +161,14 @@ fn scan_redact_file(
             let mut file = std::fs::File::create(&temporary)?;
             file.write_all(redacted.as_bytes())?;
             file.sync_all()?;
+        }
+        // The rename replaces the inode, so the replacement would silently
+        // widen a restrictively-permissioned note to the umask default —
+        // exact content of an erased memory must never become MORE readable
+        // than the file that held it. Best-effort: a permission copy that
+        // fails still redacts, because erasure beats metadata fidelity.
+        if let Ok(metadata) = std::fs::metadata(path) {
+            let _ = std::fs::set_permissions(&temporary, metadata.permissions());
         }
         std::fs::rename(&temporary, path)?;
         // Detect a concurrent replace: if the file no longer matches what was
@@ -393,6 +404,13 @@ impl MemoryStore {
         let mut scanned = 0usize;
         for path in paths {
             if scanned >= MAX_SCAN_FILES {
+                // The cap is coverage-bounding, not per-pass paging: files
+                // beyond it are never scanned because completion consumes
+                // the shingles. The bound exists so one erasure job cannot
+                // scan an unbounded notes fleet in a single worker pass;
+                // 4,096 newest files covers any realistic fleet, and the
+                // operator's primitive for the residue is deleting the
+                // affected session file.
                 break;
             }
             if path.extension().and_then(|ext| ext.to_str()) != Some("md") {
@@ -409,10 +427,28 @@ impl MemoryStore {
                 // An externally grown file beyond the scan budget is skipped
                 // rather than partially redacted; the operator's erasure
                 // primitive for it is deleting the run's session file.
+                tracing::warn!(
+                    path = %path.display(),
+                    "memory erasure skipped an oversized session note"
+                );
                 continue;
             }
             scanned += 1;
-            scan_redact_file(&path, memory_id, &hashes)?;
+            // One file's failure must never abort the job: an unreadable or
+            // non-UTF-8 note is binary-ish by definition and permanently
+            // unscannable as text, while a contended rewrite settles as
+            // skipped-after-retries. Failing the whole job here used to
+            // dead-letter erasure entirely — the deleted content then
+            // survived verbatim in every healthy file the scan never
+            // reached. The skipped file retains any copy it holds; the
+            // operator's primitive for it is deleting that session file.
+            if let Err(error) = scan_redact_file(&path, memory_id, &hashes) {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %error,
+                    "memory erasure skipped an unreadable session note"
+                );
+            }
         }
         self.clear_erasure_shingles(memory_id)
     }

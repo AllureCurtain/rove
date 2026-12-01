@@ -588,8 +588,25 @@ impl MemoryStore {
         }
         let memory_type =
             MemoryType::parse(&candidate.memory_type).unwrap_or(MemoryType::Reference);
+        // Temporal claims are all-or-nothing: a bound the canonical form
+        // cannot express must not degrade into an unbounded candidate —
+        // silently dropping the window would recall a time-limited fact
+        // forever once confirmed, which is the precise failure the boundary
+        // canonicalization doctrine exists against. The candidate is skipped
+        // wholesale, exactly like an inverted interval is.
         let canonical_time =
             |raw: Option<String>| raw.and_then(|raw| super::record::canonical_valid_time(&raw));
+        if candidate
+            .valid_from
+            .as_ref()
+            .is_some_and(|raw| canonical_time(Some(raw.clone())).is_none())
+            || candidate
+                .valid_until
+                .as_ref()
+                .is_some_and(|raw| canonical_time(Some(raw.clone())).is_none())
+        {
+            return Ok(false);
+        }
         let topic = ManagedMemoryTopicWrite {
             slug: candidate.slug.clone(),
             title: candidate.title,

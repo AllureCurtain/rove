@@ -269,21 +269,22 @@ impl MemoryStore {
         let mut statement = self
             .connection
             .prepare(
-                "SELECT payload, recorded_at, replaced_at FROM memory_versions WHERE memory_id=?1 ORDER BY revision",
+                "SELECT revision, payload, recorded_at, replaced_at FROM memory_versions WHERE memory_id=?1 ORDER BY revision",
             )
             .map_err(database_error)?;
         let rows = statement
             .query_map([&record.id], |row| {
                 Ok((
-                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
                 ))
             })
             .map_err(database_error)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(database_error)?;
-        for (payload, recorded_at, replaced_at) in rows {
+        for (revision, payload, recorded_at, replaced_at) in rows {
             let parse = |raw: &str| {
                 chrono::DateTime::parse_from_rfc3339(raw)
                     .ok()
@@ -294,7 +295,31 @@ impl MemoryStore {
             };
             let replaced = replaced_at.as_deref().and_then(parse);
             if recorded <= as_of && replaced.is_none_or(|replaced| replaced > as_of) {
-                return decode_record(&payload).map(Some);
+                match decode_record(&payload) {
+                    Ok(record) => return Ok(Some(record)),
+                    // Erasure blanks every pre-deletion version payload: the
+                    // revision's content is gone BY DESIGN, but its existence
+                    // is not corruption. Answer with the erased marker form —
+                    // revision identity and time interval intact, content
+                    // absent — rather than failing the exact point-in-time
+                    // question this feature exists for.
+                    Err(_) if payload == "{}" => {
+                        let mut erased = record.clone();
+                        erased.revision = revision as u64;
+                        erased.updated_at = recorded_at.clone();
+                        erased.title.clear();
+                        erased.description.clear();
+                        erased.content.clear();
+                        erased.source_ref = None;
+                        erased.evidence_links.clear();
+                        erased.status_note = Some(
+                            "revision content erased by deletion; only revision identity survives"
+                                .to_string(),
+                        );
+                        return Ok(Some(erased));
+                    }
+                    Err(error) => return Err(error),
+                }
             }
         }
         Ok(None)
@@ -643,8 +668,14 @@ impl MemoryStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(database_error)?;
         let history = {
+            // Newest revision first: the per-memory shingle cap is consumed
+            // in scan order, and the newest content is the most quoted —
+            // oldest-first ordering would let superseded revisions starve
+            // the current fact's windows entirely.
             let mut statement = tx
-                .prepare("SELECT payload FROM memory_versions WHERE memory_id=?1")
+                .prepare(
+                    "SELECT payload FROM memory_versions WHERE memory_id=?1 ORDER BY revision DESC",
+                )
                 .map_err(database_error)?;
             statement
                 .query_map([&record.id], |row| row.get::<_, String>(0))
@@ -701,9 +732,12 @@ impl MemoryStore {
         // Derivation cascade: an unconfirmed candidate whose content IS the
         // deleted content is near-certainly derived from it — a copy the
         // deletion means to erase — so it must not silently confirm later.
-        // Drop it to disputed with a machine-authored note naming the cause;
-        // an operator who judges the echo independent re-confirms explicitly,
-        // which is exactly the human gate candidates always had. Evidence
+        // Drop it to disputed with a machine-authored note naming the cause.
+        // The override for an operator who judges the echo independent is
+        // EDITING the content before confirming: confirming the byte-identical
+        // echo unchanged is refused by content exclusion, because that
+        // refusal is what deletion means — resurrecting the exact erased
+        // text would be a resurrection, not an adjudication. Evidence
         // overlap is deliberately NOT a cascade trigger: independent facts
         // routinely share one source message, and the carried-link exemption
         // keeps such pre-verified candidates confirmable when a sibling dies.
@@ -1220,10 +1254,35 @@ fn import_records(directory: &Path) -> std::io::Result<Vec<(PathBuf, String, Mem
                 .cloned(),
             valid_from: fm
                 .get("valid_from")
-                .and_then(|value| super::record::canonical_valid_time(value)),
+                .and_then(|value| {
+                    let canonical = super::record::canonical_valid_time(value);
+                    if canonical.is_none() {
+                        // A bound the canonical form cannot express cannot be
+                        // enforced; importing it verbatim would fail record
+                        // validation, and dropping the record would lose the
+                        // whole fact. The bound drops with a loud trace —
+                        // rebinding the window in Settings is the remediation.
+                        tracing::warn!(
+                            topic = %slug,
+                            bound = "valid_from",
+                            "legacy memory valid-time bound is not RFC3339-parseable and drops at import"
+                        );
+                    }
+                    canonical
+                }),
             valid_until: fm
                 .get("valid_until")
-                .and_then(|value| super::record::canonical_valid_time(value)),
+                .and_then(|value| {
+                    let canonical = super::record::canonical_valid_time(value);
+                    if canonical.is_none() {
+                        tracing::warn!(
+                            topic = %slug,
+                            bound = "valid_until",
+                            "legacy memory valid-time bound is not RFC3339-parseable and drops at import"
+                        );
+                    }
+                    canonical
+                }),
             status_note: fm
                 .get("status_note")
                 .filter(|value| value.len() <= 512 && !value.chars().any(char::is_control))
@@ -1325,44 +1384,37 @@ fn apply_supersession(
         )
         .optional()
         .map_err(database_error)?;
-    let prior: Option<MemoryRecord> = if record.revision > 1 {
-        tx.query_row(
-            "SELECT payload FROM memory_versions WHERE memory_id=?1 AND revision=?2",
-            rusqlite::params![record.id, record.revision - 1],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(database_error)?
-        .map(|payload| decode_record(&payload))
-        .transpose()?
-    } else {
-        None
-    };
-    let edge_is_new =
-        prior.as_ref().and_then(|prior| prior.supersedes.as_deref()) != Some(target_slug);
-    let activation = prior
-        .as_ref()
-        .map(|prior| prior.status == MemoryStatus::Candidate)
-        .unwrap_or(true);
-    let strict = edge_is_new || activation;
     let unusable = || {
         Err(Error::new(
             ErrorKind::PermissionDenied,
-            "supersession target is missing, deleted, superseded, or itself unconfirmed",
+            "supersession target is missing, deleted, already superseded, or still a candidate",
         ))
     };
     let Some(payload) = payload else {
-        return if strict { unusable() } else { Ok(()) };
+        // A missing target is strict whenever the edge has never been
+        // applied — which it cannot have been, since application requires
+        // the target to exist. First applications must fail loudly; the
+        // lenient skip exists only for edges carried forward AFTER applying.
+        return unusable();
     };
     let mut target = decode_record(&payload)?;
     if target.superseded_by.as_deref() == Some(record.slug.as_str()) {
-        // Already applied (retry, or a carried edge): nothing to do.
+        // Already applied (retry, or a carried edge): nothing to do, and
+        // from here on the edge is carried — later edits may skip silently
+        // even if the target is subsequently deleted, because supersession
+        // was decided and applied at its one strict moment.
         return Ok(());
     }
     if target.status != MemoryStatus::Confirmed && target.status != MemoryStatus::Disputed
         || target.superseded_by.is_some()
     {
-        return if strict { unusable() } else { Ok(()) };
+        // The mark is the record of application: a target not marked by
+        // THIS successor means the edge has never applied — whatever the
+        // successor's own lifecycle path (candidate activation, disputed
+        // re-confirmation, legacy import). First application is always
+        // strict: silently dropping a declared supersession would leave two
+        // conflicting facts current with neither marked.
+        return unusable();
     }
     target.revision += 1;
     target.updated_at = next_timestamp(Some(&target));

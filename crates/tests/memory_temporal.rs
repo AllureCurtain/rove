@@ -226,3 +226,60 @@ fn confirmation_supersession_flows_through_the_product_write_path() {
         1
     );
 }
+
+#[test]
+fn legacy_product_writes_round_trip_temporal_claims_instead_of_destroying_them() {
+    // Regression: the legacy product write path rendered no temporal
+    // frontmatter at all, so confirming a candidate through Settings in a
+    // Markdown workspace destroyed every temporal claim on the exact path
+    // where it takes effect in SQLite — and temporal-only edits were silent
+    // no-ops because the equality check ignored the fields.
+    let tmp = tempfile::TempDir::new().unwrap();
+    let memory_dir = tmp.path().join("memory");
+    std::fs::create_dir_all(memory_dir.join("topics")).unwrap();
+    std::fs::write(memory_dir.join("MEMORY.md"), "# rove Memory\n").unwrap();
+
+    let mut write = product_write("bounded-fact", "the bounded arrangement");
+    write.valid_from = Some("2026-01-01T00:00:00.000000Z".to_string());
+    write.valid_until = Some("2027-01-01T00:00:00.000000Z".to_string());
+    write.supersedes = None;
+    rove_state::memory::management::create_memory_topic_for_product_sync(&memory_dir, write)
+        .unwrap();
+    let listed = list_memory_topics_for_product_sync(&memory_dir).unwrap();
+    let stored = listed
+        .iter()
+        .find(|topic| topic.slug == "bounded-fact")
+        .expect("the topic lists");
+    assert_eq!(
+        stored.valid_from.as_deref(),
+        Some("2026-01-01T00:00:00.000000Z"),
+        "valid_from survives the legacy write: {stored:?}"
+    );
+    assert_eq!(
+        stored.valid_until.as_deref(),
+        Some("2027-01-01T00:00:00.000000Z")
+    );
+    let document = std::fs::read_to_string(memory_dir.join("topics/bounded-fact.md")).unwrap();
+    assert!(
+        document.contains("valid_from: 2026-01-01T00:00:00.000000Z"),
+        "the frontmatter carries the bound: {document}"
+    );
+
+    // A temporal-only edit must write a new revision, not collapse into a
+    // no-op: the equality check compares the temporal fields.
+    let mut narrowed = product_write("bounded-fact", "the bounded arrangement");
+    narrowed.valid_from = Some("2026-06-01T00:00:00.000000Z".to_string());
+    narrowed.valid_until = Some("2027-01-01T00:00:00.000000Z".to_string());
+    update_memory_topic_for_product_sync(&memory_dir, narrowed, stored.updated_at.as_deref())
+        .unwrap();
+    let relisted = list_memory_topics_for_product_sync(&memory_dir).unwrap();
+    let updated = relisted
+        .iter()
+        .find(|topic| topic.slug == "bounded-fact")
+        .unwrap();
+    assert_eq!(
+        updated.valid_from.as_deref(),
+        Some("2026-06-01T00:00:00.000000Z"),
+        "the temporal-only edit lands: {updated:?}"
+    );
+}

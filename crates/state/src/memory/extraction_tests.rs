@@ -814,3 +814,59 @@ fn transcript_projection_defends_the_serialized_budget() {
     let report = fixture.pass(&mut model);
     assert_eq!(report.completed, 1);
 }
+
+#[test]
+fn unparseable_temporal_bounds_skip_the_candidate_instead_of_dropping_the_window() {
+    // Regression: extraction used to canonicalize with a silent
+    // `and_then` — an unparseable bound degraded the candidate to UNBOUNDED,
+    // so a time-limited fact would recall forever once confirmed. The claim
+    // is all-or-nothing: the candidate is skipped wholesale.
+    let fixture = Fixture::new();
+    fixture.grant_and_seed();
+    fixture.run(&["I prefer PostgreSQL over MySQL"], true);
+    fixture.scan();
+    let mut model = |prompt: &ExtractionPrompt| {
+        let message = &prompt.transcript[0];
+        let fragment = message.text[..20.min(message.text.len())].to_string();
+        Ok(format!(
+            "{{\"candidates\": [{{\"slug\": \"garbage-bounds\", \"title\": \"t\", \"memory_type\": \"project\", \"scope\": \"project\", \"confidence\": 0.8, \"description\": \"\", \"content\": \"The user prefers PostgreSQL.\", \"valid_from\": \"next Tuesday\", \"evidence\": [{{\"source_ref\": \"{}\", \"fragment\": {}}}]}}]}}",
+            message.source_ref,
+            serde_json::to_string(&fragment).unwrap()
+        ))
+    };
+    let report = fixture.pass(&mut model);
+    assert_eq!(report.completed, 1);
+    assert_eq!(report.committed_candidates, 0);
+    assert_eq!(
+        report.skipped_candidates, 1,
+        "the candidate is skipped, not admitted unbounded"
+    );
+    assert!(
+        fixture
+            .with_memory(|memory| memory.read("garbage-bounds").unwrap())
+            .is_none()
+    );
+
+    // Parseable-but-offset bounds canonicalize and DO admit: the doctrine is
+    // canonicalize-or-skip, never drop. Extraction jobs are one-shot per
+    // run, so the second probe needs its own run and scan.
+    fixture.run(&["I prefer PostgreSQL over MySQL"], true);
+    fixture.scan();
+    let mut model = |prompt: &ExtractionPrompt| {
+        let message = &prompt.transcript[0];
+        let fragment = message.text[..20.min(message.text.len())].to_string();
+        Ok(format!(
+            "{{\"candidates\": [{{\"slug\": \"offset-bounds\", \"title\": \"t\", \"memory_type\": \"project\", \"scope\": \"project\", \"confidence\": 0.8, \"description\": \"\", \"content\": \"The user prefers PostgreSQL.\", \"valid_from\": \"2026-01-01T08:00:00+08:00\", \"evidence\": [{{\"source_ref\": \"{}\", \"fragment\": {}}}]}}]}}",
+            message.source_ref,
+            serde_json::to_string(&fragment).unwrap()
+        ))
+    };
+    let report = fixture.pass(&mut model);
+    assert_eq!(report.committed_candidates, 1);
+    let record = fixture.with_memory(|memory| memory.read("offset-bounds").unwrap().unwrap());
+    assert_eq!(
+        record.valid_from.as_deref(),
+        Some("2026-01-01T00:00:00.000000Z"),
+        "offsets canonicalize to the fixed-width UTC form"
+    );
+}

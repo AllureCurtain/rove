@@ -588,6 +588,47 @@ where
     let mut shutdown_open = true;
     draw_app(terminal, &mut app.state)?;
 
+    // Memory maintenance for hosts that never run the API tick: one bounded
+    // worker pass per launch, detached so startup never waits on it. The
+    // pass is the convergence path for erasure obligations — the derived
+    // file cleanup and the prose-derivation scan — which the API host drains
+    // every 30 seconds but a pure TUI/CLI user otherwise only reaches
+    // through the manual `rove memory worker`. Extraction is deliberately
+    // not part of it: that needs a provider call, which stays host-driven.
+    // Failure is silent-by-design for a background convenience; the manual
+    // command reports the same work loudly.
+    {
+        let workspace_memory = runtime.config.workspace_bounded_durable_memory_dir().ok();
+        tokio::task::spawn_blocking(move || {
+            for directory in workspace_memory.into_iter() {
+                let sqlite_enabled =
+                    rove_state::memory::store::sqlite_memory_enabled(&directory).unwrap_or(false);
+                if !sqlite_enabled {
+                    continue;
+                }
+                let pass = rove_state::memory::store::MemoryStore::open(&directory)
+                    .and_then(|mut store| store.worker_pass());
+                match pass {
+                    Ok(report) if report.completed + report.retried + report.dead_lettered > 0 => {
+                        tracing::info!(
+                            directory = %directory.display(),
+                            completed = report.completed,
+                            "launch memory maintenance pass processed jobs"
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            directory = %directory.display(),
+                            error = %error,
+                            "launch memory maintenance pass failed"
+                        );
+                    }
+                }
+            }
+        });
+    }
+
     // A successor claimed at a previous final turn is durable before the run it
     // reserved exists, so this launch point is where an interrupted start is
     // completed instead of leaving the claim stranded. When nothing is stranded
