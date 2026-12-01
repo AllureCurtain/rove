@@ -73,6 +73,12 @@ const UNMOCKED_PRODUCT_PATHS = [
   "/product/sessions/{session_id}/steers",
   // Interactive workspace picker dialog has no e2e surface.
   "/product/workspace-picker",
+  // Memory procedure candidates: the web panel is a documented deferred gap
+  // (CLI and API are the operator surfaces), so no spec drives these.
+  "/product/workspaces/{workspace_id}/memory/procedures",
+  "/product/workspaces/{workspace_id}/memory/procedures/{slug}",
+  "/product/workspaces/{workspace_id}/memory/procedures/{slug}/promote",
+  "/product/workspaces/{workspace_id}/memory/procedures/{slug}/retire",
   // Durable collaboration roles/groups are covered by real-API browser and
   // backend regression suites; the generic mocked transcript has no child
   // session fixtures for them yet.

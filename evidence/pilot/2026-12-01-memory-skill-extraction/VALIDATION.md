@@ -96,7 +96,22 @@ The design, restated against the implementation:
 
 ## Verification matrix
 
-TBD — populated after the full validation run.
+| Surface | Tests | Result |
+| --- | --- | --- |
+| `rove-state` memory unit tests (incl. 10 procedure store tests, 3 pipeline extraction tests, worker scan doctrine pin) | 149 | pass |
+| `rove-state` full lib | 294 pass, 2 known-fail | pass except `external_commit_guard_*` (macOS `/var` canonicalization flake, CI-green, unrelated) |
+| `rove-engine` full lib | 138 | pass |
+| Integration `it` suite | 342 | pass |
+| Integration API suite (incl. 4 procedure endpoint tests) | 223 | pass |
+| CLI tests (isolated `ROVE_CONFIG_ROOT`, incl. 8 procedure surface tests) | 205 | pass |
+| Web unit + typecheck | 1265 + tsc | pass |
+| OpenAPI snapshot sync | in api suite | pass (regenerated, 4 endpoints + schemas) |
+| `cargo fmt --all --check` / `cargo clippy --workspace --all-targets -- -D warnings` | — | clean |
+
+Fixtures worth noting: the web mock contract test (`product-api-mock.contract.test.ts`)
+enumerates the four procedure routes in `UNMOCKED_PRODUCT_PATHS` because the
+web panel is the recorded deferred gap — no spec drives them yet; when the
+panel lands the mock grows the handlers and the list shrinks.
 
 ## Blind review
 
