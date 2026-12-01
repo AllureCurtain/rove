@@ -295,8 +295,6 @@ impl AgentKernelHost for StepKernelHost<'_> {
                 }
             }
 
-            let mut turn_working_memory = self.working_memory.clone();
-            turn_working_memory.push(runtime_guidance(&self.ctx));
             let scoped = scoped_prompt_for_target(&self.ctx, &self.active_instruction_target);
             for event in scoped_prompt_events(
                 &self.ctx,
@@ -305,14 +303,48 @@ impl AgentKernelHost for StepKernelHost<'_> {
             ) {
                 yield KernelBeforeModelTurnItem::Event(event);
             }
+            // Active memory invalidation before prompt assembly; see the
+            // unplanned loop for the contract. Both the durable step history
+            // and the kernel's turn-local history project through the same
+            // redaction lens — redaction replaces in place, so slice indices
+            // stay aligned for compaction.
+            let invalidation = self.ctx.memory_guard.as_ref().map(|guard| {
+                let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
+                crate::context::memory_invalidation::apply_memory_invalidation(
+                    &mut guard,
+                    &mut self.working_memory,
+                    &[&self.history, &state.history],
+                )
+            });
+            let mut projected = None;
+            if let Some(application) = invalidation {
+                if application.repaired || application.report.redacted_tool_results > 0 {
+                    yield KernelBeforeModelTurnItem::Event(StreamEvent::ModelStatus {
+                        status: "memory_invalidation".to_string(),
+                        message: crate::run_loop::memory_invalidation_message(&application.report),
+                    });
+                }
+                projected = Some(application.projected_histories);
+            }
+            let mut projected_iter = projected.into_iter().flat_map(|entries| entries.into_iter());
+            let projected_step_history = projected_iter.next().flatten();
+            let step_history: &[Message] = projected_step_history.as_deref().unwrap_or(&self.history);
+            let projected_kernel_history = projected_iter.next().flatten();
+            let kernel_history: &[Message] =
+                projected_kernel_history.as_deref().unwrap_or(&state.history);
+            // Assemble the per-turn copy only after the repair so the
+            // refreshed (or removed) memory section and the correction notice
+            // reach the prompt on this same turn.
+            let mut turn_working_memory = self.working_memory.clone();
+            turn_working_memory.push(runtime_guidance(&self.ctx));
             turn_working_memory.extend(scoped.messages);
             let mut pruning = PruningFacts::default();
             let mut context = self.ctx.context_manager.build_with_required_history(
                 &self.step_prompt,
                 &turn_working_memory,
                 self.compact_summary.as_deref(),
-                &self.history,
-                &state.history,
+                step_history,
+                kernel_history,
             );
 
             if context.over_hard_limit {
@@ -324,11 +356,11 @@ impl AgentKernelHost for StepKernelHost<'_> {
             }
 
             if context.auto_compaction_needed && context.dropped_history_messages > 0 {
-                let compacted_count = context.dropped_history_messages.min(self.history.len());
+                let compacted_count = context.dropped_history_messages.min(step_history.len());
                 let mut flush_notes = Vec::new();
                 if compacted_count > 0 {
                     let candidate_notes =
-                        extract_session_memory_notes(&self.history[..compacted_count]);
+                        extract_session_memory_notes(&step_history[..compacted_count]);
                     if !candidate_notes.is_empty()
                         && append_session_notes_to_dir_sync(
                             &self.ctx.memory_paths.session_dir,
@@ -349,7 +381,7 @@ impl AgentKernelHost for StepKernelHost<'_> {
                         .as_mut()
                         .expect("step compaction state should be present"),
                     self.ctx.model,
-                    &self.history[..compacted_count],
+                    &step_history[..compacted_count],
                     flush_notes,
                     CompactionTrigger::Automatic,
                     chrono::Utc::now(),
@@ -372,8 +404,8 @@ impl AgentKernelHost for StepKernelHost<'_> {
                     &self.step_prompt,
                     &turn_working_memory,
                     self.compact_summary.as_deref(),
-                    &self.history,
-                    &state.history,
+                    step_history,
+                    kernel_history,
                 );
                 if context.over_hard_limit {
                     yield KernelBeforeModelTurnItem::Stop {

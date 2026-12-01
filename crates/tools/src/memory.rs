@@ -28,7 +28,6 @@ use rove_state::state::session_evidence::SessionEvidenceSource;
 
 const MAX_MEMORY_INDEX_LINES: usize = 200;
 const MAX_MEMORY_INDEX_BYTES: usize = 25_000;
-const MAX_TOPIC_SLUG_BYTES: usize = 80;
 const MAX_TOPIC_METADATA_BYTES: usize = 8 * 1_024;
 const MAX_MEMORY_DIRECTORY_ENTRIES: usize = 4_096;
 const MAX_INDEX_METADATA_BYTES: usize = 512;
@@ -734,51 +733,12 @@ fn required_string<'a>(args: &'a Value, field: &str) -> Result<&'a str, ToolErro
         })
 }
 
-/// Normalize a topic name to a filesystem-safe slug.
-///
-/// Supports CJK and other Unicode characters by allowing any alphanumeric Unicode
-/// character (using Unicode-aware `is_alphanumeric()` instead of ASCII-only).
-/// Spaces, hyphens, and underscores become dashes. Path-traversal characters are rejected.
+/// Normalize a topic name to a filesystem-safe slug through the single shared
+/// definition in the state crate. The active-context invalidation projection
+/// links `read_memory` call arguments back to slugs through the same mapping,
+/// so the two must never drift.
 fn normalize_topic(raw: &str) -> Result<String, ToolError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.contains("..")
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-    {
-        return Err(unsafe_topic_error());
-    }
-
-    let mut slug = String::new();
-    let mut pending_dash = false;
-    for ch in trimmed.chars() {
-        if ch.is_alphanumeric() {
-            // Unicode-aware: accepts CJK, Latin, Cyrillic, etc.
-            if pending_dash && !slug.is_empty() {
-                slug.push('-');
-            }
-            for lower_ch in ch.to_lowercase() {
-                if lower_ch.is_alphanumeric() {
-                    slug.push(lower_ch);
-                }
-            }
-            pending_dash = false;
-        } else if matches!(ch, ' ' | '-' | '_') {
-            if !slug.is_empty() {
-                pending_dash = true;
-            }
-        } else {
-            // Disallow punctuation/symbols that are not safe for filenames
-            // (but allow CJK and other alphanumeric which pass is_alphanumeric above).
-            return Err(unsafe_topic_error());
-        }
-    }
-
-    if slug.is_empty() || slug.len() > MAX_TOPIC_SLUG_BYTES {
-        return Err(unsafe_topic_error());
-    }
-
-    Ok(slug)
+    rove_state::memory::management::normalize_memory_topic_name(raw).ok_or_else(unsafe_topic_error)
 }
 
 fn validate_content(raw: &str) -> Result<String, ToolError> {

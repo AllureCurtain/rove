@@ -198,15 +198,14 @@ pub fn recall_durable_memory_sync(
     recall_durable_memory_from_dir_sync(&workspace.state_dir.join("memory"), query, limit)
 }
 
-pub fn recall_durable_memory_from_dir_sync(
-    memory_dir: &Path,
-    query: &str,
-    limit: usize,
-) -> std::io::Result<Option<String>> {
-    // Automatic recall receives the full task, which commonly contains newlines
-    // and code. Keep work bounded without applying explicit-search rejection to
-    // ordinary task formatting. Interactive search still validates its own input.
-    let query: String = truncate_to_byte_boundary(query, 4096)
+/// Automatic recall receives the full task, which commonly contains newlines
+/// and code. Keep work bounded without applying explicit-search rejection to
+/// ordinary task formatting. Interactive search still validates its own input.
+/// Every caller of automatic recall must run the query through this exactly
+/// once — the invalidation snapshot recomputes recall for the same task and
+/// must hit the same terms, or every turn looks like a spurious change.
+pub(crate) fn sanitize_automatic_recall_query(query: &str) -> String {
+    truncate_to_byte_boundary(query, 4096)
         .chars()
         .map(|character| {
             if character.is_control() {
@@ -215,7 +214,15 @@ pub fn recall_durable_memory_from_dir_sync(
                 character
             }
         })
-        .collect();
+        .collect()
+}
+
+pub fn recall_durable_memory_from_dir_sync(
+    memory_dir: &Path,
+    query: &str,
+    limit: usize,
+) -> std::io::Result<Option<String>> {
+    let query: String = sanitize_automatic_recall_query(query);
     let hits = recall_with_scores_from_dir_sync(
         memory_dir,
         &query,
@@ -227,8 +234,20 @@ pub fn recall_durable_memory_from_dir_sync(
     if hits.is_empty() {
         return Ok(None);
     }
+    let truncated = render_recall_index(&hits);
+    if truncated.trim().is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(truncated))
+    }
+}
+
+/// Render recall hits into the bounded prompt-facing index. Shared by the
+/// run-start recall path and the active-context invalidation refresh, which
+/// must present exactly the same memory section.
+pub fn render_recall_index(hits: &[RecallHit]) -> String {
     let mut recalled = String::from("# rove Memory\n\n");
-    for hit in &hits {
+    for hit in hits {
         recalled.push_str(&format!(
             "- [{}](topics/{}.md) — {} {} memory (confidence: {:.0}%)\n",
             hit.title,
@@ -241,12 +260,7 @@ pub fn recall_durable_memory_from_dir_sync(
             recalled.push_str(&format!("  snippet: {snippet}\n"));
         }
     }
-    let truncated = truncate_memory_index(&recalled);
-    if truncated.trim().is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(truncated))
-    }
+    truncate_memory_index(&recalled)
 }
 
 /// Recall with detailed scores — used by debug endpoints and testing.

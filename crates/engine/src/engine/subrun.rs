@@ -188,6 +188,15 @@ impl SubRunSpawner {
             approval: self.approval.clone(),
             depth: self.depth,
             subagents: self.subagents.clone(),
+            // A child reads the same workspace memory through its tools, so a
+            // deletion or revocation mid-child applies to it exactly like the
+            // parent. The query is the child's own prompt — it never received
+            // the parent's automatic recall.
+            memory_guard: crate::context::memory_invalidation::ActiveMemoryGuard::new(
+                self.services.memory_paths.durable_dir.clone(),
+                &request.prompt,
+                self.services.memory_paths.recall_limit,
+            ),
         };
         let state = KernelState::new(vec![
             Message::system(subagent_system_prompt(&self.services)),
@@ -306,6 +315,9 @@ struct SubagentKernelHost {
     /// tool-turn context so the `ToolTurnContext` shape stays complete even
     /// though a child can never reach the spawn path.
     subagents: SubagentRegistry,
+    /// Per-child invalidation state: children are short and bounded, but a
+    /// deleted topic must leave their next prompt all the same.
+    memory_guard: crate::context::memory_invalidation::ActiveMemoryGuard,
 }
 
 impl SubagentKernelHost {
@@ -349,10 +361,25 @@ impl AgentKernelHost for SubagentKernelHost {
         _cancel_token: CancellationToken,
     ) -> BoxStream<'a, KernelBeforeModelTurnItem<Self::Event, Self::Stop>> {
         // The child history already carries its system guidance plus every
-        // prior turn; there is no prompt assembly, so `Ready` is just the
-        // current history verbatim.
+        // prior turn; there is no working-memory assembly to repair, but the
+        // same invalidation projection applies to memory tool results quoted
+        // into the child's history.
         Box::pin(stream! {
-            yield KernelBeforeModelTurnItem::Ready(state.history.clone());
+            let application = crate::context::memory_invalidation::project_memory_invalidation(
+                &mut self.memory_guard,
+                &[&state.history],
+            );
+            if application.report.redacted_tool_results > 0 {
+                yield KernelBeforeModelTurnItem::Event(StreamEvent::ModelStatus {
+                    status: "memory_invalidation".to_string(),
+                    message: crate::run_loop::memory_invalidation_message(&application.report),
+                });
+            }
+            let history = match application.projected_histories.into_iter().next().flatten() {
+                Some(projected) => projected,
+                None => state.history.clone(),
+            };
+            yield KernelBeforeModelTurnItem::Ready(history);
         })
     }
 

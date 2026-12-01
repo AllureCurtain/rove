@@ -87,6 +87,51 @@ pub struct ManagedMemoryTopicWrite {
     pub content: String,
 }
 
+/// Normalize a user-supplied topic name into the slug the memory tools store
+/// it under. This is the single definition of the mapping: `save_memory` uses
+/// it when writing, and the active-context invalidation projection uses it to
+/// link a `read_memory` tool call's arguments back to the slug whose liveness
+/// it must check. Returns `None` for input the tools reject as unsafe.
+///
+/// Unicode-aware like the tool implementation: any alphanumeric Unicode
+/// character is kept (lowercased per character); spaces, hyphens and
+/// underscores collapse to single dashes; everything else rejects the name.
+pub fn normalize_memory_topic_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("..")
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+    {
+        return None;
+    }
+    let mut slug = String::new();
+    let mut pending_dash = false;
+    for ch in trimmed.chars() {
+        if ch.is_alphanumeric() {
+            if pending_dash && !slug.is_empty() {
+                slug.push('-');
+            }
+            for lower_ch in ch.to_lowercase() {
+                if lower_ch.is_alphanumeric() {
+                    slug.push(lower_ch);
+                }
+            }
+            pending_dash = false;
+        } else if matches!(ch, ' ' | '-' | '_') {
+            if !slug.is_empty() {
+                pending_dash = true;
+            }
+        } else {
+            return None;
+        }
+    }
+    if slug.is_empty() || slug.len() > MAX_TOPIC_SLUG_BYTES {
+        return None;
+    }
+    Some(slug)
+}
+
 pub fn is_valid_memory_topic_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.len() <= MAX_TOPIC_SLUG_BYTES

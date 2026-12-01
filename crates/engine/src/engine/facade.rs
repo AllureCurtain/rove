@@ -1170,6 +1170,19 @@ impl Engine {
                     &user_message,
                 )
                 .unwrap_or_default();
+                // Active memory invalidation: the guard snapshots the backend
+                // eagerly so cross-turn deletions and revocations repair the
+                // very first model turn of this run, then probes cheaply
+                // before every later one. Constructing it is best-effort —
+                // like run-start recall, a workspace without memory or a
+                // transient store error must never block the run.
+                let memory_guard = Arc::new(Mutex::new(
+                    crate::context::memory_invalidation::ActiveMemoryGuard::new(
+                        self.memory_paths.durable_dir.clone(),
+                        &user_message,
+                        self.memory_paths.recall_limit,
+                    ),
+                ));
                 let mut working_memory: Vec<Message> = resolved_agent.prompt.messages.clone();
                 working_memory.extend(react_procedure_context.messages.clone());
                 if let Some(index) = prompt_memory.durable_index {
@@ -1281,6 +1294,7 @@ impl Engine {
                         rove_tools::delegate::SubUsageLedger::default(),
                     )),
                     subagents: self.subagents.clone(),
+                    memory_guard: Some(memory_guard),
                 };
 
                 let mut runtime: BoxStream<'_, LoopItem> = match execution_policy.strategy {

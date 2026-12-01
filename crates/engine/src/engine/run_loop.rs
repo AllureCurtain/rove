@@ -118,6 +118,11 @@ pub(crate) struct LoopContext<'a> {
     /// Live child cancel handles for this run's `task` calls, shared with the
     /// embedding so a per-subagent stop can reach exactly one subagent.
     pub subagents: rove_tools::delegate::SubagentRegistry,
+    /// Active memory invalidation state for this run, shared across plan
+    /// steps so a deletion or revocation between two steps is still caught.
+    /// `None` only in hand-built test contexts, which then skip enforcement
+    /// exactly like a workspace without memory.
+    pub memory_guard: Option<Arc<Mutex<crate::context::memory_invalidation::ActiveMemoryGuard>>>,
 }
 
 impl<'a> LoopContext<'a> {
@@ -330,6 +335,44 @@ pub(crate) fn enrich_prompt_metadata(
         &metadata.tool_signature,
     ));
     metadata
+}
+
+/// Observability text for one invalidation event. Counts and facts only —
+/// never slugs, never memory content: the event lands in the trace, which is
+/// durable evidence the operator did not ask to erase, but it still must not
+/// become a new copy of what they deleted.
+pub(crate) fn memory_invalidation_message(
+    report: &crate::context::memory_invalidation::InvalidationReport,
+) -> String {
+    let mut facts = Vec::new();
+    if report.recall_revoked {
+        facts.push(
+            "automatic memory recall was revoked; the memory section was removed from the prompt"
+                .to_string(),
+        );
+    } else if report.recall_removed {
+        facts.push(
+            "all recalled memory topics were removed; the memory section was dropped".to_string(),
+        );
+    } else if report.recall_updated {
+        facts.push("the durable memory section was refreshed to its current state".to_string());
+    }
+    if report.retrieval_revoked {
+        facts.push(format!(
+            "memory retrieval was revoked; {} tool result(s) redacted",
+            report.redacted_tool_results
+        ));
+    } else if report.redacted_tool_results > 0 {
+        facts.push(format!(
+            "{} memory tool result(s) redacted after topic deletion",
+            report.redacted_tool_results
+        ));
+    }
+    if facts.is_empty() {
+        "memory state changed without prompt impact".to_string()
+    } else {
+        facts.join("; ")
+    }
 }
 
 pub(crate) fn runtime_guidance(ctx: &LoopContext<'_>) -> Message {
@@ -696,6 +739,34 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
             ) {
                 yield KernelBeforeModelTurnItem::Event(event);
             }
+            // Active memory invalidation: before the prompt is assembled,
+            // repair the durable-memory section against the operator's
+            // current decisions and project history through the redaction
+            // lens. Everything here is synchronous and bounded — the probe
+            // is a few syscalls when nothing changed.
+            let invalidation = self.ctx.memory_guard.as_ref().map(|guard| {
+                let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
+                crate::context::memory_invalidation::apply_memory_invalidation(
+                    &mut guard,
+                    &mut self.working_memory,
+                    &[&state.history],
+                )
+            });
+            let mut projected_history = None;
+            if let Some(application) = invalidation {
+                if application.repaired || application.report.redacted_tool_results > 0 {
+                    yield KernelBeforeModelTurnItem::Event(StreamEvent::ModelStatus {
+                        status: "memory_invalidation".to_string(),
+                        message: memory_invalidation_message(&application.report),
+                    });
+                }
+                projected_history = application
+                    .projected_histories
+                    .into_iter()
+                    .next()
+                    .flatten();
+            }
+            let prompt_history: &[Message] = projected_history.as_deref().unwrap_or(&state.history);
             let mut turn_working_memory = self.working_memory.clone();
             turn_working_memory.push(runtime_guidance(&self.ctx));
             turn_working_memory.extend(scoped.messages);
@@ -704,7 +775,7 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                 &self.user_message,
                 &turn_working_memory,
                 self.compact_summary.as_deref(),
-                &state.history,
+                prompt_history,
             );
             attach_content_blocks(&mut context.messages, &self.content_blocks);
             if context.over_hard_limit {
@@ -720,7 +791,7 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                 let mut flush_notes = Vec::new();
                 if compacted_count > 0 {
                     let candidate_notes =
-                        extract_session_memory_notes(&state.history[..compacted_count]);
+                        extract_session_memory_notes(&prompt_history[..compacted_count]);
                     if !candidate_notes.is_empty()
                         && append_session_notes_to_dir_sync(
                             &self.ctx.memory_paths.session_dir,
@@ -742,7 +813,7 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                 if let Ok(update) = maybe_compact_history(
                     compaction,
                     self.ctx.model,
-                    &state.history[..compacted_count],
+                    &prompt_history[..compacted_count],
                     flush_notes,
                     CompactionTrigger::Automatic,
                     chrono::Utc::now(),
@@ -770,7 +841,7 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                     &self.user_message,
                     &turn_working_memory,
                     self.compact_summary.as_deref(),
-                    &state.history,
+                    prompt_history,
                 );
                 if context.over_hard_limit {
                     yield KernelBeforeModelTurnItem::Stop {

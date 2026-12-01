@@ -144,28 +144,45 @@ Before committing:
 - Commit message format `type(scope): subject`, where type is `feat|fix|docs|refactor|test|build|ci|chore` and scope is `runtime|api|web|cli|...`. The subject states the observable outcome; one commit does one thing.
 - One PR delivers one independently verifiable capability; describe scope and non-goals in the body (template `.github/PULL_REQUEST_TEMPLATE.md`). Merge with rebase merge — it is the only merge method enabled on the repository and keeps main linear; a PR's commits must therefore be split by logical step, not left as WIP/fixup noise. If a branch accumulated cleanup commits, squash them into place with `git rebase -i main` before pushing — whatever remains lands verbatim on main.
 - Review: small changes may be self-reviewed; safety-related changes, shared runtime boundaries, or cross-package behavior with uncertainty require a blind review by a fresh session — give it the requirements, acceptance criteria, and repo location, but not the implementation approach.
-- Worktree Rust builds share the root `target/` directory instead of growing
-  a multi-GB build cache per worktree. The mechanism is an untracked
-  `.cargo/config.toml` at the repository root holding an **absolute**
-  `build.target-dir` that names the root `target/`:
+- Worktree Rust builds: **target directories must not be shared across
+  checkouts whose workspace crates diverge in content.** Cargo keys workspace
+  path-dependencies by crate name and version, not by checkout path, so two
+  worktrees produce colliding artifact hashes; the freshness check then reads
+  dep-info files whose paths are relative to the *building* package, so a
+  stale artifact written by checkout A passes as fresh in checkout B whenever
+  A's rebuild is newer than B's sources — and the build silently links the
+  wrong crate content. Observed in practice as phantom `unresolved import`
+  errors and, worse, as tests passing against another branch's code. This is
+  not a theoretical hazard.
 
-  ```toml
-  # .cargo/config.toml (repository root, gitignored, not copied into worktrees)
-  [build]
-  target-dir = "/absolute/path/to/rove/target"
-  ```
+  The correct protocol:
 
-  Use an absolute path, not `"target"`: a relative `target-dir` is resolved
-  against the *invoking* directory, so inside a worktree it would collapse to
-  the worktree's own `target/` and silently undo the sharing. Cargo's ancestor
-  config search reaches the root file from any directory inside the
-  repository, including `.worktrees/<topic>`. Keep the file untracked — a
-  committed copy inside each worktree would resolve per-worktree and win as
-  the closer config. On a fresh machine, recreate it or set `CARGO_TARGET_DIR`
-  to the root `target/`. Sharing only stays cheap while every worktree builds
-  the same feature set and profile; a different feature resolution produces a
-  different crate hash, so variant `.rlib`s accumulate and are never cleaned —
-  keep worktrees on one feature set and clean `target/` on the normal cadence.
+  - A worktree that only builds code identical to the main checkout (a pure
+    docs branch, or a branch whose every Rust crate matches main byte for
+    byte) may share the root `target/` through the untracked root
+    `.cargo/config.toml` mechanism — an absolute `build.target-dir` naming the
+    root `target/`, exactly as before.
+  - Any worktree whose Rust crate content diverges from other active
+    checkouts **must** carry its own closer `.cargo/config.toml` pointing at
+    its own target directory:
+
+    ```toml
+    # .worktrees/<topic>/.cargo/config.toml (untracked; worktrees are gitignored)
+    [build]
+    target-dir = "/absolute/path/to/rove/.worktrees/<topic>/target"
+    ```
+
+    A closer config always wins over the root one. The first build recompiles
+    dependencies (tens of minutes, a few hundred MB); that is the price of
+    correctness. When the worktree is removed its target directory goes with
+    it, so the disk cost is bounded by the number of *active* diverging
+    worktrees.
+  - When in doubt, isolate. Sharing that cross-links one artifact can invert
+    a validation result without any visible error.
+  - On a fresh machine, recreate the root config or set `CARGO_TARGET_DIR` to
+    the root `target/`. A committed `.cargo/config.toml` inside a worktree
+    would resolve per-worktree and silently undo sharing for non-diverging
+    branches, so both configs stay untracked.
 
 - Immediately after merging, clean up the branch and worktree:
 

@@ -32,6 +32,8 @@ mod history_resume;
 mod mcp;
 #[path = "mcp_streamable_http.rs"]
 mod mcp_streamable_http;
+#[path = "memory_invalidation.rs"]
+mod memory_invalidation;
 #[path = "memory_layered.rs"]
 mod memory_layered;
 #[path = "memory_tool.rs"]
