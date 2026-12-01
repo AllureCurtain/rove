@@ -186,3 +186,63 @@ Validation of the delta (this worktree, same toolchain):
 | CLI tests (isolated `ROVE_CONFIG_ROOT`) | 197 | pass |
 | Web unit + typecheck | 1265 + tsc | pass |
 | `cargo fmt --all --check` / clippy `-D warnings` | — | clean |
+
+## Second adversarial review and response
+
+The verification pass over the delta-fix commit live-reproduced three
+defects; all three are fixed in the follow-up commit on this branch, two of
+them by reversing the delta review's own decision 2:
+
+- **R1 — the compaction input transmitted prose copies verbatim.** The
+  delta projected memory tool results structurally and the injected
+  summaries through shingles, but assistant and operator prose quoting
+  deleted memory is plain text nothing structural recognizes — so the
+  manual path, the in-run automatic paths and the resume fold all fed
+  verbatim copies to the summary model, which could re-copy them into
+  fresh prose on every compaction. Fixed: both loops and the manual path
+  project every compaction-input message's text through the guard's
+  shingle lens before the summary model reads it. This is not the
+  live-context rewriting the correction notice defers — nothing the
+  conversation model sees changes; the compaction transcript is a
+  one-shot serialization to a separate summarizer, and erased content
+  must never reach any model. Regression:
+  `compaction_input_projection_redacts_prose_copies_the_summary_model_would_see`.
+- **R2 — `project_text_through_erasure_shingles` was dead code.** Written
+  for exactly the R1 use and never wired. Deleted: every real compaction
+  path has a guard in scope, and dead scaffolding contradicting its own
+  documentation is worse than no helper.
+- **R3 — mutable coverage defeated permanent erasure (the doctrinal
+  finding).** The delta's own attestation eviction and deletion-time
+  coverage filtering were both static suppressions of shingle rows, and
+  suppression is irreversible: the tombstone no longer carries the content
+  needed to re-stage. The reviewer reproduced it live — delete the victim
+  while an overlapping confirmed memory lives, then EDIT the survivor to
+  disjoint content: erased bytes attested by nothing anywhere never redact
+  again. Fixed by reversing the design: rows stage in full at deletion and
+  never mutate; the active set is computed at read time as
+  staged-minus-currently-confirmed-coverage (position-independent, exactly
+  like the scan), so redaction follows the live attested state in both
+  directions — covering content pauses it, editing or deleting the cover
+  resumes it, re-attestation pauses it again. Eviction and the
+  deletion-time filter are removed entirely. The one deliberate asymmetry:
+  the session-note scan reads RAW staged rows, never the sheltered set —
+  it is a one-shot derivation cleanup nothing re-runs, so sheltering it
+  would leak file copies forever once a post-scan edit removes the cover,
+  while a pre-existing note's span byte-identical to live content is
+  un-knowably either copy or independent quotation, and the deletion's
+  erasure intent wins there. Regression:
+  `dynamic_coverage_shelters_attestation_and_follows_edits_in_both_directions`
+  (including the edit-away reactivation case),
+  `the_scan_redacts_copies_even_while_a_live_memory_shelters_them`.
+  Decision reversal recorded in `docs/decisions.md`.
+
+Validation of the second-delta commit (this worktree, same toolchain):
+
+| Suite | Count | Result |
+| --- | --- | --- |
+| `rove-state` full lib | 281 pass, 2 known-fail | pass except `external_commit_guard_*` (macOS `/var` canonicalization, CI-green, unchanged) |
+| `rove-engine` full lib | 138 | pass |
+| memory invalidation tests incl. 1 new | 22 | pass |
+| Integration `it` suite | 342 (60 memory-filtered) | pass |
+| Integration API suite | 219 | pass |
+| `cargo fmt --all --check` / clippy `-D warnings` | — | clean |

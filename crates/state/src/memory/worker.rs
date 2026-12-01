@@ -451,6 +451,16 @@ impl MemoryStore {
         extra_scan_dirs: &[std::path::PathBuf],
         require_nonempty_corpus: bool,
     ) -> std::io::Result<()> {
+        // The scan reads the RAW staged rows — never the coverage-sheltered
+        // active set the projection uses. The scan is a one-shot derivation
+        // cleanup: copies it redacts are records of the past, and a span
+        // byte-identical to live attested content in a pre-existing note is
+        // still a copy the deletion means to erase (the live fact remains
+        // fully readable in the surviving memory itself). Sheltering the
+        // scan would recreate the mutable-coverage hole in its worst form:
+        // dynamic coverage can reactivate a prompt projection turn by turn,
+        // but it can never re-run a completed one-shot scan, so a cover
+        // edited away after the scan would leak the file copies forever.
         let hashes: std::collections::HashSet<String> = {
             let mut statement = self
                 .connection

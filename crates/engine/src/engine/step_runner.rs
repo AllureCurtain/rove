@@ -387,12 +387,24 @@ impl AgentKernelHost for StepKernelHost<'_> {
                     }
                 }
 
+                // The compaction input projects through the erasure-shingle
+                // lens exactly like the unplanned loop's: prose copies of
+                // deleted memory must never reach the summary model, or every
+                // compaction re-copies them into fresh prose. With no shingles
+                // outstanding the projection returns the input unchanged.
+                let compaction_input = self.ctx.memory_guard.as_ref().map_or_else(
+                    || step_history[..compacted_count].to_vec(),
+                    |guard| {
+                        let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
+                        guard.project_compaction_input(&step_history[..compacted_count])
+                    },
+                );
                 if let Ok(update) = maybe_compact_history(
                     self.compaction
                         .as_mut()
                         .expect("step compaction state should be present"),
                     self.ctx.model,
-                    &step_history[..compacted_count],
+                    &compaction_input,
                     flush_notes,
                     CompactionTrigger::Automatic,
                     chrono::Utc::now(),
@@ -417,7 +429,7 @@ impl AgentKernelHost for StepKernelHost<'_> {
                     let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
                     self.compact_summary
                         .as_deref()
-                        .map(|summary| guard.project_summary_text(summary))
+                        .map(|summary| guard.project_erasure_text(summary))
                 });
                 context = self.ctx.context_manager.build_with_required_history(
                     &self.step_prompt,

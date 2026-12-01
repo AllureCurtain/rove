@@ -229,22 +229,23 @@ impl ActiveMemoryGuard {
         }
     }
 
-    /// Project an operational-state summary — compaction or session —
-    /// through the erasure-shingle lens: verbatim copies of deleted memory
-    /// redact out of the text the model is about to see, while the stored
-    /// summary — trace event, checkpoint or task state alike — is never
-    /// mutated. This is the same content-recognition mechanism the erasure
-    /// scan applies to session notes, projected rather than written because
-    /// summaries are operational state re-injected every turn: rewriting
-    /// the checkpoint copy would be undone by any trace-driven recovery,
-    /// and rewriting the trace violates the immutability doctrine the rest
-    /// of this subsystem stands on. Re-derivation after crash or resume
-    /// replays the same original summary and re-derives the same
-    /// redactions, exactly like the history projection. Cost is zero in
-    /// steady state: the cache key (capture generation, summary content
-    /// hash) is stable, and shingles change only with captures — deletion
-    /// bumps the content epoch, which the probe already watches.
-    pub fn project_summary_text(&mut self, summary: &str) -> String {
+    /// Project an operational-state text — compaction or session summary,
+    /// or one compaction-input message — through the erasure-shingle lens:
+    /// verbatim copies of deleted memory redact out of the text a model is
+    /// about to see, while the stored summary — trace event, checkpoint or
+    /// task state alike — is never mutated. This is the same
+    /// content-recognition mechanism the erasure scan applies to session
+    /// notes, projected rather than written because summaries are
+    /// operational state re-injected every turn: rewriting the checkpoint
+    /// copy would be undone by any trace-driven recovery, and rewriting the
+    /// trace violates the immutability doctrine the rest of this subsystem
+    /// stands on. Re-derivation after crash or resume replays the same
+    /// original summary and re-derives the same redactions, exactly like
+    /// the history projection. Cost is zero in steady state: the cache key
+    /// (capture generation, content hash) is stable, and shingles change
+    /// only with captures — deletion bumps the content epoch, which the
+    /// probe already watches.
+    pub fn project_erasure_text(&mut self, summary: &str) -> String {
         let generation = self.capture_generation;
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
@@ -298,6 +299,45 @@ impl ActiveMemoryGuard {
         fragments.sort();
         fragments.dedup();
         fragments
+    }
+
+    /// Project the compaction input — the transcript the summary model is
+    /// about to read — through the erasure-shingle lens, message by message.
+    /// The invalidation projection already withdraws memory tool results
+    /// structurally, but assistant and operator prose quoting deleted memory
+    /// is plain text nothing structural recognizes: projecting only the
+    /// re-injected summary while feeding the summary model the verbatim
+    /// copies would let it re-copy them into fresh prose every time the
+    /// prefix drops. This is not the live-context rewriting the correction
+    /// notice defers: nothing here changes what the conversation model saw
+    /// or sees — the compaction transcript is a one-shot serialization to a
+    /// separate summarizer, and the erased content must never reach any
+    /// model. Content blocks projected alongside `content` are the text
+    /// blocks; opaque payloads leave with the pruning budget unchanged.
+    pub fn project_compaction_input(
+        &mut self,
+        messages: &[rove_models::Message],
+    ) -> Vec<rove_models::Message> {
+        let shingles_present = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| !snapshot.erasure_shingles.is_empty());
+        if !shingles_present {
+            return messages.to_vec();
+        }
+        messages
+            .iter()
+            .map(|message| {
+                let mut projected = message.clone();
+                projected.content = self.project_erasure_text(&message.content);
+                for block in &mut projected.content_blocks {
+                    if let rove_models::ContentBlock::Text { text } = block {
+                        *text = self.project_erasure_text(text);
+                    }
+                }
+                projected
+            })
+            .collect()
     }
 
     pub fn snapshot(&self) -> Option<&MemorySnapshot> {
@@ -622,9 +662,9 @@ pub fn apply_memory_invalidation(
     // shingles move only with captures, so a projection taken at the top of
     // the turn describes the same state the histories project against.
     let projected_compact_summary =
-        compact_summary.map(|summary| guard.project_summary_text(summary));
+        compact_summary.map(|summary| guard.project_erasure_text(summary));
     let projected_session_summary =
-        session_summary.map(|summary| guard.project_summary_text(summary));
+        session_summary.map(|summary| guard.project_erasure_text(summary));
     // The observability identity of a summary redaction is the set of
     // fragments withdrawn — not the summary text around them: a compaction
     // that rewords surviving prose while redacting the same spans is no
@@ -1961,10 +2001,10 @@ mod tests {
         // the observability gate stays quiet.
         let steady = apply_memory_invalidation(&mut guard, &mut working, &[], None, Some(&summary));
         assert!(!steady.repaired, "steady redaction is not news");
-        // Operator re-attestation: recreating the fact evicts the shingles
-        // its windows cover, and the very next turn restores the live copy —
-        // permanent shingles must never permanently censor what the operator
-        // restated.
+        // Operator re-attestation: the recreated fact's live coverage
+        // shelters the shingles its windows state, and the very next turn
+        // restores the live copy — permanent shingles must never permanently
+        // censor what the operator restated.
         {
             use rove_state::memory::durable::{MemoryScope, MemoryType};
             use rove_state::memory::management::ManagedMemoryTopicWrite;
@@ -2000,6 +2040,65 @@ mod tests {
         assert!(
             restored.repaired,
             "the restoration is visible news exactly once"
+        );
+    }
+
+    /// The compaction input — the transcript the summary model reads — must
+    /// project through the same lens: prose copies of deleted memory inside
+    /// assistant or operator text are invisible to structural projection, and
+    /// without this the summary model re-copies them into fresh summaries
+    /// every time the prefix drops.
+    #[test]
+    fn compaction_input_projection_redacts_prose_copies_the_summary_model_would_see() {
+        let (_temp, memory_dir) = provisioned_memory_store();
+        let mut guard =
+            ActiveMemoryGuard::new(memory_dir.clone(), "database", 8, Default::default(), None);
+        let transcript = vec![
+            Message::user("which database do we use?"),
+            Message::assistant(format!(
+                "I decided we follow the rule: {MEMORY_COPY} — noted"
+            )),
+            Message::user("thanks, keep it terse"),
+        ];
+        // Before deletion the input passes through unchanged.
+        let projected = guard.project_compaction_input(&transcript);
+        assert_eq!(projected, transcript);
+        {
+            let mut store = rove_state::memory::store::MemoryStore::open(&memory_dir).unwrap();
+            store.delete("database-rules").unwrap();
+        }
+        // The guard refreshes its capture through the per-turn invalidation
+        // probe, exactly like production: compaction runs later in the same
+        // turn assembly, after the probe already recaptured the epoch bump.
+        let mut working = Vec::new();
+        apply_memory_invalidation(&mut guard, &mut working, &[], None, None);
+        let projected = guard.project_compaction_input(&transcript);
+        assert_eq!(
+            projected[0], transcript[0],
+            "unrelated messages pass through byte-identically"
+        );
+        assert_eq!(projected[2], transcript[2]);
+        assert!(
+            !projected[1].content.contains("scales horizontally"),
+            "the prose copy never reaches the summary model: {:?}",
+            projected[1].content
+        );
+        assert!(
+            projected[1]
+                .content
+                .contains(rove_state::memory::erasure::REDACTION_MARKER),
+            "the marker marks the withdrawn span: {:?}",
+            projected[1].content
+        );
+        assert!(
+            projected[1].content.contains("noted"),
+            "surrounding prose survives: {:?}",
+            projected[1].content
+        );
+        // The original transcript is immutable — projection is a copy.
+        assert!(
+            transcript[1].content.contains("scales horizontally"),
+            "the stored history is never mutated"
         );
     }
 
