@@ -101,7 +101,7 @@ The design, restated against the implementation:
 | `rove-state` memory unit tests (incl. 16 procedure store tests after the review-response, 3 pipeline extraction tests, worker scan doctrine pin) | memory-filtered 167 | pass |
 | `rove-state` full lib | 294 pass, 2 known-fail | pass except `external_commit_guard_*` (macOS `/var` canonicalization flake, CI-green, unrelated) |
 | `rove-engine` all test targets | 158 | pass |
-| Integration `it` suite | 342 | pass (the 343rd notes-flush test lands with the compaction-erasure merge-forward) |
+| Integration `it` suite (post-merge, incl. the notes-flush regression from the compaction-erasure verification round) | 343 | pass |
 | Integration API suite (incl. 4 procedure endpoint tests, retire rewritten end-to-end for universal retirement: withdrawal, divergence survival, crash convergence) | 223 | pass |
 | CLI tests (isolated `ROVE_CONFIG_ROOT`, incl. 9 procedure surface tests — the withdrawal surface test added) | 206 | pass |
 | Web unit + typecheck | 1265 + tsc | pass |
