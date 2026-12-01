@@ -659,15 +659,18 @@ impl MemoryStore {
         // window suppressed for coverage could never be re-staged, and
         // editing the cover away re-opened the erased content forever.
         // Dynamic coverage is the only reversible design: rows stage in
-        // full at deletion and never leave, while the scan, the prompt
-        // projection and the derivation cascades subtract whatever a
-        // CURRENTLY confirmed record states. Redaction then follows the
-        // live attested state in both directions — covering content pauses
-        // it, editing or deleting the cover resumes it. Only confirmed
-        // records count as coverage: candidates are unattested machine
-        // output and must never un-redact anything, and the exact-echo
-        // exclusion already keeps the byte-identical erased text from
-        // re-entering at all.
+        // full at deletion and never leave, while the scan reads the raw
+        // rows by deliberate asymmetry and the prompt-assembly projections
+        // subtract whatever a CURRENTLY confirmed record states. (The
+        // derivation cascade is coverage-independent by nature: it matches
+        // whole-content exact echoes by content hash, and an exact echo of
+        // erased content is a resurrection attempt no live memory can
+        // shelter.) Redaction then follows the live attested state in both
+        // directions — covering content pauses it, editing or deleting the
+        // cover resumes it. Only confirmed records count as coverage:
+        // candidates are unattested machine output and must never un-redact
+        // anything, and the exact-echo exclusion already keeps the
+        // byte-identical erased text from re-entering at all.
         tx.execute(
             "UPDATE memory_metadata SET epoch=epoch+1 WHERE singleton=1",
             [],

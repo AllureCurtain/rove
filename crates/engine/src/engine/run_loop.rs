@@ -814,10 +814,34 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
 
             if context.auto_compaction_needed && context.dropped_history_messages > 0 {
                 let compacted_count = context.dropped_history_messages.min(state.history.len());
+                // The compaction input projects through the erasure-shingle
+                // lens before the summary model ever reads it: structural
+                // projection withdraws memory tool results, but prose copies
+                // of deleted memory are plain text nothing structural
+                // recognizes, and a summary model reading them re-copies them
+                // into fresh prose every time the prefix drops. This is not
+                // live-context rewriting — the transcript is a one-shot
+                // serialization to a separate summarizer, and erased content
+                // must never reach any model. With no shingles outstanding
+                // the projection returns the input unchanged.
+                let compaction_input = self.ctx.memory_guard.as_ref().map_or_else(
+                    || prompt_history[..compacted_count].to_vec(),
+                    |guard| {
+                        let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
+                        guard.project_compaction_input(&prompt_history[..compacted_count])
+                    },
+                );
                 let mut flush_notes = Vec::new();
                 if compacted_count > 0 {
-                    let candidate_notes =
-                        extract_session_memory_notes(&prompt_history[..compacted_count]);
+                    // Notes extract from the PROJECTED compaction input, never
+                    // the raw history: the session-notes file is a persistent
+                    // copy no scan re-visits (the erasure scan is one-shot per
+                    // deletion and runs before later turns write here), so a
+                    // note snipping verbatim deleted-memory prose would leave
+                    // the erased bytes readable on disk forever — the leak the
+                    // compaction input projection closes for the summary model
+                    // must close for the file too.
+                    let candidate_notes = extract_session_memory_notes(&compaction_input);
                     if !candidate_notes.is_empty()
                         && append_session_notes_to_dir_sync(
                             &self.ctx.memory_paths.session_dir,
@@ -836,23 +860,6 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                 let compaction = self
                     .compaction
                     .get_or_insert_with(|| self.ctx.compaction.clone());
-                // The compaction input projects through the erasure-shingle
-                // lens before the summary model ever reads it: structural
-                // projection withdraws memory tool results, but prose copies
-                // of deleted memory are plain text nothing structural
-                // recognizes, and a summary model reading them re-copies them
-                // into fresh prose every time the prefix drops. This is not
-                // live-context rewriting — the transcript is a one-shot
-                // serialization to a separate summarizer, and erased content
-                // must never reach any model. With no shingles outstanding
-                // the projection returns the input unchanged.
-                let compaction_input = self.ctx.memory_guard.as_ref().map_or_else(
-                    || prompt_history[..compacted_count].to_vec(),
-                    |guard| {
-                        let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
-                        guard.project_compaction_input(&prompt_history[..compacted_count])
-                    },
-                );
                 if let Ok(update) = maybe_compact_history(
                     compaction,
                     self.ctx.model,

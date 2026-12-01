@@ -246,3 +246,64 @@ Validation of the second-delta commit (this worktree, same toolchain):
 | Integration `it` suite | 342 (60 memory-filtered) | pass |
 | Integration API suite | 219 | pass |
 | `cargo fmt --all --check` / clippy `-D warnings` | — | clean |
+
+## Third round: independent adversarial verification of the second-delta commit
+
+An independent verification agent live-tested commit `dc06fa7` with 17
+probe scenarios driving real `MemoryStore`s, `ActiveMemoryGuard`s and full
+fake-model engine runs. **All seven mechanism claims verified** — dynamic
+coverage both directions, re-attestation shelter, scan raw-rows asymmetry,
+compaction-input projection on all three production paths (manual, run
+loop, step runner), cross-store independence, the empty-outstanding fast
+path, and cache-generation correctness. Zero defects in the core mechanism.
+
+Two system-composition defects adjacent to the mechanism were reproduced
+live and fixed in this series:
+
+- **V1 — post-scan notes-flush hole (medium).** Assistant prose quoting
+  deleted memory was written verbatim into the session-notes file by the
+  compaction pre-flush on post-deletion turns: notes extracted from the
+  structurally-projected history, which never covers prose, and the
+  one-shot scan had already completed — nothing ever re-scans the file.
+  Fixed in both loops: notes extract from the shingle-projected compaction
+  input, the same slice the summary model reads. Regression:
+  `compaction_notes_flush_never_persists_verbatim_deleted_memory`
+  (integration, real engine run: seed → delete → forced compaction → read
+  the notes file the run wrote).
+- **V2 — scan corpus hardcoded to `<durable>/sessions` (medium-low,
+  pre-existing).** Hosts derived the scan corpus from the durable path,
+  but notes land where `memory.session_dir` resolves; a custom session
+  directory (or a custom durable directory without matching override)
+  meant erasure scans ran against a directory no notes ever land in and
+  completed having erased nothing. The API host tick, CLI worker command
+  and TUI launch pass now pass `config.memory_session_dir()` explicitly.
+
+Two low findings accepted with corrections rather than mechanism changes:
+
+- **V3 — coverage cost comment misplaced.** Measured ~127 ms per capture
+  (release) for a pathological 50×8.5 KiB confirmed catalog; coverage is
+  computed at capture time once any deletion is outstanding, not at write
+  time. Accepted as the price of reversibility (realistic catalogs cost
+  microseconds; the zero-outstanding fast path never computes coverage);
+  the comment in `erasure.rs` now states the truth. Memoization was
+  rejected: caching coverage against store mutation reintroduces the
+  invalidation complexity dynamic coverage exists to avoid.
+- **V4 — recall-visibility justification was factually wrong.** Recall
+  excludes superseded records; the corrected justification is that
+  coverage follows the attested readable state, and superseded-but-
+  confirmed records remain readable operator-confirmed content. Fixed in
+  `docs/memory-subsystem.md` and `docs/decisions.md`; also corrected the
+  store comment that wrongly described the exact-echo cascade as
+  shingle-subtracting (it is content-hash addressed and coverage-
+  independent by nature).
+
+Verification matrix for the verification-response commit (this worktree):
+
+| Suite | Count | Result |
+| --- | --- | --- |
+| `rove-engine` all targets | 138 + 14 + 2 + 4 | pass |
+| `rove-state` full lib | 281 pass, 2 known-fail | pass except `external_commit_guard_*` (macOS `/var` canonicalization flake, CI-green, unchanged) |
+| Integration `it` suite (incl. the new notes-flush regression) | 343 | pass |
+| Integration API suite | 219 | pass |
+| CLI tests | 197 | pass |
+| `cargo fmt --all --check` / clippy `-D warnings` | — | clean |

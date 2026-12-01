@@ -734,3 +734,140 @@ async fn delegated_child_prompts_project_deleted_memory_out() {
         "the child's next prompt carries the self-explanatory redaction placeholder"
     );
 }
+
+/// The compaction notes flush is a persistent copy no scan ever re-visits:
+/// the erasure scan is one-shot per deletion and runs before later turns
+/// write here, so notes extracted from the raw history would carry verbatim
+/// deleted-memory prose onto disk forever. The flush must extract from the
+/// shingle-projected compaction input — the same slice the summary model
+/// reads — and this test proves the wiring end to end through a real engine
+/// run: seed a history carrying a verbatim copy of memory that is then
+/// deleted, force compaction with a tiny history limit, and read the notes
+/// file the run wrote.
+#[tokio::test]
+async fn compaction_notes_flush_never_persists_verbatim_deleted_memory() {
+    const MEMORY_CONTENT: &str = "Use the Aurora database for every service in this workspace because it scales horizontally across regions";
+    let temp = tempfile::TempDir::new().unwrap();
+    let workspace = Workspace::open_folder(temp.path()).unwrap();
+    let memory_dir = workspace.state_dir.join("memory");
+    migrate_memory(&memory_dir, true).unwrap();
+    {
+        let mut store = MemoryStore::open(&memory_dir).unwrap();
+        store
+            .write_user(
+                ManagedMemoryTopicWrite {
+                    slug: "database-rules".into(),
+                    title: "Database rules".into(),
+                    memory_type: MemoryType::Project,
+                    scope: MemoryScope::Project,
+                    confidence: 0.95,
+                    description: String::new(),
+                    content: MEMORY_CONTENT.into(),
+                    supersedes: None,
+                    valid_from: None,
+                    valid_until: None,
+                    scope_session: None,
+                    scope_agent: None,
+                },
+                true,
+                None,
+            )
+            .unwrap();
+    }
+    permissions::set_permissions(&memory_dir, 0, true, true, true, None, None).unwrap();
+    // The operator deletes the memory before the run: shingles are staged,
+    // and the one-shot scan sees no notes because none exist yet — exactly
+    // the window in which the flush is the only thing that can leak.
+    {
+        let mut store = MemoryStore::open(&memory_dir).unwrap();
+        assert!(store.delete("database-rules").unwrap());
+    }
+
+    // History as it stands when compaction fires: the assistant once quoted
+    // the memory verbatim inside its own decision prose, the structural
+    // projection cannot see it, and the copy lands inside the dropped prefix
+    // compaction summarizes — and the notes flush extracts from.
+    let history = vec![
+        rove_models::Message::user("which database do we use?"),
+        rove_models::Message::assistant(format!(
+            "I decided we follow the rule: {MEMORY_CONTENT} — noted for the migration"
+        )),
+        rove_models::Message::user("keep it terse"),
+        rove_models::Message::assistant("I decided the module layout stays flat and shallow."),
+        rove_models::Message::user("and the backups?"),
+        rove_models::Message::assistant("nightly snapshots are enough"),
+    ];
+    let session_id = rove_foundation::types::SessionId::new();
+    let state = rove_state::task_state::TaskState {
+        schema_version: 1,
+        session_id,
+        job_id: rove_foundation::types::JobId::new(),
+        run_id: rove_foundation::types::RunId::new(),
+        goal: "original question".to_string(),
+        step: 1,
+        history,
+        summary: None,
+        checkpoint: None,
+        plan: None,
+        runtime_identity: None,
+        agent_profile: None,
+        step_ledger: Default::default(),
+        execution_lifecycle: Default::default(),
+    };
+
+    let model = FakeModelClient::with_turns(
+        "done".to_string(),
+        vec![
+            // The compaction summarizer call first, then the conversation turn.
+            FakeTurn::Text("Goal: finish the migration".to_string()),
+            FakeTurn::Text("finished".to_string()),
+            FakeTurn::Text("spare".to_string()),
+            FakeTurn::Text("spare".to_string()),
+        ],
+    );
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(ReadMemoryTopicTool::new()));
+    let engine = Engine::with_workspace(
+        Box::new(model),
+        registry,
+        // Two retained messages force six-seeded history mostly into the
+        // compacted prefix on the first turn.
+        ContextManager::with_max_history("You are a test agent.".to_string(), 2),
+        EngineConfig::new(3, false),
+        workspace.clone(),
+        ApprovalPolicy::Auto,
+    )
+    .with_model_compaction(true, 5);
+
+    let request = rove_state::task_state::RunRequest {
+        session_id,
+        job_id: rove_foundation::types::JobId::new(),
+        run_id: rove_foundation::types::RunId::new(),
+        user_message: "continue".to_string(),
+        content_blocks: Vec::new(),
+        resume_state: Some(state),
+    };
+    let stream = engine.run(request, None);
+    futures::pin_mut!(stream);
+    while stream.next().await.is_some() {}
+
+    let notes_path = memory_dir.join("sessions").join(format!("{session_id}.md"));
+    let notes = std::fs::read_to_string(&notes_path).unwrap_or_else(|error| {
+        panic!(
+            "the compaction flush must write session notes at {}: {error}",
+            notes_path.display()
+        )
+    });
+    assert!(
+        notes.contains("module layout stays flat"),
+        "unrelated decision notes still extract: {notes}"
+    );
+    assert!(
+        !notes.contains("scales horizontally"),
+        "verbatim deleted memory must never persist in the notes file: {notes}"
+    );
+    assert!(
+        notes.contains(rove_state::memory::erasure::REDACTION_MARKER),
+        "the redaction marker marks the withdrawn span in place: {notes}"
+    );
+}

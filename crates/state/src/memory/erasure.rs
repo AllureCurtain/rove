@@ -134,10 +134,17 @@ fn shingle_hashes_of_normalized(bytes: &[u8]) -> Vec<String> {
 /// text at a fixed stride, so deciding whether live content covers a staged
 /// shingle by the same stride positions would miss exactly the windows the
 /// scan itself would match: generation windows land at arbitrary offsets
-/// inside a copy. Attestation eviction and deletion-time coverage therefore
-/// slide byte by byte, precisely what the scan does. Cost is bounded by the
-/// memory-content size limit and paid only on operator-paced writes and
-/// deletions, never on a scan or projection hot path.
+/// inside a copy. Attestation shelter therefore slides byte by byte,
+/// precisely what the scan does. Cost is bounded by the memory-content size
+/// limit per record, but it is paid where the ACTIVE SET is computed — at
+/// every guard-snapshot capture once any deletion is outstanding (run starts
+/// and epoch-bump recaptures), not at write time. Confirmed records are
+/// operator-paced and small, so realistic catalogs cost microseconds; a
+/// pathological catalog of dozens of maximum-size topics costs on the order
+/// of a hundred milliseconds per capture — the documented price of dynamic
+/// coverage, accepted because the static alternatives proved irreversible.
+/// The fast path closes entirely when no deletion is outstanding: zero
+/// staged rows skip the coverage computation before it starts.
 pub fn coverage_shingle_hashes(content: &str) -> HashSet<String> {
     let (normalized, _) = normalize_with_map(content);
     let bytes = normalized.as_bytes();

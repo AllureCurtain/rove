@@ -148,7 +148,7 @@ async fn run_memory_worker_tick(
     let scan_dirs: Vec<std::path::PathBuf> = if scan_corpus_due {
         resolutions
             .values()
-            .map(|context| context.memory_dir.join("sessions"))
+            .map(|context| context.config.memory_session_dir())
             .collect()
     } else {
         Vec::new()
@@ -192,7 +192,14 @@ async fn run_memory_worker_tick(
                 // cross-process barrier never outlives a provider call —
                 // otherwise one slow extraction would stall every interactive
                 // memory operation and every revocation on this workspace.
-                let report = MemoryStore::open(&context.memory_dir)?.worker_pass()?;
+                // The scan corpus names the configured session-notes
+                // directory explicitly: notes land where `memory.session_dir`
+                // resolves, and a custom location outside the durable
+                // directory would otherwise never be scanned — completing
+                // erasures that erased nothing.
+                let scan_dirs = vec![context.config.memory_session_dir()];
+                let report =
+                    MemoryStore::open(&context.memory_dir)?.worker_pass_scanning(&scan_dirs)?;
                 let index = StateIndex::new(&context.workspace.state_dir);
                 let extraction = match run_extraction_cycle(
                     &context.memory_dir,
@@ -298,8 +305,10 @@ async fn drain_user_memory_store(
 
 /// One workspace's memory context: everything the per-workspace pass needs,
 /// resolved once per tick even when both the scan corpus and the window pass
-/// consume it. The scan corpus derives the session-notes directory from the
-/// memory directory; the window pass runs the erasure and extraction work.
+/// consume it. The scan corpus is the configured session-notes directory —
+/// notes land where `memory.session_dir` resolves, which is not always under
+/// the durable directory — while the window pass runs the erasure and
+/// extraction work.
 pub(crate) struct WorkspaceMemoryContext {
     workspace: rove_foundation::root::Workspace,
     memory_dir: std::path::PathBuf,
