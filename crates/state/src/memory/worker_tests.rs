@@ -428,3 +428,215 @@ fn worker_erasure_scan_leaves_non_echoing_prose_and_short_files_untouched() {
         "paraphrases are out of scope by design"
     );
 }
+
+#[test]
+fn one_unreadable_note_never_aborts_erasure_of_the_healthy_ones() {
+    // Regression: a non-UTF-8 note used to fail the whole erasure job, which
+    // retried to dead-letter and left the verbatim copy in every healthy
+    // file unredacted forever.
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    let content = "Use the Aurora database for every service in this workspace because it scales horizontally across regions";
+    store
+        .write_user(topic("private", content), true, None)
+        .unwrap();
+    let sessions = directory.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        sessions.join("01JYZ000000000000000000000AA.md"),
+        format!("# notes\n\n- {content}\n"),
+    )
+    .unwrap();
+    // Invalid UTF-8 in a .md file: read_to_string errors, and the error must
+    // not propagate past this one file.
+    std::fs::write(
+        sessions.join("01JYZ000000000000000000000ZZ.md"),
+        [0xff, 0xfe, 0x41, 0x42],
+    )
+    .unwrap();
+    store.delete("private").unwrap();
+    let report = store.worker_pass().unwrap();
+    assert!(
+        report.completed >= 1,
+        "the job completes despite the unreadable note: {report:?}"
+    );
+    let redacted =
+        std::fs::read_to_string(sessions.join("01JYZ000000000000000000000AA.md")).unwrap();
+    assert!(
+        redacted.contains(crate::memory::erasure::REDACTION_MARKER),
+        "the healthy file is still redacted: {redacted}"
+    );
+    let consumed: i64 = store
+        .connection
+        .query_row("SELECT count(*) FROM memory_erasure_shingles", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        consumed, 0,
+        "the scan completes instead of dead-lettering on binary content"
+    );
+    // The binary file itself is untouched — it cannot be scanned as text.
+    assert_eq!(
+        std::fs::read(sessions.join("01JYZ000000000000000000000ZZ.md")).unwrap(),
+        vec![0xff, 0xfe, 0x41, 0x42]
+    );
+}
+
+#[test]
+fn a_full_verbatim_copy_loses_its_tail_words_too() {
+    // Regression: generation windows only started at stride multiples, so
+    // the content's trailing bytes were covered by no hash and a complete
+    // copy kept its tail words verbatim. The end-aligned window must close
+    // the tail. The fixture is shaped deterministically: 100 bytes of
+    // filler end with a space at byte 99, so pre-fix coverage stops exactly
+    // at byte 96 (the last stride window end) and the tail after byte 100
+    // survives — the exact gap the blind review reproduced.
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    let mut content = String::new();
+    while content.len() < 100 {
+        content.push_str("aaaa ");
+    }
+    assert_eq!(content.len() % 5, 0);
+    assert!(content.len() >= 100);
+    content.push_str("tailword uniquezz");
+    store
+        .write_user(topic("private", &content), true, None)
+        .unwrap();
+    let sessions = directory.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        sessions.join("01JYZ000000000000000000000AA.md"),
+        format!("# notes\n\n{content}\n"),
+    )
+    .unwrap();
+    store.delete("private").unwrap();
+    store.worker_pass().unwrap();
+    let redacted =
+        std::fs::read_to_string(sessions.join("01JYZ000000000000000000000AA.md")).unwrap();
+    assert!(
+        !redacted.contains("uniquezz"),
+        "the copy tail must not survive verbatim: {redacted}"
+    );
+    assert!(
+        redacted.contains(crate::memory::erasure::REDACTION_MARKER),
+        "the copy is redacted: {redacted}"
+    );
+}
+
+#[test]
+fn spaceless_script_prose_is_not_wholesale_redacted_for_one_copy() {
+    // Regression: word snapping treated an entire CJK note as one word, so
+    // a single embedded verbatim copy redacted the whole file. Spaceless
+    // scripts snap per character instead.
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    // 64+ bytes of CJK so the copy contains generation windows.
+    let content: String = "数据库连接池上限应该保持为三十二个连接而不是默认值".repeat(3);
+    assert!(content.len() >= 64);
+    store
+        .write_user(topic("private", &content), true, None)
+        .unwrap();
+    let sessions = directory.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let unrelated = "会议记录：下周评审发布流程与灰度策略。";
+    let note = format!("{unrelated}{content}");
+    std::fs::write(sessions.join("01JYZ000000000000000000000AA.md"), &note).unwrap();
+    store.delete("private").unwrap();
+    store.worker_pass().unwrap();
+    let redacted =
+        std::fs::read_to_string(sessions.join("01JYZ000000000000000000000AA.md")).unwrap();
+    assert!(
+        redacted.contains(crate::memory::erasure::REDACTION_MARKER),
+        "the verbatim copy is redacted: {redacted}"
+    );
+    assert!(
+        redacted.contains("会议记录"),
+        "unrelated CJK prose must survive: {redacted}"
+    );
+}
+
+#[test]
+fn the_shingle_cap_covers_the_newest_revision_not_the_oldest() {
+    // Regression: deletion shingled revisions in primary-key (oldest-first)
+    // order, so the cap of 2048 was consumed by superseded revisions and the
+    // newest — most quoted — content went uncovered. Two 64 KiB revisions
+    // saturate the cap; the second revision's distinctive head must still be
+    // shingled.
+    let (_temp, directory) = initialized();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    // Varied filler: periodic content has few distinct windows because
+    // stride windows repeat, which would never saturate the cap.
+    let filler = |salt: usize| -> String {
+        let mut content = String::new();
+        let mut index = salt;
+        while content.len() < 65_000 {
+            content.push_str(&format!("w{index:08x} "));
+            index = index.wrapping_mul(1103515245).wrapping_add(12345) & 0x7fffffff;
+        }
+        content.truncate(65_000);
+        content
+    };
+    let first = store
+        .write_user(topic("saturated", &filler(1)), true, None)
+        .unwrap();
+    store
+        .write_user(
+            topic("saturated", &filler(2)),
+            false,
+            Some(&first.updated_at),
+        )
+        .unwrap();
+    store.delete("saturated").unwrap();
+    let staged: i64 = store
+        .connection
+        .query_row("SELECT count(*) FROM memory_erasure_shingles", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(
+        staged >= super::super::erasure::MAX_SHINGLES_PER_MEMORY as i64,
+        "the cap saturates: {staged}"
+    );
+    // The newest revision's windows survive the cap; the oldest's do not.
+    let newest_hashes: std::collections::HashSet<String> =
+        super::super::erasure::shingle_hashes(&filler(2))
+            .into_iter()
+            .collect();
+    let oldest_hashes: std::collections::HashSet<String> =
+        super::super::erasure::shingle_hashes(&filler(1))
+            .into_iter()
+            .collect();
+    let probe = |hashes: &std::collections::HashSet<String>| -> i64 {
+        let mut count = 0;
+        for hash in hashes {
+            let present: i64 = store
+                .connection
+                .query_row(
+                    "SELECT count(*) FROM memory_erasure_shingles WHERE hash=?1",
+                    [hash],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            count += present;
+        }
+        count
+    };
+    // Correct post-fix geometry: the newest revision fits ENTIRELY under
+    // the cap (its window count is below 2048), so it must be covered
+    // completely, and the oldest revision only gets what spills over.
+    // Pre-fix ordering inverted this exactly: the oldest filled the cap
+    // first and the newest survived only as spillover.
+    let newest_covered = probe(&newest_hashes);
+    let oldest_covered = probe(&oldest_hashes);
+    assert!(
+        newest_covered as usize >= newest_hashes.len().saturating_sub(1),
+        "the newest revision is covered completely: {newest_covered} of {}",
+        newest_hashes.len()
+    );
+    assert!(
+        oldest_covered * 4 < newest_covered,
+        "the oldest revision gets spillover only: {oldest_covered} vs {newest_covered}"
+    );
+}

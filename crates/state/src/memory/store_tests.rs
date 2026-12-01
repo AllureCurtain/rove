@@ -670,6 +670,126 @@ fn supersession_is_strict_on_first_application_and_lenient_when_carried() {
 }
 
 #[test]
+fn supersession_first_application_is_strict_even_from_a_disputed_record() {
+    // Regression: strictness used to be computed from the prior revision's
+    // STATUS, so a disputed record's first application leniently skipped —
+    // the edge silently never applied and both conflicting facts ended up
+    // current. Leniency is only for edges ALREADY applied (visible in the
+    // target's own mark), never for lifecycle paths.
+    let (_temp, directory) = initialized();
+    super::super::permissions::set_permissions(&directory, 1, true, true, true, None, None)
+        .unwrap();
+    let mut store = MemoryStore::open(&directory).unwrap();
+    // The challenger enters disputed the honest way: it echoes a memory the
+    // operator then deletes.
+    store
+        .write_user(topic("erased-source", "the echoed arrangement"), true, None)
+        .unwrap();
+    store
+        .propose(
+            temporal_topic(
+                "challenger",
+                "the echoed arrangement",
+                Some("erased-target"),
+                None,
+                None,
+            ),
+            invocation(),
+        )
+        .unwrap();
+    store.delete("erased-source").unwrap();
+    let challenger = store.read("challenger").unwrap().unwrap();
+    assert_eq!(challenger.status, MemoryStatus::Disputed);
+    // First application against a target that does not exist: strict, even
+    // though the record arrives from the disputed path. The confirm writes
+    // amend the echo — the documented way out of a cascade dispute — so
+    // content exclusion is never what decides these writes.
+    assert!(
+        store
+            .write_user(
+                temporal_topic(
+                    "challenger",
+                    "the echoed arrangement, amended",
+                    Some("erased-target"),
+                    None,
+                    None,
+                ),
+                false,
+                Some(&challenger.updated_at),
+            )
+            .is_err(),
+        "a disputed record's first application must fail loudly, not skip"
+    );
+    // First application against an unconfirmed target: strict as well.
+    store
+        .propose(
+            topic("unconfirmed-target", "the target arrangement"),
+            invocation(),
+        )
+        .unwrap();
+    let challenger = store.read("challenger").unwrap().unwrap();
+    assert!(
+        store
+            .write_user(
+                temporal_topic(
+                    "challenger",
+                    "the echoed arrangement, amended",
+                    Some("unconfirmed-target"),
+                    None,
+                    None,
+                ),
+                false,
+                Some(&challenger.updated_at),
+            )
+            .is_err(),
+        "superseding an unconfirmed target fails rather than dropping the edge"
+    );
+    assert!(
+        store
+            .read("unconfirmed-target")
+            .unwrap()
+            .unwrap()
+            .superseded_by
+            .is_none(),
+        "no silent partial application"
+    );
+    // And confirming the target first makes the edge apply — the operator's
+    // remediation path works exactly as the strictness intends.
+    let target = store.read("unconfirmed-target").unwrap().unwrap();
+    store
+        .write_user(
+            topic("unconfirmed-target", "the target arrangement"),
+            false,
+            Some(&target.updated_at),
+        )
+        .unwrap();
+    let challenger = store.read("challenger").unwrap().unwrap();
+    store
+        .write_user(
+            temporal_topic(
+                "challenger",
+                "the echoed arrangement, amended",
+                Some("unconfirmed-target"),
+                None,
+                None,
+            ),
+            false,
+            Some(&challenger.updated_at),
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .read("unconfirmed-target")
+            .unwrap()
+            .unwrap()
+            .superseded_by
+            .as_deref(),
+        Some("challenger"),
+        "first application against a confirmed target applies atomically"
+    );
+}
+
+#[test]
 fn candidate_supersession_defers_until_confirmation() {
     let (_temp, directory) = initialized();
     super::super::permissions::set_permissions(&directory, 1, true, true, true, None, None)
@@ -990,6 +1110,29 @@ fn history_at_resolves_point_in_time_revisions() {
         .unwrap()
         .unwrap();
     assert_eq!(at_end.status, MemoryStatus::Tombstone);
+    // Erasure blanks pre-deletion version payloads BY DESIGN, so a
+    // pre-deletion instant can no longer return the body — but it must not
+    // error either: the revision existed, and the exact question this
+    // feature answers is what memory claimed before a deletion. The answer
+    // is the erased marker: revision identity and interval, no content.
+    let erased = store
+        .history_at("evolving", &first.updated_at)
+        .unwrap()
+        .expect("pre-deletion instants resolve after deletion, not error");
+    assert_eq!(erased.revision, 1);
+    assert!(
+        erased.content.is_empty(),
+        "erased revisions carry no content: {}",
+        erased.content
+    );
+    assert!(
+        erased
+            .status_note
+            .as_deref()
+            .is_some_and(|note| note.contains("erased")),
+        "the marker explains the erasure: {:?}",
+        erased.status_note
+    );
     // Non-timestamps never reach the query.
     assert!(store.history_at("evolving", "not a time").is_err());
 }

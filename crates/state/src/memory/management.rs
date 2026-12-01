@@ -519,6 +519,12 @@ fn memory_status(frontmatter: &BTreeMap<String, String>) -> MemoryStatus {
 }
 
 fn existing_matches_write(existing: &ExistingMemoryTopic, topic: &ManagedMemoryTopicWrite) -> bool {
+    let frontmatter_time = |key: &str| {
+        existing
+            .frontmatter
+            .get(key)
+            .and_then(|value| super::record::canonical_valid_time(value))
+    };
     existing.frontmatter.get("title") == Some(&topic.title)
         && existing
             .frontmatter
@@ -540,6 +546,17 @@ fn existing_matches_write(existing: &ExistingMemoryTopic, topic: &ManagedMemoryT
             .unwrap_or_default()
             == topic.description
         && existing.body == topic.content
+        // Temporal fields participate in the equality check: a write that
+        // only edits a valid-time bound or the supersession claim must not
+        // collapse into a silent no-op — losing the claim is exactly the
+        // legacy degradation this comparison exists to prevent.
+        && existing
+            .frontmatter
+            .get("supersedes")
+            .filter(|slug| is_valid_memory_topic_slug(slug))
+            == topic.supersedes.as_ref()
+        && frontmatter_time("valid_from") == topic.valid_from
+        && frontmatter_time("valid_until") == topic.valid_until
 }
 
 fn render_topic_document(
@@ -551,8 +568,23 @@ fn render_topic_document(
     let provenance = source_ref
         .map(|value| format!("source_ref: {value}\n"))
         .unwrap_or_default();
+    let supersedes = topic
+        .supersedes
+        .as_ref()
+        .map(|value| format!("supersedes: {value}\n"))
+        .unwrap_or_default();
+    let valid_from = topic
+        .valid_from
+        .as_ref()
+        .map(|value| format!("valid_from: {value}\n"))
+        .unwrap_or_default();
+    let valid_until = topic
+        .valid_until
+        .as_ref()
+        .map(|value| format!("valid_until: {value}\n"))
+        .unwrap_or_default();
     format!(
-        "---\ntitle: {}\ntype: {}\nscope: {}\nsource: product_settings\nsource_kind: user_explicit\n{provenance}status: confirmed\nconfidence: {:.2}\ndescription: {}\ncreated_at: {created_at}\nupdated_at: {updated_at}\n---\n{}",
+        "---\ntitle: {}\ntype: {}\nscope: {}\nsource: product_settings\nsource_kind: user_explicit\n{provenance}status: confirmed\nconfidence: {:.2}\ndescription: {}\n{supersedes}{valid_from}{valid_until}created_at: {created_at}\nupdated_at: {updated_at}\n---\n{}",
         topic.title,
         topic.memory_type.as_str(),
         topic.scope.as_str(),
