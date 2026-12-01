@@ -3,7 +3,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use super::store;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 6;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 7;
 const APPLICATION_ID: i64 = 0x524d454d;
 
 pub(super) fn verify(connection: &Connection) -> std::io::Result<()> {
@@ -219,6 +219,33 @@ pub(super) fn migrate(connection: &mut Connection) -> std::io::Result<()> {
             .map_err(store::database_error)?;
         }
         tx.pragma_update(None, "user_version", 6)
+            .map_err(store::database_error)?;
+    }
+    if version < 7 {
+        // Temporal facts and prose-derivation erasure. Valid-time bounds and
+        // the supersession relation live in the record payload and are
+        // filtered through json_extract: the catalog is bounded to 4096
+        // topics, so a redundant denormalized column (and the payload/column
+        // consistency machinery it would need) buys nothing. Supersession is
+        // orthogonal to admission status — a record can be confirmed AND
+        // superseded — so no table rebuild extends the status CHECK.
+        //
+        // `memory_erasure_shingles` holds hashes of the deleted content's
+        // distinctive fragments, written in the same transaction as the
+        // tombstone. The erasure worker scans prose derivations (session
+        // notes and summaries) for matching spans and redacts them in place.
+        // Hashes, never content: the table itself must not become a copy of
+        // what erasure removes.
+        tx.execute_batch(
+            "CREATE TABLE memory_erasure_shingles (
+                memory_id TEXT NOT NULL REFERENCES memory_records(id),
+                position INTEGER NOT NULL CHECK(position >= 0),
+                hash TEXT NOT NULL CHECK(length(hash) = 64),
+                PRIMARY KEY(memory_id, position)
+             ) WITHOUT ROWID;",
+        )
+        .map_err(store::database_error)?;
+        tx.pragma_update(None, "user_version", 7)
             .map_err(store::database_error)?;
     }
     tx.commit().map_err(store::database_error)

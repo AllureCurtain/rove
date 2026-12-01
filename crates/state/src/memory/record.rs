@@ -26,8 +26,64 @@ pub struct MemoryRecord {
     pub source_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence_links: Vec<MemoryEvidenceLink>,
+    /// Slug of the fact this record replaces, when the write claimed one.
+    /// Model-proposed links are claims: the supersession applies only when an
+    /// operator confirmation carries the link through `write_user`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes: Option<String>,
+    /// Slug of the confirmed successor, set exactly once by the supersession
+    /// transaction and never cleared: deleting the successor must not revive
+    /// an outdated fact. System-managed; carried across the record's own
+    /// revisions independently of write input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+    /// Start of the fact's valid-time interval, canonical RFC3339 UTC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_from: Option<String>,
+    /// End of the fact's valid-time interval; current-fact surfaces exclude
+    /// the record once this instant passes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<String>,
+    /// Machine-authored explanation of the current status, set when the
+    /// system itself changes state (derivation-cascade disputes). Operator
+    /// and model writes never carry it, so the next write clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_note: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+/// Canonicalize one operator- or model-supplied valid-time bound. SQL filters
+/// compare valid-time lexicographically, which is only sound when every stored
+/// value shares one fixed-width format: UTC, microseconds, `Z` suffix.
+pub fn canonical_valid_time(raw: &str) -> Option<String> {
+    let parsed = chrono::DateTime::parse_from_rfc3339(raw).ok()?;
+    Some(
+        parsed
+            .with_timezone(&chrono::Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+    )
+}
+
+fn valid_temporal_field(value: &Option<String>) -> bool {
+    match value {
+        None => true,
+        Some(raw) => canonical_valid_time(raw).as_deref() == Some(raw.as_str()),
+    }
+}
+
+fn temporal_bounds_inverted(valid_from: &Option<String>, valid_until: &Option<String>) -> bool {
+    match (valid_from, valid_until) {
+        (Some(from), Some(until)) => from >= until,
+        _ => false,
+    }
+}
+
+fn valid_slug_field(value: &Option<String>) -> bool {
+    match value {
+        None => true,
+        Some(slug) => management::is_valid_memory_topic_slug(slug),
+    }
 }
 
 impl MemoryRecord {
@@ -67,6 +123,17 @@ impl MemoryRecord {
                 .windows(2)
                 .any(|links| links[0] >= links[1])
             || (self.status == MemoryStatus::Tombstone && !self.evidence_links.is_empty())
+            || !valid_temporal_field(&self.valid_from)
+            || !valid_temporal_field(&self.valid_until)
+            || temporal_bounds_inverted(&self.valid_from, &self.valid_until)
+            || !valid_slug_field(&self.supersedes)
+            || !valid_slug_field(&self.superseded_by)
+            || self.supersedes.as_deref() == Some(self.slug.as_str())
+            || self.superseded_by.as_deref() == Some(self.slug.as_str())
+            || self
+                .status_note
+                .as_ref()
+                .is_some_and(|note| !single_line(note, 512))
         {
             return Err(Error::new(
                 ErrorKind::InvalidData,
@@ -97,8 +164,18 @@ impl MemoryRecord {
                 serde_json::to_string(&self.evidence_links).expect("serializable evidence links")
             )
         };
+        let temporal = [
+            ("supersedes", &self.supersedes),
+            ("superseded_by", &self.superseded_by),
+            ("valid_from", &self.valid_from),
+            ("valid_until", &self.valid_until),
+            ("status_note", &self.status_note),
+        ]
+        .iter()
+        .filter_map(|(key, value)| value.as_ref().map(|value| format!("{key}: {value}\n")))
+        .collect::<String>();
         format!(
-            "---\ntitle: {}\ntype: {}\nscope: {}\nsource: {}\nsource_kind: {}\n{source_ref}{evidence}status: {}\nconfidence: {:.2}\ndescription: {}\nmemory_id: {}\nrevision: {}\ncreated_at: {}\nupdated_at: {}\n---\n{}",
+            "---\ntitle: {}\ntype: {}\nscope: {}\nsource: {}\nsource_kind: {}\n{source_ref}{evidence}status: {}\nconfidence: {:.2}\ndescription: {}\nmemory_id: {}\nrevision: {}\n{temporal}created_at: {}\nupdated_at: {}\n---\n{}",
             self.title,
             self.memory_type.as_str(),
             self.scope.as_str(),

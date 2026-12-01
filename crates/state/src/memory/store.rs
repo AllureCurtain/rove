@@ -558,6 +558,11 @@ impl MemoryStore {
                 ));
             }
         }
+        if record.status == MemoryStatus::Confirmed
+            && let Some(target_slug) = record.supersedes.clone()
+        {
+            apply_supersession(&tx, &record, &target_slug)?;
+        }
         tx.execute(
             "UPDATE memory_versions SET replaced_at=?2 WHERE memory_id=?1 AND replaced_at IS NULL",
             params![record.id, record.updated_at],
@@ -1107,6 +1112,85 @@ fn import_records(directory: &Path) -> std::io::Result<Vec<(PathBuf, String, Mem
     Ok(records)
 }
 
+/// Apply one confirmed supersession inside the writer's own commit
+/// transaction: the target gains exactly one new revision whose only change is
+/// `superseded_by`, so current-fact surfaces exclude it from the same instant
+/// the successor exists — and forever after, because the marker is carried
+/// across the target's revisions independently of any write input and survives
+/// the successor's deletion.
+///
+/// Strictness depends on where the edge is in its lifecycle. The first
+/// application — a direct write introducing the edge, or the confirmation of a
+/// candidate that proposed it — must apply or fail loudly: silently dropping
+/// the edge there would mute an explicit claim. Edges merely carried forward
+/// by later metadata edits of the confirmed successor are inert when the
+/// target has become unusable, so a vanished target cannot freeze every future
+/// edit of the successor.
+fn apply_supersession(
+    tx: &rusqlite::Transaction<'_>,
+    record: &MemoryRecord,
+    target_slug: &str,
+) -> std::io::Result<()> {
+    let payload: Option<String> = tx
+        .query_row(
+            "SELECT payload FROM memory_records WHERE slug=?1",
+            [target_slug],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(database_error)?;
+    let prior: Option<MemoryRecord> = if record.revision > 1 {
+        tx.query_row(
+            "SELECT payload FROM memory_versions WHERE memory_id=?1 AND revision=?2",
+            rusqlite::params![record.id, record.revision - 1],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(database_error)?
+        .map(|payload| decode_record(&payload))
+        .transpose()?
+    } else {
+        None
+    };
+    let edge_is_new = prior
+        .as_ref()
+        .and_then(|prior| prior.supersedes.as_deref())
+        != Some(target_slug);
+    let activation = prior
+        .as_ref()
+        .map(|prior| prior.status == MemoryStatus::Candidate)
+        .unwrap_or(true);
+    let strict = edge_is_new || activation;
+    let unusable = || {
+        Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "supersession target is missing, deleted, superseded, or itself unconfirmed",
+        ))
+    };
+    let Some(payload) = payload else {
+        return if strict { unusable() } else { Ok(()) };
+    };
+    let mut target = decode_record(&payload)?;
+    if target.superseded_by.as_deref() == Some(record.slug.as_str()) {
+        // Already applied (retry, or a carried edge): nothing to do.
+        return Ok(());
+    }
+    if target.status != MemoryStatus::Confirmed && target.status != MemoryStatus::Disputed
+        || target.superseded_by.is_some()
+    {
+        return if strict { unusable() } else { Ok(()) };
+    }
+    target.revision += 1;
+    target.updated_at = next_timestamp(Some(&target));
+    target.superseded_by = Some(record.slug.clone());
+    tx.execute(
+        "UPDATE memory_versions SET replaced_at=?2 WHERE memory_id=?1 AND replaced_at IS NULL",
+        params![target.id, target.updated_at],
+    )
+    .map_err(database_error)?;
+    insert_record(tx, &target)
+}
+
 fn insert_record(tx: &rusqlite::Transaction<'_>, record: &MemoryRecord) -> std::io::Result<()> {
     let payload = serde_json::to_string(record)
         .map_err(|_| Error::new(ErrorKind::InvalidData, "memory record serialization failed"))?;
@@ -1196,6 +1280,17 @@ fn record_from_write(
         source_kind,
         source_ref,
         evidence_links: Vec::new(),
+        supersedes: topic.supersedes,
+        // superseded_by is system-managed evidence that a confirmed successor
+        // exists. It is set exactly once by the supersession transaction and
+        // carried across this record's own revisions independently of write
+        // input, so deleting or editing the successor never revives the fact.
+        superseded_by: existing.and_then(|record| record.superseded_by.clone()),
+        valid_from: topic.valid_from,
+        valid_until: topic.valid_until,
+        // Machine-authored status explanations describe a state the write
+        // itself replaces; the next write never carries one forward.
+        status_note: None,
     }
 }
 
@@ -1217,6 +1312,9 @@ fn same_topic(record: &MemoryRecord, topic: &ManagedMemoryTopicWrite) -> bool {
         && (record.confidence - topic.confidence).abs() < 0.005
         && record.description == topic.description
         && record.content == topic.content
+        && record.supersedes == topic.supersedes
+        && record.valid_from == topic.valid_from
+        && record.valid_until == topic.valid_until
 }
 
 fn decode_record(payload: &str) -> std::io::Result<MemoryRecord> {

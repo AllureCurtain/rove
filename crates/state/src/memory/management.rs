@@ -85,6 +85,14 @@ pub struct ManagedMemoryTopicWrite {
     pub confidence: f32,
     pub description: String,
     pub content: String,
+    /// Slug of the fact this write supersedes, when the writer claims one.
+    /// Candidate proposals only record the claim; the supersession applies
+    /// when an operator confirmation writes the record as confirmed.
+    pub supersedes: Option<String>,
+    /// Valid-time interval bounds in canonical RFC3339 UTC form
+    /// (microseconds, `Z` suffix). Absent means the fact is not time-bounded.
+    pub valid_from: Option<String>,
+    pub valid_until: Option<String>,
 }
 
 /// Normalize a user-supplied topic name into the slug the memory tools store
@@ -396,6 +404,26 @@ pub(crate) fn validate_memory_topic_write(topic: &ManagedMemoryTopicWrite) -> st
         || topic.content.trim().is_empty()
     {
         return Err(invalid_input("invalid memory topic content"));
+    }
+    // Valid-time bounds must arrive already canonicalized: SQL filters
+    // compare them lexicographically, which only matches temporal order in
+    // the fixed-width UTC microsecond form.
+    for bound in [&topic.valid_from, &topic.valid_until].into_iter().flatten() {
+        if super::record::canonical_valid_time(bound).as_deref() != Some(bound.as_str()) {
+            return Err(invalid_input(
+                "memory valid-time bounds must be canonical RFC3339 UTC timestamps",
+            ));
+        }
+    }
+    if let (Some(from), Some(until)) = (&topic.valid_from, &topic.valid_until)
+        && from >= until
+    {
+        return Err(invalid_input("memory valid-time interval is empty or inverted"));
+    }
+    if let Some(supersedes) = &topic.supersedes
+        && (!is_valid_memory_topic_slug(supersedes) || *supersedes == topic.slug)
+    {
+        return Err(invalid_input("invalid memory supersession target"));
     }
     Ok(())
 }
