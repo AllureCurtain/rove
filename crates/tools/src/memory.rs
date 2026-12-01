@@ -14,7 +14,7 @@ use rove_core::{Tool, ToolContext, ToolError, ToolOutput};
 use rove_state::memory::admission::{MemorySourceKind, MemoryStatus};
 use rove_state::memory::durable::{
     MemoryScope, MemoryType, RecallOptions, ScopeVisibility, parse_frontmatter,
-    read_topic_for_model_sync, recall_with_candidates_from_dir_sync,
+    recall_with_candidates_from_dir_sync,
 };
 use rove_state::memory::evidence::{MAX_EVIDENCE_LINKS, MemoryEvidenceInput};
 use rove_state::memory::management::ManagedMemoryTopicWrite;
@@ -193,7 +193,18 @@ impl Tool for SaveMemoryTool {
             None
         };
 
-        let memory_dir = memory_dir(ctx)?;
+        let services = runtime_tool_services(ctx)?;
+        let memory_dir = if scope == MemoryScope::Global {
+            services
+                .memory_paths
+                .user_durable_dir
+                .clone()
+                .ok_or_else(|| ToolError::InvalidInput {
+                    reason: "global-scoped memory requires a resolved user data root".to_string(),
+                })?
+        } else {
+            services.memory_paths.durable_dir.clone()
+        };
         let evidence = match args.get("evidence") {
             None => None,
             Some(value) => {
@@ -215,7 +226,11 @@ impl Tool for SaveMemoryTool {
         let now = Utc::now().to_rfc3339();
         let saved_slug = slug.clone();
         let source_ref = format!("tool_call:{}", ctx.call_id);
+        let initialize_user_store = scope == MemoryScope::Global;
         tokio::task::spawn_blocking(move || {
+            if initialize_user_store && !store::sqlite_memory_enabled(&memory_dir)? {
+                rove_state::memory::store::migrate_memory(&memory_dir, true)?;
+            }
             save_memory_topic_sync(
                 &memory_dir,
                 MemoryTopicWrite {
@@ -335,11 +350,18 @@ impl Tool for ReadMemoryTopicTool {
     async fn execute(&self, args: Value, ctx: &ToolContext<'_>) -> Result<ToolOutput, ToolError> {
         let raw_name = required_string(&args, "name")?;
         let slug = normalize_topic(raw_name)?;
-        let memory_dir = memory_dir(ctx)?;
+        let services = runtime_tool_services(ctx)?;
+        let memory_dir = services.memory_paths.durable_dir.clone();
+        let user_dir = services.memory_paths.user_durable_dir.clone();
         let visibility = memory_visibility(ctx);
         let requested_slug = slug.clone();
         let content = tokio::task::spawn_blocking(move || {
-            read_topic_for_model_sync(&memory_dir, &requested_slug, &visibility)
+            rove_state::memory::durable::read_topic_with_user_fallback_sync(
+                &memory_dir,
+                &requested_slug,
+                &visibility,
+                user_dir.as_deref(),
+            )
         })
         .await
         .map_err(memory_task_failed)?
@@ -414,7 +436,9 @@ impl Tool for SearchMemoryTool {
                     reason: "memory search limit must be an integer from 1 to 20".to_string(),
                 })?,
         };
-        let memory_dir = memory_dir(ctx)?;
+        let services = runtime_tool_services(ctx)?;
+        let memory_dir = services.memory_paths.durable_dir.clone();
+        let user_dir = services.memory_paths.user_durable_dir.clone();
         let visibility = memory_visibility(ctx);
         let hits = tokio::task::spawn_blocking(move || {
             recall_with_candidates_from_dir_sync(
@@ -424,6 +448,7 @@ impl Tool for SearchMemoryTool {
                     type_filter: None,
                     limit,
                     visibility,
+                    user_memory_dir: user_dir,
                 },
             )
         })

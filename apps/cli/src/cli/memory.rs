@@ -10,7 +10,12 @@ use rove_state::memory::{management, permissions};
 
 use super::args::MemoryCommand;
 
-pub fn run(cwd: Option<String>, trust_project: bool, command: MemoryCommand) -> anyhow::Result<()> {
+pub fn run(
+    cwd: Option<String>,
+    trust_project: bool,
+    command: MemoryCommand,
+    user: bool,
+) -> anyhow::Result<()> {
     let cwd = cwd.map(PathBuf::from).unwrap_or(std::env::current_dir()?);
     let mut workspace = Workspace::detect(&cwd)?;
     let config = AppConfig::load(
@@ -23,7 +28,17 @@ pub fn run(cwd: Option<String>, trust_project: bool, command: MemoryCommand) -> 
     // State and memory live under the contract layout: rebase the workspace
     // exactly like runtime sessions do, or scans read an empty legacy index.
     workspace.state_dir = config.state_dir();
-    let directory = resolved_directory(&workspace, &config)?;
+    let directory = if user {
+        // The user-level store is shared across every workspace and lives at
+        // the user data root by construction — deliberately outside any
+        // workspace boundary, which the workspace resolution below enforces
+        // the opposite of.
+        config.user_memory_durable_dir().ok_or_else(|| {
+            anyhow::anyhow!("the user-level memory directory could not be resolved on this host")
+        })?
+    } else {
+        resolved_directory(&workspace, &config)?
+    };
     let report = match command {
         MemoryCommand::Provenance {
             topic,
@@ -95,20 +110,35 @@ pub fn run(cwd: Option<String>, trust_project: bool, command: MemoryCommand) -> 
                 let report = store.worker_pass()?;
                 (redriven, report)
             };
-            let index = rove_state::state::index::StateIndex::new(&workspace.state_dir);
-            let extraction = rove_app_bootstrap::memory_extraction::run_extraction_cycle(
-                &directory, &workspace, &index, &config,
-            )?;
-            let store = MemoryStore::open(&directory)?;
-            serde_json::json!({
-                "pass": report,
-                "redriven_dead": redriven,
-                "extraction": extraction.pass,
-                "extraction_scan": extraction.scan,
-                "extraction_model_unavailable": extraction.model_unavailable,
-                "queue": store.worker_status()?,
-                "status": store.status()?,
-            })
+            if user {
+                // Extraction scans this workspace's sessions into this
+                // workspace's candidates; it is never a user-store operation.
+                // The user-store pass drains its erasure jobs only.
+                let store = MemoryStore::open(&directory)?;
+                serde_json::json!({
+                    "pass": report,
+                    "redriven_dead": redriven,
+                    "extraction": serde_json::Value::Null,
+                    "extraction_note": "extraction is workspace-scoped and never targets the user store",
+                    "queue": store.worker_status()?,
+                    "status": store.status()?,
+                })
+            } else {
+                let index = rove_state::state::index::StateIndex::new(&workspace.state_dir);
+                let extraction = rove_app_bootstrap::memory_extraction::run_extraction_cycle(
+                    &directory, &workspace, &index, &config,
+                )?;
+                let store = MemoryStore::open(&directory)?;
+                serde_json::json!({
+                    "pass": report,
+                    "redriven_dead": redriven,
+                    "extraction": extraction.pass,
+                    "extraction_scan": extraction.scan,
+                    "extraction_model_unavailable": extraction.model_unavailable,
+                    "queue": store.worker_status()?,
+                    "status": store.status()?,
+                })
+            }
         }
     };
     println!("{}", serde_json::to_string_pretty(&report)?);

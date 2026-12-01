@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -203,6 +203,10 @@ pub struct RecallOptions {
     /// Scope visibility enforced at candidate selection. The default
     /// (no identities) sees only project- and global-scope records.
     pub visibility: ScopeVisibility,
+    /// The user-level store to compose after workspace hits, when the host
+    /// resolved one. Consumed only by the composing recall layer —
+    /// `MemoryStore::search` itself is always store-local.
+    pub user_memory_dir: Option<std::path::PathBuf>,
 }
 
 // ── Public API ────────────────────────────────────────────────────────
@@ -272,12 +276,14 @@ pub fn recall_durable_memory_sync(
     query: &str,
     limit: usize,
     visibility: ScopeVisibility,
+    user_memory_dir: Option<PathBuf>,
 ) -> std::io::Result<Option<String>> {
     recall_durable_memory_from_dir_sync(
         &workspace.state_dir.join("memory"),
         query,
         limit,
         visibility,
+        user_memory_dir,
     )
 }
 
@@ -305,6 +311,7 @@ pub fn recall_durable_memory_from_dir_sync(
     query: &str,
     limit: usize,
     visibility: ScopeVisibility,
+    user_memory_dir: Option<PathBuf>,
 ) -> std::io::Result<Option<String>> {
     let query: String = sanitize_automatic_recall_query(query);
     let hits = recall_with_scores_from_dir_sync(
@@ -314,6 +321,7 @@ pub fn recall_durable_memory_from_dir_sync(
             limit,
             type_filter: None,
             visibility,
+            user_memory_dir,
         },
     )?;
     if hits.is_empty() {
@@ -384,7 +392,14 @@ fn recall_with_policy_from_dir_sync(
 ) -> std::io::Result<Vec<RecallHit>> {
     let _guard = management_guard()?;
     if store::sqlite_memory_enabled(memory_dir)? {
-        return MemoryStore::open(memory_dir)?.search(query, opts, include_unconfirmed);
+        let workspace_opts = RecallOptions {
+            user_memory_dir: None,
+            ..opts.clone()
+        };
+        let mut hits =
+            MemoryStore::open(memory_dir)?.search(query, workspace_opts, include_unconfirmed)?;
+        compose_user_store_hits(&mut hits, query, &opts, include_unconfirmed);
+        return Ok(hits);
     }
     recover_interrupted_topic_replacements(memory_dir)?;
     let limit = if opts.limit == 0 {
@@ -551,7 +566,7 @@ fn recall_with_policy_from_dir_sync(
             .then_with(|| a_entry.slug.cmp(&b_entry.slug))
     });
 
-    let hits: Vec<RecallHit> = scored
+    let mut hits: Vec<RecallHit> = scored
         .into_iter()
         .take(limit)
         .map(|(score, entry, snippet)| RecallHit {
@@ -566,7 +581,67 @@ fn recall_with_policy_from_dir_sync(
             snippet,
         })
         .collect();
+    compose_user_store_hits(&mut hits, query, &opts, include_unconfirmed);
     Ok(hits)
+}
+
+/// Append user-store hits after workspace hits within the shared limit.
+///
+/// Composition rules, all deliberate:
+/// - workspace hits first, user hits second, never score-interleaved — two
+///   independent BM25/IDF corpora produce incomparable scores, and scope
+///   dominates relevance: a fact about this workspace outranks a
+///   generalization at equal textual relevance;
+/// - workspace shadows by slug: a slug present in both stores appears once,
+///   as the workspace record (the narrower scope wins conflicts);
+/// - the user store is SQLite-only: a legacy or missing user directory
+///   composes nothing, and a denied user-store recall grant silently yields
+///   no user hits — that silence IS the revocation. Other user-store errors
+///   degrade fail-open to workspace-only recall, consistent with the
+///   subsystem's enforcement posture.
+fn compose_user_store_hits(
+    hits: &mut Vec<RecallHit>,
+    query: &str,
+    opts: &RecallOptions,
+    include_unconfirmed: bool,
+) {
+    let Some(user_dir) = opts.user_memory_dir.as_ref() else {
+        return;
+    };
+    let limit = if opts.limit == 0 {
+        8
+    } else {
+        opts.limit.min(200)
+    };
+    if hits.len() >= limit {
+        return;
+    }
+    let enabled = match store::sqlite_memory_enabled(user_dir) {
+        Ok(enabled) => enabled,
+        Err(_) => return,
+    };
+    if !enabled {
+        return;
+    }
+    let user_opts = RecallOptions {
+        user_memory_dir: None,
+        ..opts.clone()
+    };
+    let user_hits = MemoryStore::open(user_dir)
+        .and_then(|store| store.search(query, user_opts, include_unconfirmed));
+    let Ok(user_hits) = user_hits else {
+        return;
+    };
+    let mut taken: std::collections::HashSet<String> =
+        hits.iter().map(|hit| hit.slug.clone()).collect();
+    for hit in user_hits {
+        if hits.len() >= limit {
+            break;
+        }
+        if taken.insert(hit.slug.clone()) {
+            hits.push(hit);
+        }
+    }
 }
 
 /// List all topics in the memory index with their metadata.
@@ -645,6 +720,54 @@ pub fn read_topic_for_model_sync(
 }
 
 fn read_topic_with_purpose_sync(
+    memory_dir: &Path,
+    slug: &str,
+    purpose: Option<MemoryPurpose>,
+    visibility: &ScopeVisibility,
+) -> std::io::Result<Option<String>> {
+    read_topic_in_store_sync(memory_dir, slug, purpose, visibility)
+}
+
+/// Read through the workspace store with user-store fallback: global-scoped
+/// writes land in the user store, so a read that stopped at the workspace
+/// would make them unreachable. The workspace shadows by slug — the
+/// narrower scope wins conflicts — and visibility applies identically in
+/// both stores. A denied user-store retrieval grant degrades to absent,
+/// which is the revocation outcome, not an error the model should see.
+pub fn read_topic_with_user_fallback_sync(
+    memory_dir: &Path,
+    slug: &str,
+    visibility: &ScopeVisibility,
+    user_memory_dir: Option<&Path>,
+) -> std::io::Result<Option<String>> {
+    if let Some(document) = read_topic_with_purpose_sync(
+        memory_dir,
+        slug,
+        Some(MemoryPurpose::ToolRetrieval),
+        visibility,
+    )? {
+        return Ok(Some(document));
+    }
+    let Some(user_dir) = user_memory_dir else {
+        return Ok(None);
+    };
+    if !store::sqlite_memory_enabled(user_dir)? {
+        return Ok(None);
+    }
+    match read_topic_in_store_sync(
+        user_dir,
+        slug,
+        Some(MemoryPurpose::ToolRetrieval),
+        visibility,
+    ) {
+        Ok(document) => Ok(document),
+        // Grant denial or store trouble reads as absent: revocation is
+        // silent by design, and the workspace copy already had its say.
+        Err(_) => Ok(None),
+    }
+}
+
+fn read_topic_in_store_sync(
     memory_dir: &Path,
     slug: &str,
     purpose: Option<MemoryPurpose>,
@@ -1145,6 +1268,7 @@ mod tests {
                 limit: 8,
                 type_filter: None,
                 visibility: Default::default(),
+                user_memory_dir: None,
             },
         )
         .unwrap();
@@ -1171,6 +1295,7 @@ mod tests {
                 limit: 8,
                 type_filter: None,
                 visibility: Default::default(),
+                user_memory_dir: None,
             },
         )
         .unwrap();
@@ -1196,6 +1321,7 @@ mod tests {
                 limit: 8,
                 type_filter: None,
                 visibility: Default::default(),
+                user_memory_dir: None,
             },
         )
         .unwrap();
@@ -1252,6 +1378,7 @@ mod tests {
                 limit: 8,
                 type_filter: None,
                 visibility: Default::default(),
+                user_memory_dir: None,
             },
         )
         .unwrap();
@@ -1296,6 +1423,7 @@ mod tests {
                 limit: 8,
                 type_filter: Some(MemoryType::User),
                 visibility: Default::default(),
+                user_memory_dir: None,
             },
         )
         .unwrap();
@@ -1339,6 +1467,7 @@ mod tests {
                 limit: 8,
                 type_filter: None,
                 visibility: Default::default(),
+                user_memory_dir: None,
             },
         )
         .unwrap();
@@ -1370,6 +1499,7 @@ mod tests {
                 limit: 8,
                 type_filter: None,
                 visibility: Default::default(),
+                user_memory_dir: None,
             },
         )
         .unwrap();
@@ -1403,6 +1533,7 @@ mod tests {
             limit: 8,
             type_filter: None,
             visibility: Default::default(),
+            user_memory_dir: None,
         };
 
         let prompt_hits =
@@ -1462,7 +1593,7 @@ mod tests {
         write_index(&dir, &[("test-entry", "Test Entry", "project")]);
 
         let result =
-            recall_durable_memory_from_dir_sync(&dir, "test content", 8, Default::default())
+            recall_durable_memory_from_dir_sync(&dir, "test content", 8, Default::default(), None)
                 .unwrap();
         assert!(result.is_some());
         let text = result.unwrap();
@@ -1483,6 +1614,7 @@ mod tests {
                 limit: 8,
                 type_filter: None,
                 visibility: Default::default(),
+                user_memory_dir: None,
             },
         )
         .unwrap();
@@ -1535,6 +1667,7 @@ mod tests {
                 limit: 8,
                 type_filter: None,
                 visibility: Default::default(),
+                user_memory_dir: None,
             },
         )
         .unwrap();

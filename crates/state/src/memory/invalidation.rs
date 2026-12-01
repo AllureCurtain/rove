@@ -33,7 +33,7 @@ use super::store::{self, MemoryStore};
 /// A change detector for the memory backend. Compared by equality across
 /// turns; any difference triggers exactly one snapshot refresh.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MemoryProbeToken {
+pub enum WorkspaceProbe {
     /// No memory backend exists at all (no SQLite authority, no topics).
     Absent,
     /// The SQLite authority's mutation epoch.
@@ -46,6 +46,17 @@ pub enum MemoryProbeToken {
         dir_stamp: Option<(u64, u64)>,
         index_stamp: Option<(u64, u64)>,
     },
+}
+
+/// A change detector for the memory backend pair. Compared by equality
+/// across turns; any difference in either half triggers exactly one snapshot
+/// refresh. The user epoch is orthogonal to the workspace backend shape: a
+/// legacy workspace with an initialized user store must still refresh when
+/// user memory changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryProbeToken {
+    pub workspace: WorkspaceProbe,
+    pub user_epoch: Option<u64>,
 }
 
 fn stamp(path: &Path) -> Option<(u64, u64)> {
@@ -61,18 +72,40 @@ fn stamp(path: &Path) -> Option<(u64, u64)> {
 /// Cheaply fingerprint the memory backend for one workspace. Errors are
 /// reported to the caller, which decides whether to skip the turn — the probe
 /// itself never guesses.
-pub fn probe_memory_backend(memory_dir: &Path) -> std::io::Result<MemoryProbeToken> {
-    if store::sqlite_memory_enabled(memory_dir)? {
-        return probe_sqlite_epoch(memory_dir);
-    }
-    let dir_stamp = stamp(&memory_dir.join("topics"));
-    let index_stamp = stamp(&memory_dir.join("MEMORY.md"));
-    if dir_stamp.is_none() && index_stamp.is_none() {
-        return Ok(MemoryProbeToken::Absent);
-    }
-    Ok(MemoryProbeToken::Legacy {
-        dir_stamp,
-        index_stamp,
+pub fn probe_memory_backend(
+    memory_dir: &Path,
+    user_memory_dir: Option<&Path>,
+) -> std::io::Result<MemoryProbeToken> {
+    let workspace = if store::sqlite_memory_enabled(memory_dir)? {
+        probe_sqlite_epoch(memory_dir)?
+    } else {
+        let dir_stamp = stamp(&memory_dir.join("topics"));
+        let index_stamp = stamp(&memory_dir.join("MEMORY.md"));
+        if dir_stamp.is_none() && index_stamp.is_none() {
+            WorkspaceProbe::Absent
+        } else {
+            WorkspaceProbe::Legacy {
+                dir_stamp,
+                index_stamp,
+            }
+        }
+    };
+    // The user store participates only when it exists as a SQLite authority:
+    // revoking or editing user memory must refresh in-flight prompts exactly
+    // like workspace memory, and a store that was never initialized probes
+    // as nothing rather than an error.
+    let user_epoch = match user_memory_dir {
+        Some(user_dir) if store::sqlite_memory_enabled(user_dir)? => {
+            match probe_sqlite_epoch(user_dir)? {
+                WorkspaceProbe::Sqlite(epoch) => Some(epoch),
+                WorkspaceProbe::Absent | WorkspaceProbe::Legacy { .. } => None,
+            }
+        }
+        _ => None,
+    };
+    Ok(MemoryProbeToken {
+        workspace,
+        user_epoch,
     })
 }
 
@@ -80,7 +113,7 @@ pub fn probe_memory_backend(memory_dir: &Path) -> std::io::Result<MemoryProbeTok
 /// takes the cross-process memory barrier: it is a pure reader, so SQLite's
 /// own page-level consistency is sufficient, and a contending migration or
 /// commit surfaces as a probe error for one turn rather than a stall.
-fn probe_sqlite_epoch(memory_dir: &Path) -> std::io::Result<MemoryProbeToken> {
+fn probe_sqlite_epoch(memory_dir: &Path) -> std::io::Result<WorkspaceProbe> {
     let path = memory_dir.join("memory.sqlite");
     let connection = rusqlite::Connection::open_with_flags(
         &path,
@@ -97,7 +130,7 @@ fn probe_sqlite_epoch(memory_dir: &Path) -> std::io::Result<MemoryProbeToken> {
             |row| row.get(0),
         )
         .map_err(store::database_error)?;
-    Ok(MemoryProbeToken::Sqlite(epoch))
+    Ok(WorkspaceProbe::Sqlite(epoch))
 }
 
 /// The authoritative memory state the prompt projection needs, captured once
@@ -161,6 +194,7 @@ pub fn capture_memory_snapshot(
     query: &str,
     recall_limit: usize,
     visibility: &durable::ScopeVisibility,
+    user_memory_dir: Option<&Path>,
 ) -> std::io::Result<MemorySnapshot> {
     // The refresh must hit the same terms the run-start recall hit: store
     // search rejects control characters and over-long input, while the run
@@ -168,10 +202,117 @@ pub fn capture_memory_snapshot(
     // (or worse, diverge) on every ordinary multiline prompt.
     let query = durable::sanitize_automatic_recall_query(query);
     let query = query.as_str();
-    if store::sqlite_memory_enabled(memory_dir)? {
-        return capture_sqlite_snapshot(memory_dir, query, recall_limit, visibility);
+    let mut snapshot = if store::sqlite_memory_enabled(memory_dir)? {
+        capture_sqlite_snapshot(memory_dir, query, recall_limit, visibility)?
+    } else {
+        capture_legacy_snapshot(memory_dir, query, recall_limit, visibility)?
+    };
+    compose_user_store_snapshot(
+        &mut snapshot,
+        user_memory_dir,
+        query,
+        recall_limit,
+        visibility,
+    );
+    Ok(snapshot)
+}
+
+/// Merge the user store into a captured snapshot under the same rules the
+/// recall layer composes hits: workspace shadows by slug, grants intersect
+/// (the user store is the global revocation point), and user hits append
+/// after workspace hits within the shared limit. Capture-time composition
+/// degrades fail-open to the workspace snapshot alone — except grant
+/// denial, which is silent by design because it IS the revocation.
+fn compose_user_store_snapshot(
+    snapshot: &mut MemorySnapshot,
+    user_memory_dir: Option<&Path>,
+    query: &str,
+    recall_limit: usize,
+    visibility: &durable::ScopeVisibility,
+) {
+    let Some(user_dir) = user_memory_dir else {
+        return;
+    };
+    let enabled = match store::sqlite_memory_enabled(user_dir) {
+        Ok(enabled) => enabled,
+        Err(_) => return,
+    };
+    if !enabled {
+        return;
     }
-    capture_legacy_snapshot(memory_dir, query, recall_limit, visibility)
+    let user_store = match MemoryStore::open(user_dir) {
+        Ok(store) => store,
+        Err(_) => return,
+    };
+    let permissions = match user_store.permissions() {
+        Ok(permissions) => permissions,
+        Err(_) => return,
+    };
+    // The global revocation point: a denied user-store grant retracts user
+    // memory everywhere without touching the workspace half.
+    if permissions.automatic_recall {
+        let hits = user_store.search(
+            query,
+            RecallOptions {
+                limit: recall_limit,
+                type_filter: None,
+                visibility: visibility.clone(),
+                user_memory_dir: None,
+            },
+            false,
+        );
+        if let Ok(user_hits) = hits {
+            let mut taken: HashSet<String> = snapshot
+                .recall_hits
+                .iter()
+                .map(|hit| hit.slug.clone())
+                .collect();
+            for hit in user_hits {
+                if snapshot.recall_hits.len() >= recall_limit.max(1) {
+                    break;
+                }
+                if taken.insert(hit.slug.clone()) {
+                    snapshot.recall_hits.push(hit);
+                }
+            }
+        }
+    }
+    // Liveness unions across stores for tool-result redaction: a slug live
+    // in either store still attests its reads. Grants intersect: revoking
+    // retrieval in the user store redacts user-store results even when the
+    // workspace grant stands.
+    if let Ok(mut statement) = user_store.connection.prepare(
+        "SELECT slug FROM memory_records WHERE status!='tombstone'
+           AND (?3 OR json_extract(payload, '$.scope') IN ('global', 'project')
+                OR (json_extract(payload, '$.scope')='session' AND json_extract(payload, '$.scope_session')=?1)
+                OR (json_extract(payload, '$.scope')='agent' AND json_extract(payload, '$.scope_agent')=?2))",
+    ) {
+        let rows = statement.query_map(
+            rusqlite::params![
+                visibility.session_id.as_deref(),
+                visibility.agent.as_deref(),
+                visibility.unrestricted,
+            ],
+            |row| row.get::<_, String>(0),
+        );
+        if let Ok(rows) = rows {
+            for slug in rows.flatten() {
+                snapshot.live_slugs.insert(slug);
+            }
+        }
+    }
+    if let Some(workspace_permissions) = snapshot.permissions.as_mut() {
+        // Recall grants do NOT intersect: user hits are already excluded
+        // when the user-store recall grant is off, and the user store's
+        // switch has no authority over workspace memory. Retrieval grants
+        // do intersect — deliberately conservative: liveness is a union the
+        // projection cannot split per store, so a user-side revocation
+        // over-redacts workspace reads rather than leaking user reads, the
+        // same erasure-beats-availability tiebreak the rest of the
+        // subsystem already takes.
+        workspace_permissions.tool_retrieval =
+            workspace_permissions.tool_retrieval && permissions.tool_retrieval;
+    }
 }
 
 fn capture_sqlite_snapshot(
@@ -221,6 +362,7 @@ fn capture_sqlite_snapshot(
                 limit: recall_limit,
                 type_filter: None,
                 visibility: visibility.clone(),
+                user_memory_dir: None,
             },
             false,
         )?
@@ -253,6 +395,7 @@ fn capture_legacy_snapshot(
             limit: recall_limit,
             type_filter: None,
             visibility: visibility.clone(),
+            user_memory_dir: None,
         },
     )?;
     let mut live_slugs = HashSet::new();
@@ -368,15 +511,15 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let memory_dir = temp.path().join("memory");
         migrate_memory(&memory_dir, true).unwrap();
-        let token = probe_memory_backend(&memory_dir).unwrap();
-        assert!(matches!(token, MemoryProbeToken::Sqlite(1)));
+        let token = probe_memory_backend(&memory_dir, None).unwrap();
+        assert!(matches!(token.workspace, WorkspaceProbe::Sqlite(1)));
         write_topic(&memory_dir, "database", "Use Aurora database");
-        let token_after = probe_memory_backend(&memory_dir).unwrap();
+        let token_after = probe_memory_backend(&memory_dir, None).unwrap();
         assert_ne!(token, token_after, "every mutation bumps the epoch");
 
         permissions::set_permissions(&memory_dir, 0, true, true, false, None, None).unwrap();
         let snapshot =
-            capture_memory_snapshot(&memory_dir, "Aurora", 8, &Default::default()).unwrap();
+            capture_memory_snapshot(&memory_dir, "Aurora", 8, &Default::default(), None).unwrap();
         assert_eq!(snapshot.permissions.map(|p| p.automatic_recall), Some(true));
         assert!(snapshot.is_live("database"));
         assert!(!snapshot.is_live("missing"));
@@ -388,7 +531,7 @@ mod tests {
         // but produces no recall hits.
         permissions::set_permissions(&memory_dir, 1, false, true, false, None, None).unwrap();
         let snapshot =
-            capture_memory_snapshot(&memory_dir, "Aurora", 8, &Default::default()).unwrap();
+            capture_memory_snapshot(&memory_dir, "Aurora", 8, &Default::default(), None).unwrap();
         assert!(snapshot.recall_hits.is_empty());
         assert!(snapshot.recall_index().is_none());
         assert!(
@@ -414,10 +557,10 @@ mod tests {
             "---\nstatus: tombstone\n---\n\nwas here\n",
         )
         .unwrap();
-        let token = probe_memory_backend(&memory_dir).unwrap();
-        assert!(matches!(token, MemoryProbeToken::Legacy { .. }));
+        let token = probe_memory_backend(&memory_dir, None).unwrap();
+        assert!(matches!(token.workspace, WorkspaceProbe::Legacy { .. }));
         let snapshot =
-            capture_memory_snapshot(&memory_dir, "Aurora", 8, &Default::default()).unwrap();
+            capture_memory_snapshot(&memory_dir, "Aurora", 8, &Default::default(), None).unwrap();
         assert!(snapshot.permissions.is_none());
         assert!(
             snapshot.automatic_recall_allowed(),
@@ -432,10 +575,10 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let memory_dir = temp.path().join("memory");
         std::fs::create_dir_all(&memory_dir).unwrap();
-        assert_eq!(
-            probe_memory_backend(&memory_dir).unwrap(),
-            MemoryProbeToken::Absent
-        );
+        assert!(matches!(
+            probe_memory_backend(&memory_dir, None).unwrap().workspace,
+            WorkspaceProbe::Absent
+        ));
     }
 
     #[test]

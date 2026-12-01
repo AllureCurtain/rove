@@ -70,9 +70,15 @@ fn grants_are_independent_and_revocation_affects_every_fresh_controlled_read() {
     let grant = set_permissions(&directory, 0, true, false, false, None, None).unwrap();
     assert_eq!(grant.revision, 1);
     assert!(
-        durable::recall_durable_memory_from_dir_sync(&directory, "Aurora", 8, Default::default())
-            .unwrap()
-            .is_some()
+        durable::recall_durable_memory_from_dir_sync(
+            &directory,
+            "Aurora",
+            8,
+            Default::default(),
+            None
+        )
+        .unwrap()
+        .is_some()
     );
     assert!(
         durable::read_memory_index_from_dir_sync(&directory)
@@ -93,8 +99,14 @@ fn grants_are_independent_and_revocation_affects_every_fresh_controlled_read() {
     let grant = set_permissions(&directory, 1, false, true, false, None, None).unwrap();
     assert_eq!(grant.revision, 2);
     assert!(
-        durable::recall_durable_memory_from_dir_sync(&directory, "Aurora", 8, Default::default())
-            .is_err()
+        durable::recall_durable_memory_from_dir_sync(
+            &directory,
+            "Aurora",
+            8,
+            Default::default(),
+            None
+        )
+        .is_err()
     );
     assert!(durable::read_memory_index_from_dir_sync(&directory).is_err());
     assert!(

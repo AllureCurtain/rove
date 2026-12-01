@@ -64,11 +64,31 @@ pub(crate) async fn list_product_memory_topics(
     let Query(query) = query.map_err(|_| invalid_product_memory_query())?;
     let search = product_memory_search_query(query.q)?;
     let memory_dir = product_memory_dir(&state, &query.workspace_id).await?;
-    let topics =
-        tokio::task::spawn_blocking(move || list_memory_topics_for_product_sync(&memory_dir))
-            .await
-            .map_err(|_| product_memory_internal())?
-            .map_err(map_memory_io_error)?;
+    let user_dir = product_user_memory_dir(&state);
+    let topics = tokio::task::spawn_blocking(move || {
+        // Operator listing composes both stores: user-scope candidates must
+        // be visible for confirmation or the user-store admission loop never
+        // closes. Workspace shadows by slug, matching recall composition.
+        let mut topics = list_memory_topics_for_product_sync(&memory_dir)?;
+        if let Some(user_dir) = user_dir {
+            let user_enabled =
+                rove_state::memory::store::sqlite_memory_enabled(&user_dir).unwrap_or(false);
+            if user_enabled && let Ok(user_topics) = list_memory_topics_for_product_sync(&user_dir)
+            {
+                let taken: std::collections::HashSet<String> =
+                    topics.iter().map(|topic| topic.slug.clone()).collect();
+                topics.extend(
+                    user_topics
+                        .into_iter()
+                        .filter(|topic| !taken.contains(&topic.slug)),
+                );
+            }
+        }
+        Ok::<_, std::io::Error>(topics)
+    })
+    .await
+    .map_err(|_| product_memory_internal())?
+    .map_err(map_memory_io_error)?;
     let topics = topics
         .into_iter()
         .filter(|topic| is_valid_memory_topic_slug(&topic.slug))
@@ -114,7 +134,18 @@ pub(crate) async fn create_product_memory_topic(
     let Query(query) = product_memory_query(query)?;
     let request = super::routes::product_json(body)?;
     validate_product_memory_slug(&request.slug)?;
-    let memory_dir = product_memory_dir(&state, &query.workspace_id).await?;
+    let workspace_memory_dir = product_memory_dir(&state, &query.workspace_id).await?;
+    let global_scope = matches!(request.scope, ProductMemoryScope::Global);
+    let memory_dir = if global_scope {
+        product_user_memory_dir(&state).ok_or_else(|| {
+            ApiError::bad_request_with_code(
+                ProductErrorCode::ProductInvalidInput.as_str(),
+                "global-scoped memory requires a resolved user data root",
+            )
+        })?
+    } else {
+        workspace_memory_dir
+    };
     let content = request.content.clone();
     let supersedes = product_memory_supersedes(request.supersedes.as_ref(), &request.slug)?;
     let valid_from = product_memory_valid_time(request.valid_from.as_ref())?;
@@ -142,6 +173,12 @@ pub(crate) async fn create_product_memory_topic(
         scope_agent: product_memory_scope_binding(request.scope_agent)?,
     });
     let topic = tokio::task::spawn_blocking(move || {
+        if global_scope && !rove_state::memory::store::sqlite_memory_enabled(&memory_dir)? {
+            // First write initializes the user store: unlike the workspace
+            // store there is no legacy user-memory format to convert, so
+            // initialization is not a migration decision.
+            rove_state::memory::store::migrate_memory(&memory_dir, true)?;
+        }
         create_memory_topic_for_product_sync(&memory_dir, topic)
     })
     .await
@@ -182,7 +219,17 @@ pub(crate) async fn get_product_memory_topic(
 ) -> Result<Json<ProductMemoryTopicContentResponse>, ApiError> {
     validate_product_memory_slug(&slug)?;
     let Query(query) = product_memory_query(query)?;
-    let memory_dir = product_memory_dir(&state, &query.workspace_id).await?;
+    let workspace_memory_dir = product_memory_dir(&state, &query.workspace_id).await?;
+    let memory_dir = {
+        let user_dir = product_user_memory_dir(&state);
+        let workspace_clone = workspace_memory_dir.clone();
+        let slug_probe = slug.clone();
+        tokio::task::spawn_blocking(move || {
+            resolve_product_memory_store(&workspace_clone, user_dir.as_deref(), &slug_probe)
+        })
+        .await
+        .map_err(|_| product_memory_internal())?
+    };
     let requested_slug = slug.clone();
     let result = tokio::task::spawn_blocking(move || {
         let topics = list_memory_topics_for_product_sync(&memory_dir)?;
@@ -236,7 +283,31 @@ pub(crate) async fn update_product_memory_topic(
     validate_product_memory_slug(&slug)?;
     let Query(query) = product_memory_query(query)?;
     let request = super::routes::product_json(body)?;
-    let memory_dir = product_memory_dir(&state, &query.workspace_id).await?;
+    let workspace_memory_dir = product_memory_dir(&state, &query.workspace_id).await?;
+    let (memory_dir, resolved_in_user_store) = {
+        let user_dir = product_user_memory_dir(&state);
+        let workspace_clone = workspace_memory_dir.clone();
+        let slug_probe = slug.clone();
+        tokio::task::spawn_blocking(move || {
+            let resolved =
+                resolve_product_memory_store(&workspace_clone, user_dir.as_deref(), &slug_probe);
+            let in_user = user_dir.as_deref() == Some(resolved.as_path());
+            (resolved, in_user)
+        })
+        .await
+        .map_err(|_| product_memory_internal())?
+    };
+    // Scope placement is the write invariant: `global` memory lives only in
+    // the user store, everything else only in the workspace store. An update
+    // whose requested scope implies the other store would silently move the
+    // record across the boundary — a delete-plus-recreate per the design,
+    // never a revision — so it is refused loudly instead.
+    if matches!(request.scope, ProductMemoryScope::Global) != resolved_in_user_store {
+        return Err(ApiError::conflict_with_code(
+            ProductErrorCode::ProductMemoryConflict.as_str(),
+            "changing memory scope across the workspace/user store boundary is not a revision; delete the topic and recreate it with the new scope",
+        ));
+    }
     let expected_updated_at = request.expected_updated_at.clone();
     let content = request.content.clone();
     let supersedes = product_memory_supersedes(request.supersedes.as_ref(), &slug)?;
@@ -302,7 +373,17 @@ pub(crate) async fn delete_product_memory_topic(
 ) -> Result<StatusCode, ApiError> {
     validate_product_memory_slug(&slug)?;
     let Query(query) = product_memory_query(query)?;
-    let memory_dir = product_memory_dir(&state, &query.workspace_id).await?;
+    let workspace_memory_dir = product_memory_dir(&state, &query.workspace_id).await?;
+    let memory_dir = {
+        let user_dir = product_user_memory_dir(&state);
+        let workspace_clone = workspace_memory_dir.clone();
+        let slug_probe = slug.clone();
+        tokio::task::spawn_blocking(move || {
+            resolve_product_memory_store(&workspace_clone, user_dir.as_deref(), &slug_probe)
+        })
+        .await
+        .map_err(|_| product_memory_internal())?
+    };
     let outcome: MemoryTopicDeleteOutcome = tokio::task::spawn_blocking(move || {
         delete_memory_topic_for_product_sync(&memory_dir, &slug)
     })
@@ -342,6 +423,13 @@ fn product_memory_search_query(query: Option<String>) -> Result<Option<String>, 
     Ok(Some(query.to_lowercase()))
 }
 
+/// The user-level memory store shared across this operator's workspaces,
+/// when the host resolved a user data root. Product writes route `global`
+/// scope here and read/update/delete resolve slugs workspace-first.
+pub(super) fn product_user_memory_dir(state: &ApiState) -> Option<std::path::PathBuf> {
+    state.inner.config.user_memory_durable_dir()
+}
+
 pub(super) async fn product_memory_dir(
     state: &ApiState,
     workspace_id: &ProductWorkspaceId,
@@ -361,6 +449,35 @@ pub(super) async fn product_memory_dir(
                 "product memory is not bounded by the selected workspace",
             )
         })
+}
+
+/// Resolve which store owns a slug: the workspace store wins, and workspace
+/// tombstones shadow — deleting or updating a shadowing workspace topic
+/// must never reach into the user copy of the same slug. Unknown slugs
+/// resolve to the workspace so not-found behavior is unchanged.
+fn resolve_product_memory_store(
+    workspace_dir: &std::path::Path,
+    user_dir: Option<&std::path::Path>,
+    slug: &str,
+) -> std::path::PathBuf {
+    let in_workspace = list_memory_topics_for_product_sync(workspace_dir)
+        .map(|topics| topics.iter().any(|topic| topic.slug == slug))
+        .unwrap_or(true);
+    if in_workspace {
+        return workspace_dir.to_path_buf();
+    }
+    if let Some(user_dir) = user_dir {
+        let user_enabled =
+            rove_state::memory::store::sqlite_memory_enabled(user_dir).unwrap_or(false);
+        let in_user = user_enabled
+            && list_memory_topics_for_product_sync(user_dir)
+                .map(|topics| topics.iter().any(|topic| topic.slug == slug))
+                .unwrap_or(false);
+        if in_user {
+            return user_dir.to_path_buf();
+        }
+    }
+    workspace_dir.to_path_buf()
 }
 
 fn product_memory_not_found() -> ApiError {

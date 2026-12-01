@@ -17,6 +17,7 @@ use rove_foundation::types::{ApprovalPolicy, CallId, ToolDescriptor};
 use rove_models::fake::{FakeModelClient, FakeTurn};
 use rove_state::memory::durable::{MemoryScope, MemoryType, RecallOptions, ScopeVisibility};
 use rove_state::memory::durable::{read_topic_for_model_sync, recall_with_scores_from_dir_sync};
+use rove_state::memory::invalidation::{capture_memory_snapshot, probe_memory_backend};
 use rove_state::memory::management::{
     ManagedMemoryTopicWrite, list_memory_topics_for_product_sync,
     update_memory_topic_for_product_sync,
@@ -508,6 +509,7 @@ fn legacy_file_mode_enforces_scope_visibility_in_recall_and_reads() {
             type_filter: None,
             limit: 8,
             visibility: foreign_caller.clone(),
+            user_memory_dir: None,
         },
     )
     .unwrap();
@@ -532,8 +534,227 @@ fn legacy_file_mode_enforces_scope_visibility_in_recall_and_reads() {
             type_filter: None,
             limit: 8,
             visibility: owner.clone(),
+            user_memory_dir: None,
         },
     )
     .unwrap();
     assert_eq!(hits.len(), 2, "the owning session sees both in legacy mode");
+}
+
+// ── User-level store composition ────────────────────────────────────────
+
+fn user_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let directory = tmp.path().join("user-memory");
+    migrate_memory(&directory, true).unwrap();
+    permissions::set_permissions(&directory, 0, true, true, true, None, None).unwrap();
+    (tmp, directory)
+}
+
+fn write_confirmed(directory: &std::path::Path, slug: &str, content: &str) {
+    MemoryStore::open(directory)
+        .unwrap()
+        .write_user(product_write(slug, content), true, None)
+        .unwrap();
+}
+
+fn composed_recall(
+    workspace_dir: &std::path::Path,
+    user_dir: &std::path::Path,
+    query: &str,
+    limit: usize,
+) -> Vec<String> {
+    recall_with_scores_from_dir_sync(
+        workspace_dir,
+        query,
+        RecallOptions {
+            type_filter: None,
+            limit,
+            visibility: ScopeVisibility::anonymous(),
+            user_memory_dir: Some(user_dir.to_path_buf()),
+        },
+    )
+    .unwrap()
+    .into_iter()
+    .map(|hit| hit.slug)
+    .collect()
+}
+
+#[test]
+fn user_store_recall_composition_orders_shadows_and_shares_the_limit() {
+    let (_tmp, _workspace, workspace_dir) = fixture();
+    let (_user_tmp, user_dir) = user_fixture();
+    write_confirmed(&workspace_dir, "ws-one", "zephyrine workspace one");
+    write_confirmed(&workspace_dir, "ws-two", "zephyrine workspace two");
+    write_confirmed(&user_dir, "user-fact", "zephyrine user generalization");
+
+    // Workspace hits first, user hits after, never score-interleaved.
+    let slugs = composed_recall(&workspace_dir, &user_dir, "zephyrine", 8);
+    assert_eq!(slugs, vec!["ws-one", "ws-two", "user-fact"], "{slugs:?}");
+
+    // The shared limit binds across both stores: the user hit never takes a
+    // slot the workspace claimed.
+    let slugs = composed_recall(&workspace_dir, &user_dir, "zephyrine", 2);
+    assert_eq!(slugs, vec!["ws-one", "ws-two"], "{slugs:?}");
+    let slugs = composed_recall(&workspace_dir, &user_dir, "zephyrine", 1);
+    assert_eq!(slugs, vec!["ws-one"], "{slugs:?}");
+
+    // Workspace shadows by slug: the same slug in both stores appears once,
+    // as the workspace record.
+    write_confirmed(&user_dir, "ws-one", "zephyrine user copy of the same slug");
+    let hits = recall_with_scores_from_dir_sync(
+        &workspace_dir,
+        "zephyrine",
+        RecallOptions {
+            type_filter: None,
+            limit: 8,
+            visibility: ScopeVisibility::anonymous(),
+            user_memory_dir: Some(user_dir.clone()),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        hits.iter().filter(|hit| hit.slug == "ws-one").count(),
+        1,
+        "the shadowed slug appears exactly once"
+    );
+    let shadowing = hits.iter().find(|hit| hit.slug == "ws-one").unwrap();
+    let snippet = shadowing.snippet.as_deref().unwrap_or_default();
+    assert!(
+        snippet.contains("workspace one"),
+        "the workspace copy shadows the user copy: {snippet}"
+    );
+}
+
+#[test]
+fn user_store_recall_grant_revocation_silently_removes_user_hits_only() {
+    let (_tmp, _workspace, workspace_dir) = fixture();
+    let (_user_tmp, user_dir) = user_fixture();
+    write_confirmed(&workspace_dir, "ws-fact", "zephyrine workspace fact");
+    write_confirmed(&user_dir, "user-fact", "zephyrine user fact");
+
+    // One switch retracts user memory from recall in every workspace at
+    // once — the silence IS the revocation, not an error.
+    permissions::set_permissions(&user_dir, 1, false, true, true, None, None).unwrap();
+    let slugs = composed_recall(&workspace_dir, &user_dir, "zephyrine", 8);
+    assert_eq!(
+        slugs,
+        vec!["ws-fact"],
+        "the user grant revocation removes only user hits: {slugs:?}"
+    );
+
+    // A missing or uninitialized user store composes nothing rather than
+    // failing workspace recall.
+    let uninitialized = tempfile::TempDir::new().unwrap();
+    let slugs = composed_recall(
+        &workspace_dir,
+        &uninitialized.path().join("never-created"),
+        "zephyrine",
+        8,
+    );
+    assert_eq!(slugs, vec!["ws-fact"], "{slugs:?}");
+}
+
+#[test]
+fn user_store_reads_fall_back_only_when_the_workspace_store_lacks_the_slug() {
+    let (_tmp, _workspace, workspace_dir) = fixture();
+    let (_user_tmp, user_dir) = user_fixture();
+    write_confirmed(&workspace_dir, "ws-only", "zephyrine workspace body");
+    write_confirmed(&user_dir, "user-only", "zephyrine user body");
+    write_confirmed(&user_dir, "both-stores", "zephyrine user version");
+    write_confirmed(&workspace_dir, "both-stores", "zephyrine workspace version");
+
+    let visibility = ScopeVisibility::anonymous();
+    let hit = read_topic_for_model_sync(&workspace_dir, "user-only", &visibility).unwrap();
+    assert!(
+        hit.is_none(),
+        "without the user dir the workspace read knows nothing of user-only"
+    );
+
+    // The compositional read helper resolves through both stores: absent in
+    // the workspace falls back to the user copy, present in both reads the
+    // workspace copy.
+    let user_hit = rove_state::memory::durable::read_topic_with_user_fallback_sync(
+        &workspace_dir,
+        "user-only",
+        &visibility,
+        Some(&user_dir),
+    )
+    .unwrap()
+    .expect("user-only resolves through the user store");
+    assert!(user_hit.contains("user body"), "{user_hit}");
+
+    let both = rove_state::memory::durable::read_topic_with_user_fallback_sync(
+        &workspace_dir,
+        "both-stores",
+        &visibility,
+        Some(&user_dir),
+    )
+    .unwrap()
+    .expect("both-stores resolves");
+    assert!(
+        both.contains("workspace version"),
+        "the workspace copy wins the read: {both}"
+    );
+}
+
+#[test]
+fn user_store_epoch_drives_the_invalidation_probe_and_snapshot() {
+    let (_tmp, _workspace, workspace_dir) = fixture();
+    let (_user_tmp, user_dir) = user_fixture();
+    write_confirmed(&user_dir, "user-fact", "zephyrine user fact");
+
+    let before = probe_memory_backend(&workspace_dir, Some(&user_dir)).unwrap();
+    write_confirmed(&user_dir, "user-fact-two", "zephyrine second user fact");
+    let after = probe_memory_backend(&workspace_dir, Some(&user_dir)).unwrap();
+    assert_ne!(
+        before, after,
+        "a user-store write advances the probe exactly like a workspace write"
+    );
+
+    // Snapshot composition: the user hit joins the recall refresh, and
+    // revoking the user store's recall grant retracts it mid-run through the
+    // same machinery a workspace revocation uses.
+    let visibility = ScopeVisibility::anonymous();
+    let snapshot =
+        capture_memory_snapshot(&workspace_dir, "zephyrine", 8, &visibility, Some(&user_dir))
+            .unwrap();
+    let slugs: Vec<_> = snapshot
+        .recall_hits
+        .iter()
+        .map(|hit| hit.slug.clone())
+        .collect();
+    assert!(
+        slugs.contains(&"user-fact".to_string()) && slugs.contains(&"user-fact-two".to_string()),
+        "user hits participate in the prompt refresh: {slugs:?}"
+    );
+    assert!(
+        snapshot.is_live("user-fact"),
+        "liveness unions across stores"
+    );
+
+    permissions::set_permissions(&user_dir, 1, false, true, true, None, None).unwrap();
+    let revoked =
+        capture_memory_snapshot(&workspace_dir, "zephyrine", 8, &visibility, Some(&user_dir))
+            .unwrap();
+    assert!(
+        revoked.recall_hits.is_empty(),
+        "the user recall revocation empties composed recall in one switch"
+    );
+    assert!(
+        revoked.tool_retrieval_allowed(),
+        "retrieval is allowed in both stores, so the intersection stands"
+    );
+
+    // Retrieval grants DO intersect: revoking retrieval in the user store
+    // redacts user-store reads even while the workspace grant stands — the
+    // conservative over-redaction the projection cannot split per store.
+    permissions::set_permissions(&user_dir, 2, false, false, true, None, None).unwrap();
+    let intersected =
+        capture_memory_snapshot(&workspace_dir, "zephyrine", 8, &visibility, Some(&user_dir))
+            .unwrap();
+    assert!(
+        !intersected.tool_retrieval_allowed(),
+        "the user-store retrieval revocation wins the intersection"
+    );
 }

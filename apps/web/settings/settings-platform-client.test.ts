@@ -478,6 +478,65 @@ describe("settings platform client", () => {
     expect(updateBody.provider_selection).toMatchObject({ approval: "never" });
   });
 
+  it("carries temporal claims and scope bindings through memory writes", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchMock: typeof globalThis.fetch = vi.fn(
+      async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const request = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        bodies.push(request);
+        return jsonResponse(
+          {
+            topic: {
+              ...topic,
+              slug: typeof request.slug === "string" ? request.slug : topic.slug,
+              scope: typeof request.scope === "string" ? request.scope : topic.scope,
+            },
+            content: typeof request.content === "string" ? request.content : "body",
+            truncated: false,
+          },
+          init?.method === "PUT" ? 200 : 201,
+        );
+      },
+    );
+    const client = createSettingsPlatformClient({ fetch: fetchMock });
+
+    await client.createMemoryTopic("workspace-1", {
+      slug: "session-bound",
+      title: "Session Bound",
+      memory_type: "project",
+      scope: "session",
+      confidence: 0.8,
+      description: "carries bindings",
+      content: "content",
+      scope_session: "01HFBR-session",
+      supersedes: "older-fact",
+      valid_from: "2026-01-01T00:00:00.000000Z",
+      valid_until: "2027-01-01T00:00:00.000000Z",
+    });
+    await client.updateMemoryTopic("workspace-1", "project-conventions", {
+      title: "Updated",
+      memory_type: "project",
+      scope: "agent",
+      confidence: 0.8,
+      description: "updated",
+      content: "content",
+      scope_agent: "builtin:legacy",
+    });
+
+    expect(bodies[0]).toMatchObject({
+      scope: "session",
+      scope_session: "01HFBR-session",
+      supersedes: "older-fact",
+      valid_from: "2026-01-01T00:00:00.000000Z",
+      valid_until: "2027-01-01T00:00:00.000000Z",
+    });
+    expect(bodies[1]).toMatchObject({
+      scope: "agent",
+      scope_agent: "builtin:legacy",
+    });
+    expect(bodies[1]).not.toHaveProperty("scope_session");
+  });
+
   it("rejects missing CAS and unsafe slugs before fetch", async () => {
     const fetchMock = vi.fn();
     const client = createSettingsPlatformClient({ fetch: fetchMock });

@@ -205,6 +205,7 @@ impl SubRunSpawner {
                 &request.prompt,
                 self.services.memory_paths.recall_limit,
                 self.memory_visibility.clone(),
+                self.services.memory_paths.user_durable_dir.clone(),
             ),
         };
         let state = KernelState::new(vec![

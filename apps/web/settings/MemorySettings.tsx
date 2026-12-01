@@ -58,6 +58,8 @@ export interface MemoryTopicDraft {
   supersedes: string;
   validFrom: string;
   validUntil: string;
+  scopeSession: string;
+  scopeAgent: string;
   expectedUpdatedAt?: string;
 }
 
@@ -73,6 +75,8 @@ export function createEmptyMemoryTopicDraft(): MemoryTopicDraft {
     supersedes: "",
     validFrom: "",
     validUntil: "",
+    scopeSession: "",
+    scopeAgent: "",
   };
 }
 
@@ -90,6 +94,8 @@ export function memoryTopicDraftFromDetail(
     supersedes: detail.topic.supersedes ?? "",
     validFrom: detail.topic.valid_from ?? "",
     validUntil: detail.topic.valid_until ?? "",
+    scopeSession: detail.topic.scope_session ?? "",
+    scopeAgent: detail.topic.scope_agent ?? "",
   };
   if (detail.topic.updated_at != null) {
     draft.expectedUpdatedAt = detail.topic.updated_at;
@@ -101,11 +107,15 @@ function temporalRequestFields(draft: MemoryTopicDraft): {
   supersedes?: string;
   valid_from?: string;
   valid_until?: string;
+  scope_session?: string;
+  scope_agent?: string;
 } {
   const fields: {
     supersedes?: string;
     valid_from?: string;
     valid_until?: string;
+    scope_session?: string;
+    scope_agent?: string;
   } = {};
   if (draft.supersedes.trim().length > 0) {
     fields.supersedes = draft.supersedes.trim();
@@ -115,6 +125,16 @@ function temporalRequestFields(draft: MemoryTopicDraft): {
   }
   if (draft.validUntil.trim().length > 0) {
     fields.valid_until = draft.validUntil.trim();
+  }
+  // Bindings ride every update as a full replacement: omitted means cleared
+  // server-side, so the draft sends what the operator sees. Only the scope
+  // that uses a binding carries it; stale bindings of the other kind never
+  // reach the wire.
+  if (draft.scope === "session" && draft.scopeSession.trim().length > 0) {
+    fields.scope_session = draft.scopeSession.trim();
+  }
+  if (draft.scope === "agent" && draft.scopeAgent.trim().length > 0) {
+    fields.scope_agent = draft.scopeAgent.trim();
   }
   return fields;
 }
@@ -850,6 +870,44 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
                   }
                 />
               </div>
+              {draft.scope === "session" ? (
+                <div className="field">
+                  <label htmlFor="memory-editor-scope-session">
+                    {t("memory.scopeBindingSession")}
+                  </label>
+                  <input
+                    id="memory-editor-scope-session"
+                    value={draft.scopeSession}
+                    disabled={saving}
+                    placeholder={t("memory.scopeBindingSessionPlaceholder")}
+                    onChange={(event) =>
+                      setDraft((current) => ({
+                        ...current,
+                        scopeSession: event.target.value,
+                      }))
+                    }
+                  />
+                </div>
+              ) : null}
+              {draft.scope === "agent" ? (
+                <div className="field">
+                  <label htmlFor="memory-editor-scope-agent">
+                    {t("memory.scopeBindingAgent")}
+                  </label>
+                  <input
+                    id="memory-editor-scope-agent"
+                    value={draft.scopeAgent}
+                    disabled={saving}
+                    placeholder={t("memory.scopeBindingAgentPlaceholder")}
+                    onChange={(event) =>
+                      setDraft((current) => ({
+                        ...current,
+                        scopeAgent: event.target.value,
+                      }))
+                    }
+                  />
+                </div>
+              ) : null}
             </div>
             <div className="field settings-stack-12">
               <label htmlFor="memory-editor-content">{t("memory.content")}</label>
@@ -1094,6 +1152,32 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
                   <span>{t("memory.scope")}</span>
                   <strong>{t(`memory.scope_${state.detail.topic.scope}`)}</strong>
                 </div>
+                {state.detail.topic.scope_session ? (
+                  <div>
+                    <span>{t("memory.scopeBindingSession")}</span>
+                    <strong className="settings-break">
+                      {state.detail.topic.scope_session}
+                    </strong>
+                  </div>
+                ) : null}
+                {state.detail.topic.scope_agent ? (
+                  <div>
+                    <span>{t("memory.scopeBindingAgent")}</span>
+                    <strong className="settings-break">{state.detail.topic.scope_agent}</strong>
+                  </div>
+                ) : null}
+                {state.detail.topic.scope === "session" && !state.detail.topic.scope_session ? (
+                  <div>
+                    <span>{t("memory.scopeBindingSession")}</span>
+                    <strong>{t("memory.scopeBindingUnbound")}</strong>
+                  </div>
+                ) : null}
+                {state.detail.topic.scope === "agent" && !state.detail.topic.scope_agent ? (
+                  <div>
+                    <span>{t("memory.scopeBindingAgent")}</span>
+                    <strong>{t("memory.scopeBindingUnbound")}</strong>
+                  </div>
+                ) : null}
                 <div>
                   <span>{t("memory.source")}</span>
                   <strong>{t(`memory.source_${state.detail.topic.source}`)}</strong>

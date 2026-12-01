@@ -1188,6 +1188,7 @@ impl Engine {
                         &user_message,
                         self.memory_paths.recall_limit,
                         memory_visibility.clone(),
+                        self.memory_paths.user_durable_dir.clone(),
                     ),
                 ));
                 let mut working_memory: Vec<Message> = resolved_agent.prompt.messages.clone();

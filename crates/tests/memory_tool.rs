@@ -301,6 +301,7 @@ async fn memory_search_surfaces_candidates_without_adding_them_to_prompt_recall(
             limit: 8,
             type_filter: None,
             visibility: Default::default(),
+            user_memory_dir: None,
         },
     )
     .unwrap();
@@ -568,6 +569,7 @@ async fn save_memory_writes_to_configured_durable_memory_dir() {
     let memory_paths = MemoryPaths {
         session_dir: workspace.state_dir.join("memory").join("sessions"),
         durable_dir: durable_dir.clone(),
+        user_durable_dir: None,
         recall_limit: 8,
     };
 

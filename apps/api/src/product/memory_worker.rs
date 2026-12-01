@@ -68,6 +68,11 @@ async fn run_memory_worker_tick(
     store: &Arc<dyn ProductStore>,
     offset: usize,
 ) -> usize {
+    // The user-level store belongs to no workspace, so no workspace scan ever
+    // reaches it: drain its erasure jobs once per tick independent of the
+    // fleet. Extraction never targets it — extraction scans a workspace's
+    // sessions into that workspace's candidates.
+    drain_user_memory_store(state).await;
     let workspaces = match store.list_workspaces().await {
         Ok(workspaces) => workspaces,
         Err(error) => {
@@ -144,6 +149,37 @@ async fn run_memory_worker_tick(
         }
     }
     next_offset
+}
+
+/// Drain one bounded worker pass from the operator's user-level memory store.
+/// Failure is logged, never fatal to the workspace scan — one store's state
+/// must not stall erasure everywhere else.
+async fn drain_user_memory_store(state: &ApiState) {
+    let Some(directory) = state.inner.config.user_memory_durable_dir() else {
+        return;
+    };
+    let result = tokio::task::spawn_blocking(move || -> std::io::Result<Option<usize>> {
+        if !store::sqlite_memory_enabled(&directory)? {
+            return Ok(None);
+        }
+        let report = MemoryStore::open(&directory)?.worker_pass()?;
+        Ok(Some(
+            report.completed + report.retried + report.dead_lettered,
+        ))
+    })
+    .await;
+    match result {
+        Ok(Ok(Some(processed))) if processed > 0 => {
+            tracing::info!(processed, "user memory worker pass processed jobs");
+        }
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => {
+            tracing::warn!("user memory worker pass failed: {error}");
+        }
+        Err(error) => {
+            tracing::warn!("user memory worker task failed: {error}");
+        }
+    }
 }
 
 /// Resolve the workspace, its bounded durable memory directory and its model

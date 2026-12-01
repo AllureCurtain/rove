@@ -1917,6 +1917,13 @@ export interface components {
             description?: string;
             memory_type: components["schemas"]["ProductMemoryType"];
             scope: components["schemas"]["ProductMemoryScope"];
+            scope_agent?: string | null;
+            /**
+             * @description Scope bindings for session/agent scoped topics. Operator-owned: a
+             *     session- or agent-scoped write without its binding is fail-closed
+             *     invisible on model-facing recall until rebound.
+             */
+            scope_session?: string | null;
             slug: string;
             /**
              * @description Slug of the existing fact this write replaces; applied atomically at
@@ -3223,7 +3230,7 @@ export interface components {
             permissions?: null | components["schemas"]["ProductMemoryPermissions"];
         };
         /** @enum {string} */
-        ProductMemoryScope: "global" | "project" | "session";
+        ProductMemoryScope: "global" | "project" | "session" | "agent";
         /** @enum {string} */
         ProductMemorySource: "product_settings" | "llm_tool" | "extraction" | "other" | "unknown";
         /** @enum {string} */
@@ -3239,6 +3246,14 @@ export interface components {
             memory_type: components["schemas"]["ProductMemoryType"];
             metadata_truncated: boolean;
             scope: components["schemas"]["ProductMemoryScope"];
+            /** @description Agent-selector binding (`<source>:<agent_id>`) for agent-scoped topics. */
+            scope_agent?: string | null;
+            /**
+             * @description Session identity binding for session-scoped topics. Runtime-bound for
+             *     model writes; operator writes may set it deliberately — including to
+             *     remediate an unbound pre-enforcement record.
+             */
+            scope_session?: string | null;
             slug: string;
             source: components["schemas"]["ProductMemorySource"];
             source_kind?: components["schemas"]["ProductMemorySourceKind"];
@@ -5487,6 +5502,8 @@ export interface components {
             expected_updated_at?: string | null;
             memory_type: components["schemas"]["ProductMemoryType"];
             scope: components["schemas"]["ProductMemoryScope"];
+            scope_agent?: string | null;
+            scope_session?: string | null;
             supersedes?: string | null;
             title: string;
             valid_from?: string | null;

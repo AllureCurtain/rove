@@ -4,6 +4,14 @@ Pre-implementation analysis. Positions reversed during implementation are
 corrected in this document's header note and recorded in `docs/decisions.md`;
 `docs/memory-subsystem.md` is the implemented-design authority.
 
+Implementation-time correction: the checklist below predicted legacy file
+mode would degrade to round-trip-only ("enforcement is SQLite-only"). That
+prediction was reversed during implementation — access control cannot be
+part of the legacy degradation, so the legacy recall corpus and reads apply
+the same visibility predicate (bindings round-trip in frontmatter). Legacy
+mode remains degraded only for what genuinely lives in the store layer:
+temporal enforcement, grants, and provenance.
+
 ## Problem decomposition
 
 The article (section 7) requires memory organized along User / Agent /

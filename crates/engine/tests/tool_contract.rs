@@ -158,6 +158,7 @@ async fn memory_tool_uses_configured_paths_and_rejects_unsafe_promotion() {
     let memory_paths = MemoryPaths {
         session_dir: workspace.state_dir.join("memory/sessions"),
         durable_dir: durable_dir.clone(),
+        user_durable_dir: None,
         recall_limit: 8,
     };
     let context = tool_context(&workspace, memory_paths, None);

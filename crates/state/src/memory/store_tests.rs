@@ -41,6 +41,7 @@ fn search(store: &MemoryStore, query: &str, candidates: bool) -> Vec<RecallHit> 
                 type_filter: None,
                 limit: 8,
                 visibility: Default::default(),
+                user_memory_dir: None,
             },
             candidates,
         )
@@ -320,6 +321,7 @@ fn full_text_search_crosses_navigation_limit_and_handles_cjk_without_fts_syntax_
                 type_filter: Some(MemoryType::User),
                 limit: 1,
                 visibility: Default::default(),
+                user_memory_dir: None,
             },
             true,
         )
@@ -367,6 +369,7 @@ fn automatic_prompt_recall_accepts_multiline_and_long_tasks_without_relaxing_sea
     let paths = MemoryPaths {
         durable_dir: directory.clone(),
         session_dir: directory.join("sessions"),
+        user_durable_dir: None,
         recall_limit: 8,
     };
     for query in [
@@ -1027,6 +1030,7 @@ fn search_visible(
                 type_filter: None,
                 limit: 8,
                 visibility,
+                user_memory_dir: None,
             },
             candidates,
         )

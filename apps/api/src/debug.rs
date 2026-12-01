@@ -173,6 +173,7 @@ pub(super) async fn test_recall(
         // identity-dependent by design, so the debug surface cannot
         // meaningfully preview it without a run identity.
         visibility: Default::default(),
+        user_memory_dir: None,
     };
     let hits = tokio::task::spawn_blocking(move || {
         recall_with_scores_from_dir_sync(&memory_dir, &query, opts)

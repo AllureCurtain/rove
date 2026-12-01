@@ -49,6 +49,7 @@ fn prompt_memory_loads_relevant_durable_recall_and_session_summary() {
         "state index project",
         1,
         Default::default(),
+        None,
     )
     .unwrap();
 
@@ -82,6 +83,7 @@ fn prompt_memory_resume_summary_takes_precedence_over_session_file() {
         "current task",
         8,
         Default::default(),
+        None,
     )
     .unwrap();
 
@@ -105,7 +107,8 @@ fn durable_recall_returns_none_when_query_has_no_relevant_topic() {
     .unwrap();
 
     let recalled =
-        recall_durable_memory_sync(&workspace, "unrelated weather", 8, Default::default()).unwrap();
+        recall_durable_memory_sync(&workspace, "unrelated weather", 8, Default::default(), None)
+            .unwrap();
 
     assert_eq!(recalled, None);
 }

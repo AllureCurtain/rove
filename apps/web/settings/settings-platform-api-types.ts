@@ -45,6 +45,7 @@ export const PRODUCT_MEMORY_SCOPES = [
   "global",
   "project",
   "session",
+  "agent",
 ] as const;
 export type ProductMemoryScope = Schema<"ProductMemoryScope">;
 export const PRODUCT_MEMORY_LAYERS = ["durable"] as const;
@@ -506,6 +507,72 @@ export function parseProductMemoryListFilters(
   return filters;
 }
 
+function expectOptionalMemoryBinding(
+  value: unknown,
+  path: string,
+): string | null | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (value === null) {
+    return null;
+  }
+  return expectString(value, path, {
+    maxBytes: MAX_PRODUCT_TEXT_BYTES,
+    noControls: true,
+  });
+}
+
+function optionalMemoryFields(
+  record: UnknownRecord,
+  path: string,
+): {
+  supersedes?: string | null;
+  valid_from?: string | null;
+  valid_until?: string | null;
+  scope_session?: string | null;
+  scope_agent?: string | null;
+} {
+  const fields: {
+    supersedes?: string | null;
+    valid_from?: string | null;
+    valid_until?: string | null;
+    scope_session?: string | null;
+    scope_agent?: string | null;
+  } = {};
+  if (record.supersedes !== undefined) {
+    fields.supersedes = expectOptionalMemoryBinding(
+      record.supersedes,
+      `${path}.supersedes`,
+    );
+  }
+  if (record.valid_from !== undefined) {
+    fields.valid_from = expectOptionalMemoryBinding(
+      record.valid_from,
+      `${path}.valid_from`,
+    );
+  }
+  if (record.valid_until !== undefined) {
+    fields.valid_until = expectOptionalMemoryBinding(
+      record.valid_until,
+      `${path}.valid_until`,
+    );
+  }
+  if (record.scope_session !== undefined) {
+    fields.scope_session = expectOptionalMemoryBinding(
+      record.scope_session,
+      `${path}.scope_session`,
+    );
+  }
+  if (record.scope_agent !== undefined) {
+    fields.scope_agent = expectOptionalMemoryBinding(
+      record.scope_agent,
+      `${path}.scope_agent`,
+    );
+  }
+  return fields;
+}
+
 export function parseCreateProductMemoryTopicRequest(
   value: CreateProductMemoryTopicRequest,
   path = "create product memory topic request",
@@ -521,6 +588,11 @@ export function parseCreateProductMemoryTopicRequest(
       "confidence",
       "description",
       "content",
+      "supersedes",
+      "valid_from",
+      "valid_until",
+      "scope_session",
+      "scope_agent",
     ],
     path,
   );
@@ -542,6 +614,7 @@ export function parseCreateProductMemoryTopicRequest(
       noControls: true,
     }),
     content: expectMemoryContent(record.content, `${path}.content`),
+    ...optionalMemoryFields(record, path),
   };
 }
 
@@ -560,6 +633,11 @@ export function parseUpdateProductMemoryTopicRequest(
       "description",
       "content",
       "expected_updated_at",
+      "supersedes",
+      "valid_from",
+      "valid_until",
+      "scope_session",
+      "scope_agent",
     ],
     path,
   );
@@ -580,6 +658,7 @@ export function parseUpdateProductMemoryTopicRequest(
       noControls: true,
     }),
     content: expectMemoryContent(record.content, `${path}.content`),
+    ...optionalMemoryFields(record, path),
   };
   if (record.expected_updated_at !== undefined) {
     request.expected_updated_at = expectString(

@@ -49,6 +49,7 @@ describe("MemorySettings", () => {
         layer: "durable",
         memory_type: "reference",
         scope: "session",
+        scope_session: "01HFBR-test-session",
         source: "llm_tool",
         source_kind: "model_inference",
         source_ref: "tool_call:test",
@@ -57,6 +58,9 @@ describe("MemorySettings", () => {
         created_at: "2026-07-26T00:00:00Z",
         updated_at: "2026-07-27T00:00:00Z",
         description: "A durable topic with session scope",
+        supersedes: "older-fact",
+        valid_from: "2026-01-01T00:00:00.000000Z",
+        valid_until: "2027-01-01T00:00:00.000000Z",
         metadata_truncated: false,
       },
       content: "Retain this exact body.",
@@ -67,6 +71,10 @@ describe("MemorySettings", () => {
       slug: "session-reference",
       memoryType: "reference",
       scope: "session",
+      scopeSession: "01HFBR-test-session",
+      supersedes: "older-fact",
+      validFrom: "2026-01-01T00:00:00.000000Z",
+      validUntil: "2027-01-01T00:00:00.000000Z",
       content: "Retain this exact body.",
       expectedUpdatedAt: "2026-07-27T00:00:00Z",
     });
@@ -74,6 +82,8 @@ describe("MemorySettings", () => {
       memoryType: "project",
       scope: "project",
       confidence: "0.8",
+      scopeSession: "",
+      scopeAgent: "",
     });
   });
 });

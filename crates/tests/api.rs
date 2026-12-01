@@ -2715,8 +2715,10 @@ async fn product_memory_crud_flow(sqlite: bool) {
         rove_state::memory::store::migrate_memory(&server.path().join("platform-memory"), true)
             .unwrap();
     }
+    let user_root = tempfile::TempDir::new().unwrap();
     let mut config = test_config();
     config.memory.durable_dir = "platform-memory".into();
+    config.user_state_roots = Some(UserStateRoots::from_root(user_root.path()));
     let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
     let workspace = create_product_workspace(&app, server.path()).await;
     let workspace_id = workspace["id"].as_str().unwrap();
@@ -2798,6 +2800,45 @@ async fn product_memory_crud_flow(sqlite: bool) {
         .await
         .unwrap();
     assert_eq!(second.status(), StatusCode::CREATED);
+    // Global scope routes to the user-level store, never the workspace:
+    // the workspace store stays ignorant of the slug, and the user store
+    // auto-initializes because no legacy user-memory format exists.
+    let user_memory_dir = user_root.path().join("memory");
+    assert!(
+        rove_state::memory::store::sqlite_memory_enabled(&user_memory_dir).unwrap(),
+        "the first global write initializes the user store"
+    );
+    assert!(
+        !std::fs::read_to_string(
+            server
+                .path()
+                .join("platform-memory/topics/beta-preference.md")
+        )
+        .map(|document| document.contains("Prefer concise output"))
+        .unwrap_or(false),
+        "the workspace store must not carry the global topic"
+    );
+    // Reads resolve through the workspace-first composition: the user-store
+    // topic answers under this workspace's URL.
+    let global_read = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/product/memory/topics/beta-preference?workspace_id={workspace_id}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(global_read.status(), StatusCode::OK);
+    let global_read: serde_json::Value = decode_json(global_read).await;
+    assert_eq!(global_read["topic"]["scope"], "global");
+    assert!(
+        global_read["content"].as_str().unwrap().contains("concise"),
+        "the user-store copy answers the read: {global_read}"
+    );
 
     let filtered = app
         .clone()
@@ -2886,7 +2927,7 @@ async fn product_memory_crud_flow(sqlite: bool) {
     let stale_body = serde_json::json!({
         "title": "Stale overwrite",
         "memory_type": "user",
-        "scope": "global",
+        "scope": "project",
         "confidence": 0.1,
         "description": "Must not land",
         "content": "stale",
@@ -2909,6 +2950,82 @@ async fn product_memory_crud_flow(sqlite: bool) {
     assert_eq!(stale.status(), StatusCode::CONFLICT);
     let stale: serde_json::Value = decode_json(stale).await;
     assert_eq!(stale["code"], "product_memory_conflict");
+
+    // Scope moves across the workspace/user boundary are not revisions: an
+    // otherwise-valid update flipping alpha-rules to global is refused even
+    // with the current CAS timestamp, because delete-plus-recreate is the
+    // only honest cross-store move.
+    let mut crossing_body = update_body.clone();
+    crossing_body["scope"] = serde_json::json!("global");
+    crossing_body["expected_updated_at"] = updated["topic"]["updated_at"].clone();
+    let crossing = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!(
+                    "/product/memory/topics/alpha-rules?workspace_id={workspace_id}"
+                ))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&crossing_body).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        crossing.status(),
+        StatusCode::CONFLICT,
+        "a cross-boundary scope move is refused as a revision"
+    );
+    // The reverse direction — narrowing a user-store topic to the workspace
+    // — is refused identically.
+    let mut narrowing_body = update_body.clone();
+    narrowing_body["scope"] = serde_json::json!("project");
+    let narrowing = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!(
+                    "/product/memory/topics/beta-preference?workspace_id={workspace_id}"
+                ))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&narrowing_body).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(narrowing.status(), StatusCode::CONFLICT);
+    // Same-scope updates of user-store topics DO land in the user store:
+    // the resolution finds the slug there.
+    let mut global_update = serde_json::json!({
+        "title": "Beta Preference",
+        "memory_type": "user",
+        "scope": "global",
+        "confidence": 0.75,
+        "description": "A different durable topic",
+        "content": "Prefer concise output, now confirmed.\n"
+    });
+    global_update["expected_updated_at"] = global_read["topic"]["updated_at"].clone();
+    let global_updated = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!(
+                    "/product/memory/topics/beta-preference?workspace_id={workspace_id}"
+                ))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&global_update).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        global_updated.status(),
+        StatusCode::OK,
+        "same-scope user-store updates land"
+    );
     assert!(
         std::fs::read_to_string(server.path().join("platform-memory/topics/alpha-rules.md"))
             .unwrap()

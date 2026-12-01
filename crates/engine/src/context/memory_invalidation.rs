@@ -77,6 +77,10 @@ pub struct ActiveMemoryGuard {
     /// The run's scope visibility — fixed for the run's lifetime because the
     /// session and agent identities it derives from are.
     visibility: rove_state::memory::durable::ScopeVisibility,
+    /// The user-level store this host composes, when one resolved. Probe and
+    /// capture cover it exactly like the workspace store: user-memory
+    /// revocation reaches in-flight prompts through the same machinery.
+    user_memory_dir: Option<PathBuf>,
     token: Option<MemoryProbeToken>,
     /// `None` until the first successful capture; a capture failure retries
     /// at the next probe change instead of disabling enforcement.
@@ -134,12 +138,14 @@ impl ActiveMemoryGuard {
         query: &str,
         recall_limit: usize,
         visibility: rove_state::memory::durable::ScopeVisibility,
+        user_memory_dir: Option<PathBuf>,
     ) -> Self {
         let mut guard = Self {
             memory_dir,
             query: query.to_string(),
             recall_limit,
             visibility,
+            user_memory_dir,
             token: None,
             snapshot: None,
             withdrawal_latched: false,
@@ -151,7 +157,7 @@ impl ActiveMemoryGuard {
     }
 
     fn capture(&mut self) {
-        let token = match probe_memory_backend(&self.memory_dir) {
+        let token = match probe_memory_backend(&self.memory_dir, self.user_memory_dir.as_deref()) {
             Ok(token) => token,
             Err(error) => {
                 tracing::warn!(error = %error, "memory invalidation probe failed");
@@ -163,6 +169,7 @@ impl ActiveMemoryGuard {
             &self.query,
             self.recall_limit,
             &self.visibility,
+            self.user_memory_dir.as_deref(),
         ) {
             Ok(snapshot) => {
                 self.snapshot = Some(snapshot);
@@ -184,7 +191,7 @@ impl ActiveMemoryGuard {
     /// unrepaired original (planned steps clone it per step) even when the
     /// backend never changed.
     pub fn poll(&mut self) {
-        match probe_memory_backend(&self.memory_dir) {
+        match probe_memory_backend(&self.memory_dir, self.user_memory_dir.as_deref()) {
             Ok(token) => {
                 if self.token.as_ref() != Some(&token) {
                     self.capture();
@@ -984,7 +991,7 @@ mod tests {
         permissions::set_permissions(&memory_dir, 0, true, true, true, None, None).unwrap();
 
         let mut guard =
-            ActiveMemoryGuard::new(memory_dir.clone(), "database", 8, Default::default());
+            ActiveMemoryGuard::new(memory_dir.clone(), "database", 8, Default::default(), None);
         let mut working: Vec<Message> = Vec::new();
         // First turn: recall is granted, the section injects, no notice.
         let application = apply_memory_invalidation(&mut guard, &mut working, &[]);
@@ -1096,7 +1103,7 @@ mod tests {
         permissions::set_permissions(&memory_dir, 0, true, true, true, None, None).unwrap();
 
         let mut guard =
-            ActiveMemoryGuard::new(memory_dir.clone(), "database", 8, Default::default());
+            ActiveMemoryGuard::new(memory_dir.clone(), "database", 8, Default::default(), None);
         let mut working: Vec<Message> = Vec::new();
         // History quotes the live topic through a read_memory round.
         let history = vec![
@@ -1220,7 +1227,7 @@ mod tests {
         // (injection), then never again — the mid-step repair writes into the
         // step's clone, not into this original.
         let mut guard =
-            ActiveMemoryGuard::new(memory_dir.clone(), "database", 8, Default::default());
+            ActiveMemoryGuard::new(memory_dir.clone(), "database", 8, Default::default(), None);
         let mut plan_loop_original: Vec<Message> = Vec::new();
         apply_memory_invalidation(&mut guard, &mut plan_loop_original, &[]);
         assert!(
@@ -1399,7 +1406,7 @@ mod tests {
         }
         permissions::set_permissions(&memory_dir, 0, true, true, true, None, None).unwrap();
         let mut guard =
-            ActiveMemoryGuard::new(memory_dir.clone(), "database", 8, Default::default());
+            ActiveMemoryGuard::new(memory_dir.clone(), "database", 8, Default::default(), None);
         let mut working: Vec<Message> = Vec::new();
         apply_memory_invalidation(&mut guard, &mut working, &[]);
         assert!(working.iter().any(|m| m.content.contains("aurora")));

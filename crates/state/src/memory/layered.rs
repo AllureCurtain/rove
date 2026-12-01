@@ -18,15 +18,21 @@ pub fn load_prompt_memory_sync(
     query: &str,
     durable_recall_limit: usize,
     visibility: ScopeVisibility,
+    user_memory_dir: Option<std::path::PathBuf>,
 ) -> std::io::Result<PromptMemory> {
-    let durable_index =
-        match recall_durable_memory_sync(workspace, query, durable_recall_limit, visibility) {
-            Ok(index) => index,
-            Err(err) => {
-                tracing::warn!(error = %err, "failed to recall durable memory");
-                None
-            }
-        };
+    let durable_index = match recall_durable_memory_sync(
+        workspace,
+        query,
+        durable_recall_limit,
+        visibility,
+        user_memory_dir,
+    ) {
+        Ok(index) => index,
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to recall durable memory");
+            None
+        }
+    };
 
     let session_summary = if let Some(summary) = resume_summary {
         Some(summary.to_string())
@@ -58,6 +64,7 @@ pub fn load_prompt_memory_from_paths_sync(
         query,
         memory_paths.recall_limit,
         visibility,
+        memory_paths.user_durable_dir.clone(),
     ) {
         Ok(index) => index,
         Err(err) => {

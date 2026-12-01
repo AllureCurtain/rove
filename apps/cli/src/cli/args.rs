@@ -114,6 +114,10 @@ pub enum Command {
     },
     /// Inspect or explicitly migrate durable memory storage.
     Memory {
+        /// Operate on the operator's user-level memory store shared across
+        /// all workspaces instead of the selected workspace's store.
+        #[arg(long, global = true)]
+        user: bool,
         #[command(subcommand)]
         command: MemoryCommand,
     },
