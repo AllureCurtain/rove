@@ -314,9 +314,11 @@ impl AgentKernelHost for StepKernelHost<'_> {
                     &mut guard,
                     &mut self.working_memory,
                     &[&self.history, &state.history],
+                    self.compact_summary.as_deref(),
                 )
             });
             let mut projected = None;
+            let mut projected_summary = None;
             if let Some(application) = invalidation {
                 if application.repaired {
                     yield KernelBeforeModelTurnItem::Event(StreamEvent::ModelStatus {
@@ -324,6 +326,7 @@ impl AgentKernelHost for StepKernelHost<'_> {
                         message: crate::run_loop::memory_invalidation_message(&application.report),
                     });
                 }
+                projected_summary = application.projected_compact_summary;
                 projected = Some(application.projected_histories);
             }
             let mut projected_iter = projected.into_iter().flat_map(|entries| entries.into_iter());
@@ -334,7 +337,9 @@ impl AgentKernelHost for StepKernelHost<'_> {
                 projected_kernel_history.as_deref().unwrap_or(&state.history);
             // Assemble the per-turn copy only after the repair so the
             // refreshed (or removed) memory section and the correction notice
-            // reach the prompt on this same turn.
+            // reach the prompt on this same turn. The injected summary is the
+            // projection, never the stored bytes, exactly as in the unplanned
+            // loop.
             let mut turn_working_memory = self.working_memory.clone();
             turn_working_memory.push(runtime_guidance(&self.ctx));
             turn_working_memory.extend(scoped.messages);
@@ -342,7 +347,7 @@ impl AgentKernelHost for StepKernelHost<'_> {
             let mut context = self.ctx.context_manager.build_with_required_history(
                 &self.step_prompt,
                 &turn_working_memory,
-                self.compact_summary.as_deref(),
+                projected_summary.as_deref().or(self.compact_summary.as_deref()),
                 step_history,
                 kernel_history,
             );
@@ -400,10 +405,18 @@ impl AgentKernelHost for StepKernelHost<'_> {
                     });
                 }
 
+                // The summary may be brand new this turn; it re-projects
+                // through the guard like the unplanned loop's rebuild.
+                let rebuilt_summary = self.ctx.memory_guard.as_ref().and_then(|guard| {
+                    let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
+                    self.compact_summary
+                        .as_deref()
+                        .map(|summary| guard.project_compact_summary(summary))
+                });
                 context = self.ctx.context_manager.build_with_required_history(
                     &self.step_prompt,
                     &turn_working_memory,
-                    self.compact_summary.as_deref(),
+                    rebuilt_summary.as_deref().or(self.compact_summary.as_deref()),
                     step_history,
                     kernel_history,
                 );

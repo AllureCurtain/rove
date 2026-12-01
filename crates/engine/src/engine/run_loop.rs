@@ -371,6 +371,9 @@ pub(crate) fn memory_invalidation_message(
             report.redacted_tool_results
         ));
     }
+    if report.summary_redacted {
+        facts.push("the compaction summary carries redacted spans of deleted memory".to_string());
+    }
     if facts.is_empty() {
         "the memory correction state visible in the prompt changed".to_string()
     } else {
@@ -753,9 +756,11 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                     &mut guard,
                     &mut self.working_memory,
                     &[&state.history],
+                    self.compact_summary.as_deref(),
                 )
             });
             let mut projected_history = None;
+            let mut projected_summary = None;
             if let Some(application) = invalidation {
                 if application.repaired {
                     yield KernelBeforeModelTurnItem::Event(StreamEvent::ModelStatus {
@@ -768,8 +773,13 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                     .into_iter()
                     .next()
                     .flatten();
+                projected_summary = application.projected_compact_summary;
             }
             let prompt_history: &[Message] = projected_history.as_deref().unwrap_or(&state.history);
+            // The injected summary is the projection, never the stored bytes:
+            // verbatim copies of deleted memory redact out of what the model
+            // sees while the trace event and checkpoint keep the original —
+            // re-derivation replays the same input to the same redactions.
             let mut turn_working_memory = self.working_memory.clone();
             turn_working_memory.push(runtime_guidance(&self.ctx));
             turn_working_memory.extend(scoped.messages);
@@ -777,7 +787,7 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
             let mut context = self.ctx.context_manager.build_with_checkpoint(
                 &self.user_message,
                 &turn_working_memory,
-                self.compact_summary.as_deref(),
+                projected_summary.as_deref().or(self.compact_summary.as_deref()),
                 prompt_history,
             );
             attach_content_blocks(&mut context.messages, &self.content_blocks);
@@ -839,11 +849,19 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                 // dropped the history it stands for. Without this the turn goes
                 // out with the history gone and nothing in its place, and the
                 // summary only lands on the next one. PlanReact already
-                // rebuilds here; the two loops now agree.
+                // rebuilds here; the two loops now agree. The summary may be
+                // brand new this turn, so it re-projects through the guard —
+                // cheap on the cache-hit path, correct when it is fresh.
+                let rebuilt_summary = self.ctx.memory_guard.as_ref().and_then(|guard| {
+                    let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
+                    self.compact_summary
+                        .as_deref()
+                        .map(|summary| guard.project_compact_summary(summary))
+                });
                 context = self.ctx.context_manager.build_with_checkpoint(
                     &self.user_message,
                     &turn_working_memory,
-                    self.compact_summary.as_deref(),
+                    rebuilt_summary.as_deref().or(self.compact_summary.as_deref()),
                     prompt_history,
                 );
                 if context.over_hard_limit {
