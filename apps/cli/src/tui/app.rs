@@ -600,6 +600,10 @@ where
     {
         let workspace_memory = runtime.config.workspace_bounded_durable_memory_dir().ok();
         let user_memory = runtime.config.user_memory_durable_dir();
+        // Notes land where `memory.session_dir` resolves — a custom location
+        // outside the durable directory is invisible to the store's default
+        // `<durable>/sessions` guess, so the corpus names it explicitly.
+        let session_notes = runtime.config.memory_session_dir();
         tokio::task::spawn_blocking(move || {
             // The workspace store first, then the user-level store. The user
             // pass scans this workspace's session notes as extra corpus:
@@ -610,14 +614,12 @@ where
             // bound of user-store erasure.
             let stores: Vec<(std::path::PathBuf, Vec<std::path::PathBuf>)> = workspace_memory
                 .iter()
-                .map(|directory| (directory.clone(), Vec::new()))
-                .chain(user_memory.iter().map(|directory| {
-                    let extras = workspace_memory
+                .map(|directory| (directory.clone(), vec![session_notes.clone()]))
+                .chain(
+                    user_memory
                         .iter()
-                        .map(|workspace| workspace.join("sessions"))
-                        .collect();
-                    (directory.clone(), extras)
-                }))
+                        .map(|directory| (directory.clone(), vec![session_notes.clone()])),
+                )
                 .collect();
             for (directory, scan_extras) in stores {
                 let sqlite_enabled =

@@ -101,19 +101,16 @@ pub fn run(
             }
             // The deterministic pass owns one short-lived handle; extraction
             // opens its own per phase so the cross-process barrier never
-            // outlives a provider call.
-            // The user-store pass scans the current workspace's session
-            // notes as extra corpus: copies of global facts live in
-            // workspace session notes, so scanning only the user store's own
-            // sessions directory would redact nothing. Other workspaces are
-            // covered by the API host's fleet-wide tick.
-            let scan_extras: Vec<PathBuf> = if user {
-                resolved_directory(&workspace, &config)
-                    .map(|workspace_memory| vec![workspace_memory.join("sessions")])
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+            // outlives a provider call. The corpus names the configured
+            // session-notes directory explicitly: notes land where
+            // `memory.session_dir` resolves, and a custom location outside
+            // the durable directory is invisible to the store's default
+            // `<durable>/sessions` guess. The user-store pass scans the same
+            // notes as extra corpus because copies of global facts live in
+            // workspace session notes; other workspaces are covered by the
+            // API host's fleet-wide tick.
+            let session_notes = config.memory_session_dir();
+            let scan_extras: Vec<PathBuf> = vec![session_notes];
             let (redriven, report) = {
                 let mut store = MemoryStore::open(&directory)?;
                 let redriven = redrive_dead

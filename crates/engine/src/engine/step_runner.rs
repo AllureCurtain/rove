@@ -368,10 +368,26 @@ impl AgentKernelHost for StepKernelHost<'_> {
 
             if context.auto_compaction_needed && context.dropped_history_messages > 0 {
                 let compacted_count = context.dropped_history_messages.min(step_history.len());
+                // The compaction input projects through the erasure-shingle
+                // lens exactly like the unplanned loop's: prose copies of
+                // deleted memory must never reach the summary model, or every
+                // compaction re-copies them into fresh prose. With no shingles
+                // outstanding the projection returns the input unchanged.
+                let compaction_input = self.ctx.memory_guard.as_ref().map_or_else(
+                    || step_history[..compacted_count].to_vec(),
+                    |guard| {
+                        let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
+                        guard.project_compaction_input(&step_history[..compacted_count])
+                    },
+                );
                 let mut flush_notes = Vec::new();
                 if compacted_count > 0 {
-                    let candidate_notes =
-                        extract_session_memory_notes(&step_history[..compacted_count]);
+                    // Notes extract from the PROJECTED compaction input, never
+                    // the raw history — the unplanned loop's doctrine applies
+                    // identically here: the session-notes file is a persistent
+                    // copy no scan re-visits, so verbatim deleted-memory prose
+                    // must never reach it.
+                    let candidate_notes = extract_session_memory_notes(&compaction_input);
                     if !candidate_notes.is_empty()
                         && append_session_notes_to_dir_sync(
                             &self.ctx.memory_paths.session_dir,
@@ -387,18 +403,6 @@ impl AgentKernelHost for StepKernelHost<'_> {
                     }
                 }
 
-                // The compaction input projects through the erasure-shingle
-                // lens exactly like the unplanned loop's: prose copies of
-                // deleted memory must never reach the summary model, or every
-                // compaction re-copies them into fresh prose. With no shingles
-                // outstanding the projection returns the input unchanged.
-                let compaction_input = self.ctx.memory_guard.as_ref().map_or_else(
-                    || step_history[..compacted_count].to_vec(),
-                    |guard| {
-                        let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
-                        guard.project_compaction_input(&step_history[..compacted_count])
-                    },
-                );
                 if let Ok(update) = maybe_compact_history(
                     self.compaction
                         .as_mut()
