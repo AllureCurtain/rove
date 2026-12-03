@@ -1,3 +1,5 @@
+//! Layered runtime configuration and operator constraints.
+
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::net::SocketAddr;
@@ -391,6 +393,8 @@ pub struct ShellConfig {
     pub timeout_ms: u64,
     pub max_output_bytes: usize,
     pub inherit_environment: bool,
+    pub environment_allowlist: Vec<String>,
+    pub sandbox: bool,
     pub denylist: Vec<String>,
 }
 
@@ -545,7 +549,9 @@ impl Default for ShellConfig {
         Self {
             timeout_ms: 30_000,
             max_output_bytes: 64 * 1024,
-            inherit_environment: true,
+            inherit_environment: false,
+            environment_allowlist: rove_tools::shell::default_environment_allowlist(),
+            sandbox: cfg!(any(target_os = "macos", target_os = "linux")),
             denylist: Vec::new(),
         }
     }
@@ -928,6 +934,8 @@ impl AppConfig {
             timeout_ms: self.tool.shell.timeout_ms,
             max_output_bytes: self.tool.shell.max_output_bytes,
             inherit_environment: self.tool.shell.inherit_environment,
+            environment_allowlist: self.tool.shell.environment_allowlist.clone(),
+            sandbox: self.tool.shell.sandbox,
             denylist: self.tool.shell.denylist.clone(),
         }
     }
@@ -1423,6 +1431,7 @@ impl AppConfig {
             anyhow::bail!("runtime.compaction_failure_threshold must be greater than 0");
         }
         self.validate_execution_config()?;
+        self.validate_shell_config()?;
         if self.runtime.context_reserved_tokens >= self.runtime.context_hard_limit_tokens {
             anyhow::bail!(
                 "runtime.context_reserved_tokens must be less than context_hard_limit_tokens"
@@ -1455,6 +1464,30 @@ impl AppConfig {
         }
         self.validate_api_remote_mode()?;
         self.validate_workspace_paths()?;
+        Ok(())
+    }
+
+    fn validate_shell_config(&self) -> anyhow::Result<()> {
+        if !(1..=3_600_000).contains(&self.tool.shell.timeout_ms) {
+            anyhow::bail!("tool.shell.timeout_ms must be between 1 and 3600000");
+        }
+        if !(1..=16 * 1024 * 1024).contains(&self.tool.shell.max_output_bytes) {
+            anyhow::bail!("tool.shell.max_output_bytes must be between 1 and 16777216");
+        }
+        if self.tool.shell.environment_allowlist.len() > 128
+            || self.tool.shell.environment_allowlist.iter().any(|name| {
+                name.is_empty()
+                    || name.len() > 256
+                    || !name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                    || name.as_bytes()[0].is_ascii_digit()
+            })
+        {
+            anyhow::bail!(
+                "tool.shell.environment_allowlist must contain at most 128 valid environment variable names"
+            );
+        }
         Ok(())
     }
 
@@ -1826,6 +1859,10 @@ struct ShellConfigLayer {
     #[serde(skip_serializing_if = "Option::is_none")]
     inherit_environment: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    environment_allowlist: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sandbox: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     denylist: Option<Vec<String>>,
 }
 
@@ -2172,6 +2209,14 @@ fn env_layer(
         shell.inherit_environment = Some(parse_env_bool("ROVE_SHELL_INHERIT_ENVIRONMENT", &value)?);
         keys.push("ROVE_SHELL_INHERIT_ENVIRONMENT".to_string());
     }
+    if let Some(value) = env_string("ROVE_SHELL_ENVIRONMENT_ALLOWLIST") {
+        shell.environment_allowlist = Some(parse_csv(&value));
+        keys.push("ROVE_SHELL_ENVIRONMENT_ALLOWLIST".to_string());
+    }
+    if let Some(value) = env_string("ROVE_SHELL_SANDBOX") {
+        shell.sandbox = Some(parse_env_bool("ROVE_SHELL_SANDBOX", &value)?);
+        keys.push("ROVE_SHELL_SANDBOX".to_string());
+    }
     if let Some(value) = env_string("ROVE_SHELL_DENYLIST") {
         shell.denylist = Some(parse_csv(&value));
         keys.push("ROVE_SHELL_DENYLIST".to_string());
@@ -2462,6 +2507,8 @@ fn has_shell_values(layer: &ShellConfigLayer) -> bool {
     layer.timeout_ms.is_some()
         || layer.max_output_bytes.is_some()
         || layer.inherit_environment.is_some()
+        || layer.environment_allowlist.is_some()
+        || layer.sandbox.is_some()
         || layer.denylist.is_some()
 }
 
@@ -2575,6 +2622,8 @@ mod tests {
             "ROVE_SHELL_TIMEOUT_MS",
             "ROVE_SHELL_MAX_OUTPUT_BYTES",
             "ROVE_SHELL_INHERIT_ENVIRONMENT",
+            "ROVE_SHELL_ENVIRONMENT_ALLOWLIST",
+            "ROVE_SHELL_SANDBOX",
             "ROVE_SHELL_DENYLIST",
             "ROVE_MEMORY_SESSION_DIR",
             "ROVE_MEMORY_DURABLE_DIR",
@@ -2614,6 +2663,34 @@ mod tests {
             parse_csv(" fallback-a, ,fallback-b,, fallback-c "),
             vec!["fallback-a", "fallback-b", "fallback-c"]
         );
+    }
+
+    #[test]
+    fn shell_policy_rejects_invalid_limits_and_environment_names() {
+        let mut config = AppConfig::default();
+        assert!(!config.tool.shell.inherit_environment);
+        assert!(
+            !config
+                .tool
+                .shell
+                .environment_allowlist
+                .iter()
+                .any(|name| name == "OPENAI_API_KEY")
+        );
+        config.tool.shell.timeout_ms = 0;
+        assert!(config.validate_shell_config().is_err());
+        config.tool.shell.timeout_ms = 3_600_001;
+        assert!(config.validate_shell_config().is_err());
+        config.tool.shell.timeout_ms = 1000;
+        config.tool.shell.max_output_bytes = 0;
+        assert!(config.validate_shell_config().is_err());
+        config.tool.shell.max_output_bytes = 1024;
+        for name in ["", "KEY=VALUE", "1INVALID", "BAD\nNAME"] {
+            config.tool.shell.environment_allowlist = vec![name.to_owned()];
+            assert!(config.validate_shell_config().is_err());
+        }
+        config.tool.shell.environment_allowlist = vec!["CUSTOM_BUILD_PATH".to_owned()];
+        config.validate_shell_config().unwrap();
     }
 
     #[test]

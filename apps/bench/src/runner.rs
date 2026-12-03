@@ -544,8 +544,7 @@ fn benchmark_engine(
     let policy = ShellPolicy {
         timeout_ms: 10_000,
         max_output_bytes: 64 * 1024,
-        inherit_environment: true,
-        denylist: Vec::new(),
+        ..ShellPolicy::default()
     };
     let registry = tool_registry_with_shell_policy(workspace, policy);
     let mut engine = Engine::with_workspace_and_approval_decision(

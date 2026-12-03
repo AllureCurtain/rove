@@ -6,6 +6,7 @@
 - Rust stable (`rust-toolchain.toml`)
 - Node.js 22, pnpm 10 (Web and Desktop)
 - Desktop packaging: Tauri 2 platform dependencies; Windows needs WebView2 and MSVC build tools
+- Linux shell execution: install `bubblewrap` (`bwrap`); sandboxed shell calls fail closed when it is unavailable
 - Optional: Python 3 (`scripts/tui-pty-smoke.py`)
 
 ## First-time setup
@@ -38,9 +39,20 @@ Config options are authoritative in the environment layer of `apps/bootstrap/src
 | `ROVE_MCP_CONFIG` | Explicit MCP catalog file |
 | `ROVE_DISABLE_NATIVE_FOLDER_PICKER` | Disable the native folder picker, for headless environments |
 | `ROVE_STATE_*` / `ROVE_MEMORY_*` / `ROVE_CONTEXT_*` / `ROVE_SHELL_*` / `ROVE_ROUTING_*` | Overrides for the corresponding config sections; semantics in `config.rs` |
+| `ROVE_SHELL_ENVIRONMENT_ALLOWLIST` | Comma-separated environment variable names retained by shell tools (replaces the default list) |
+| `ROVE_SHELL_SANDBOX` | Workspace write sandbox; defaults to true on macOS/Linux and false on unsupported platforms |
+| `ROVE_SHELL_INHERIT_ENVIRONMENT` | Explicit full environment inheritance; defaults to false |
 | `ROVE_EXECUTION_*` | Execution budget overrides: `ROVE_EXECUTION_MAX_PLAN_STEPS`, `ROVE_EXECUTION_MAX_STEP_ATTEMPTS`, `ROVE_EXECUTION_MAX_MODEL_TURNS`, `ROVE_EXECUTION_MAX_MODEL_TURNS_PER_STEP`, `ROVE_EXECUTION_MAX_TOOL_CALLS`, `ROVE_EXECUTION_MAX_TOOL_CALLS_PER_STEP`, `ROVE_EXECUTION_MAX_PLAN_REVISIONS`, `ROVE_EXECUTION_MAX_MODEL_REPAIRS`, `ROVE_EXECUTION_MAX_FINALIZATION_TURNS`, `ROVE_EXECUTION_MAX_WALL_TIME_MS`, `ROVE_EXECUTION_MAX_TOTAL_TOKENS`, `ROVE_EXECUTION_MAX_COST_MICROUNITS` |
 
 Execution budgets (`[runtime.execution]`) are settable in the user config (`~/.rove/config.toml`), a trusted workspace `.rove/config.toml`, or through the `ROVE_EXECUTION_*` env vars above; precedence is user < project < env. Fields: `max_plan_steps`, `max_step_attempts`, `max_model_turns`, `max_model_turns_per_step` (default 48), `max_tool_calls`, `max_tool_calls_per_step`, `max_plan_revisions`, `max_model_repairs`, `max_finalization_turns`, `max_wall_time_ms`, `max_total_tokens`, `max_cost_microunits`. `evaluator_mode`/`finalizer_policy` are config-file-only (no env mapping). Semantics live in `ExecutionConfig`/`ExecutionPolicy`.
+
+## Shell policy
+
+`[tool.shell]` defaults to a 30,000 ms timeout, 64 KiB output, `inherit_environment = false`, and `environment_allowlist = ["PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM", "SystemRoot", "WINDIR", "COMSPEC", "PATHEXT"]`. The shell is non-login (`sh -c` on Unix), so startup files do not repopulate omitted credentials. Add only required build variables in trusted operator configuration. A tool call may shorten `timeout_ms` but cannot exceed the configured cap. Configuration bounds are 1–3,600,000 ms, 1 byte–16 MiB output and at most 128 valid variable names of at most 256 bytes each.
+
+On macOS the default write boundary uses Seatbelt; Linux uses bubblewrap with the filesystem read-only outside the workspace and an isolated PID namespace. Existing `.git` and `.rove` paths are protected; macOS also denies creating those paths. Reads and network access are not isolated. The no-follow preflight rejects multiply linked regular files, symlinks at or within `.git`/`.rove`, and workspaces exceeding 100,000 entries. For pnpm workspaces use copy imports if the default hardlinked store would prevent execution. Unsupported platforms refuse an explicitly enabled sandbox. `sandbox = false` is an explicit trusted-configuration opt-out from write isolation.
+
+Timeout, cancellation, dropped futures and normal exit clean up ordinary Unix process groups and bound output-pipe drainage. A macOS child that creates a new session can outlive that group while retaining its write sandbox; Windows currently kills only the direct child. These are not complete hostile-process containment guarantees. Tests cover external/symlink/hardlink writes, environment isolation, operator timeout caps, ordinary descendants and detached pipes. Linux and Windows behavior must also pass their platform gates.
 
 ## Commands
 

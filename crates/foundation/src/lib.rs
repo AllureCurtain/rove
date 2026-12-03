@@ -21,6 +21,7 @@ pub mod events;
 pub mod execution;
 pub mod hashing;
 pub mod mcp_types;
+mod process_sandbox;
 pub mod prompt_metadata;
 pub mod root;
 pub mod runtime_identity;

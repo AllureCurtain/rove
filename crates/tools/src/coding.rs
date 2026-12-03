@@ -1490,6 +1490,7 @@ pub(crate) fn map_environment_error(error: EnvironmentError) -> ToolError {
         EnvironmentError::ResourceLimit(resource) => ToolError::InvalidInput {
             reason: format!("execution resource limit reached: {resource}"),
         },
+        EnvironmentError::SandboxUnavailable { reason } => ToolError::PermissionDenied { reason },
         EnvironmentError::Host(reason) => ToolError::ExecutionFailed { reason },
     }
 }

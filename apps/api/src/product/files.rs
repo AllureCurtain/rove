@@ -755,7 +755,7 @@ fn map_environment_op_error(error: rove_foundation::environment::EnvironmentErro
             "workspace path was not found",
         ),
         E::Conflict(_) => conflict_op("the target already exists or is not empty"),
-        E::CapabilityUnavailable(_) => ApiError::conflict_with_code(
+        E::CapabilityUnavailable(_) | E::SandboxUnavailable { .. } => ApiError::conflict_with_code(
             ProductErrorCode::ProjectTrustRequired.as_str(),
             "workspace file writes are not permitted on this workspace",
         ),
