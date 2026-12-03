@@ -385,6 +385,10 @@ pub struct ResolvedAgentRun {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[serde(rename_all = "snake_case", tag = "error")]
 pub enum AgentActivationError {
+    #[error(
+        "Agent snapshot contains a credential; remove it from instructions and procedures before running"
+    )]
+    SensitiveSnapshot,
     #[error("workspace Agent sources are not authorized by Project Trust")]
     WorkspaceSourceNotAuthorized,
     #[error("builtin Agent '{agent_id}' is not implemented")]
@@ -408,6 +412,7 @@ pub enum AgentActivationError {
 impl AgentActivationError {
     pub fn code(&self) -> &'static str {
         match self {
+            Self::SensitiveSnapshot => "agent_snapshot_contains_credential",
             Self::WorkspaceSourceNotAuthorized => "workspace_source_not_authorized",
             Self::UnsupportedBuiltin { .. } => "unsupported_builtin_agent",
             Self::Package(error) => error.code(),
@@ -524,6 +529,11 @@ impl AgentRuntime {
             }
             None => (self.fresh_profile(user_message)?, false),
         };
+        let serialized =
+            serde_json::to_string(&profile).map_err(|_| AgentActivationError::SensitiveSnapshot)?;
+        if rove_foundation::secrets::registry().redact_json_text(&serialized) != serialized {
+            return Err(AgentActivationError::SensitiveSnapshot);
+        }
         let identity = AgentProfileIdentity::from_profile(&profile);
         let prompt = assemble_prompt(&profile);
         let mut diagnostics = self.load_diagnostics.clone();
@@ -1445,6 +1455,36 @@ max_selected = 2
         );
         assert_eq!(resolved.profile.hydrated_procedures.len(), 1);
         assert!(resolved.profile.validate_snapshot().is_ok());
+    }
+
+    #[test]
+    fn credential_in_hydrated_procedure_refuses_fresh_and_resumed_run_admission() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let workspace = Workspace::detect(temp.path()).unwrap();
+        write_agent(&workspace);
+        let path = workspace.root.join("agents/ops/procedures/rollback.md");
+        let canary = "procedure-admission-credential-20261203";
+        let original = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(path, format!("{original}\n{canary}")).unwrap();
+        let runtime = AgentRuntime::load(
+            &workspace,
+            authorized(AgentSelector::parse("workspace:ops").unwrap()),
+            facts(),
+        )
+        .unwrap();
+        let original = runtime
+            .resolve_for_run("diagnose rollback", None)
+            .unwrap()
+            .profile;
+        original.validate_snapshot().unwrap();
+        assert!(rove_foundation::secrets::registry().register_value(canary));
+        for pinned in [None, Some(&original)] {
+            assert!(matches!(
+                runtime.resolve_for_run("diagnose rollback", pinned),
+                Err(AgentActivationError::SensitiveSnapshot)
+            ));
+        }
+        original.validate_snapshot().unwrap();
     }
 
     #[test]

@@ -1,8 +1,10 @@
+//! Canonical append-only lifecycle traces and run directories.
+
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +49,7 @@ pub struct TraceWriter {
     run_id: Option<RunId>,
     index: Option<StateIndex>,
     next_seq: Arc<AtomicU64>,
+    failed: Arc<AtomicBool>,
 }
 
 impl TraceWriter {
@@ -59,6 +62,7 @@ impl TraceWriter {
             run_id: None,
             index: None,
             next_seq: Arc::new(AtomicU64::new(1)),
+            failed: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -68,7 +72,7 @@ impl TraceWriter {
         writer.index = Some(index.clone());
         // Seed the in-memory counter from the durable high-water mark exactly
         // once; subsequent appends never query the database again.
-        let last = index.last_event_seq(run_id).unwrap_or(0);
+        let last = index.last_event_seq(run_id)?;
         writer.next_seq = Arc::new(AtomicU64::new(last.saturating_add(1)));
         Ok(writer)
     }
@@ -98,8 +102,8 @@ impl TraceWriter {
             // authority-first redaction as the file: the index is what SSE
             // replays and the transcript projection read, so a credential that
             // only the trace file scrubbed would still reach a client.
-            let bare = redact_event_json(event)?;
-            index.append_event(run_id, seq, event, &bare)?;
+            let bare = self.record_result(redact_event_json(event))?;
+            self.record_result(index.append_event(run_id, seq, event, &bare))?;
         }
         Ok(())
     }
@@ -119,7 +123,7 @@ impl TraceWriter {
         };
         self.append_line(&line)?;
         if let (Some(index), Some(run_id)) = (&self.index, self.run_id) {
-            index.advance_event_seq(run_id, seq)?;
+            self.record_result(index.advance_event_seq(run_id, seq))?;
         }
         Ok(())
     }
@@ -142,7 +146,7 @@ impl TraceWriter {
         };
         self.append_line(&line)?;
         if let (Some(index), Some(run_id)) = (&self.index, self.run_id) {
-            index.advance_event_seq(run_id, seq)?;
+            self.record_result(index.advance_event_seq(run_id, seq))?;
         }
         Ok(())
     }
@@ -181,6 +185,22 @@ impl TraceWriter {
     }
 
     fn append_line(&self, line: &TraceLine) -> std::io::Result<String> {
+        self.record_result(self.append_line_inner(line))
+    }
+
+    fn record_result<T>(&self, result: std::io::Result<T>) -> std::io::Result<T> {
+        result.inspect_err(|_| {
+            self.failed.store(true, Ordering::SeqCst);
+        })
+    }
+
+    /// Whether any append failed, including writes through a clone. Later
+    /// successful appends cannot restore a missing lifecycle or history line.
+    pub fn has_failed(&self) -> bool {
+        self.failed.load(Ordering::SeqCst)
+    }
+
+    fn append_line_inner(&self, line: &TraceLine) -> std::io::Result<String> {
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -194,6 +214,13 @@ impl TraceWriter {
         // search.
         let json = rove_foundation::secrets::registry().redact_json_text(&json);
         writeln!(file, "{}", json)?;
+        file.sync_data()?;
+        #[cfg(unix)]
+        if line.seq == RUN_META_SEQ
+            && let Some(parent) = self.path.parent()
+        {
+            std::fs::File::open(parent)?.sync_all()?;
+        }
         Ok(json)
     }
 
@@ -260,6 +287,71 @@ mod tests {
         StreamEvent::ModelStatus {
             status: "working".to_string(),
             message: message.to_string(),
+        }
+    }
+
+    #[test]
+    fn append_failure_survives_recovery_and_is_shared_with_clones() {
+        use crate::types::{JobId, SessionId};
+        use rove_core::history::HistoryItem;
+
+        for kind in ["event", "history", "resume", "meta"] {
+            let dir = tempfile::tempdir().unwrap();
+            let writer = TraceWriter::new(dir.path()).unwrap();
+            let clone = writer.clone();
+            fs::create_dir(writer.path()).unwrap();
+            let result = match kind {
+                "event" => clone.append(&model_status("failed")),
+                "history" => clone.append_history(&HistoryItem::Message(
+                    rove_models::Message::assistant("failed"),
+                )),
+                "resume" => clone.append_resume_link(RunId::new(), 1),
+                _ => clone.append_run_meta(SessionId::new(), JobId::new(), RunId::new()),
+            };
+            assert!(result.is_err(), "{kind}");
+            assert!(writer.has_failed(), "{kind}");
+            fs::remove_dir(writer.path()).unwrap();
+            clone.append(&model_status("recovered")).unwrap();
+            assert!(writer.has_failed(), "recovery must not hide lost {kind}");
+        }
+    }
+
+    #[test]
+    fn index_failure_is_retained_even_when_the_file_append_succeeds() {
+        use crate::types::{JobId, SessionId};
+        use rove_core::history::HistoryItem;
+
+        for kind in ["event", "history", "resume"] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = super::super::store::StateStore::new(dir.path());
+            let run = store
+                .start_run(SessionId::new(), JobId::new(), RunId::new())
+                .unwrap();
+            let connection = rusqlite::Connection::open(store.index.path()).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TRIGGER fail_trace_index BEFORE UPDATE ON runs
+                 BEGIN SELECT RAISE(ABORT, 'fixture refusal'); END;",
+                )
+                .unwrap();
+            let writer = run.trace_writer.clone();
+            let result = match kind {
+                "event" => writer.append(&model_status("file only")),
+                "history" => writer.append_history(&HistoryItem::Message(
+                    rove_models::Message::assistant("file only"),
+                )),
+                _ => writer.append_resume_link(RunId::new(), 1),
+            };
+            assert!(result.is_err(), "{kind}");
+            assert_eq!(
+                fs::read_to_string(writer.path()).unwrap().lines().count(),
+                2
+            );
+            connection
+                .execute_batch("DROP TRIGGER fail_trace_index;")
+                .unwrap();
+            writer.append(&model_status("recovered")).unwrap();
+            assert!(run.trace_writer.has_failed(), "{kind}");
         }
     }
 

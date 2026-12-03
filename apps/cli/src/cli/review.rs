@@ -181,15 +181,18 @@ pub async fn run(
         };
         recorder.record_event(&persisted, &state_store).await;
     }
-    recorder
-        .finalize(
-            &state_store,
-            &review_workspace,
-            engine.model_id(),
-            &run.run_dir,
-        )
-        .await;
-    let runtime_durable = run.run_dir.join("trace.jsonl").is_file()
+    let artifacts_persisted = !run.trace_writer.has_failed()
+        && recorder
+            .finalize(
+                &state_store,
+                &review_workspace,
+                engine.model_id(),
+                &run.run_dir,
+            )
+            .await
+            .is_ok();
+    let runtime_durable = artifacts_persisted
+        && run.run_dir.join("trace.jsonl").is_file()
         && run.run_dir.join("task_state.json").is_file()
         && run.run_dir.join("report.json").is_file();
     signal_listener.abort();

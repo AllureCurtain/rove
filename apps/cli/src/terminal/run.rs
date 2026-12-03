@@ -27,6 +27,7 @@ pub struct RunEventContext<'a> {
 pub struct RunEventOutcome {
     pub reason: TerminationReason,
     pub view_state: RunViewState,
+    pub artifacts_persisted: bool,
 }
 
 pub async fn drive_run_events<S, F, Fut>(
@@ -55,7 +56,7 @@ where
         job_id,
         run_id,
         run_dir,
-        trace_writer: _,
+        trace_writer,
     } = run;
     let mut recorder = RunArtifactRecorder::new(
         session_id,
@@ -84,14 +85,29 @@ where
         }
     }
 
-    recorder
-        .finalize(state_store, workspace, model_id, &run_dir)
-        .await;
+    let artifacts_persisted = !trace_writer.has_failed()
+        && recorder
+            .finalize(state_store, workspace, model_id, &run_dir)
+            .await
+            .is_ok();
+    if !artifacts_persisted {
+        reason = TerminationReason::Error;
+        let update = RunViewUpdate::RunCompleted {
+            reason: TerminationReason::Error,
+            output: Some("Run artifacts could not be persisted".to_owned()),
+        };
+        view_state.apply_update(update.clone());
+        completion_update = Some(update);
+    }
     if let Some(update) = completion_update {
         on_update(update).await;
     }
 
-    RunEventOutcome { reason, view_state }
+    RunEventOutcome {
+        reason,
+        view_state,
+        artifacts_persisted,
+    }
 }
 
 #[cfg(test)]
@@ -110,6 +126,105 @@ mod tests {
     use rove_state::state::store::StateStore;
 
     use super::{RunEventContext, drive_run_events};
+
+    #[tokio::test]
+    async fn driver_withholds_success_after_a_recovered_trace_failure() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let workspace = Workspace::detect(tmp.path()).unwrap();
+        let state_store = StateStore::new(&workspace.state_dir);
+        let run = state_store
+            .start_run(SessionId::new(), JobId::new(), RunId::new())
+            .unwrap();
+        let trace = run.trace_writer.clone();
+        let report_path = run.run_dir.join("report.json");
+        let events = stream! {
+            yield StreamEvent::RunCompleted {
+                reason: TerminationReason::Final,
+                output: Some("ready".to_owned()),
+            };
+            let original = trace.path().with_extension("before");
+            std::fs::rename(trace.path(), &original).unwrap();
+            std::fs::create_dir(trace.path()).unwrap();
+            assert!(trace.append_history(&rove_core::history::HistoryItem::Message(
+                rove_models::Message::assistant("lost history"),
+            )).is_err());
+            std::fs::remove_dir(trace.path()).unwrap();
+            std::fs::rename(original, trace.path()).unwrap();
+            trace.append(&StreamEvent::RunCompleted {
+                reason: TerminationReason::Final,
+                output: Some("ready".to_owned()),
+            }).unwrap();
+        };
+        let mut published = None;
+        let outcome = drive_run_events(
+            events,
+            RunEventContext {
+                message: "hello".to_owned(),
+                run,
+                resume_state: None,
+                state_store: &state_store,
+                workspace: &workspace,
+                model_id: "fake",
+                runtime_identity: None,
+                agent_profile: None,
+            },
+            |update| {
+                if let RunViewUpdate::RunCompleted { reason, .. } = update {
+                    published = Some(reason);
+                }
+                ready(())
+            },
+        )
+        .await;
+        assert!(!outcome.artifacts_persisted);
+        assert_eq!(outcome.reason, TerminationReason::Error);
+        assert_eq!(published, Some(TerminationReason::Error));
+        assert!(
+            !report_path.exists(),
+            "incomplete trace must not get a final report"
+        );
+    }
+
+    #[tokio::test]
+    async fn driver_reports_failure_when_terminal_artifacts_cannot_be_persisted() {
+        for blocked in ["task_state.json", "report.json"] {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let workspace = Workspace::detect(tmp.path()).unwrap();
+            let state_store = StateStore::new(&workspace.state_dir);
+            let run = state_store
+                .start_run(SessionId::new(), JobId::new(), RunId::new())
+                .unwrap();
+            std::fs::create_dir(run.run_dir.join(blocked)).unwrap();
+            let events = stream::iter(vec![StreamEvent::RunCompleted {
+                reason: TerminationReason::Final,
+                output: Some("model finished".to_owned()),
+            }]);
+            let mut published = None;
+            let outcome = drive_run_events(
+                events,
+                RunEventContext {
+                    message: "hello".to_owned(),
+                    run,
+                    resume_state: None,
+                    state_store: &state_store,
+                    workspace: &workspace,
+                    model_id: "fake",
+                    runtime_identity: None,
+                    agent_profile: None,
+                },
+                |update| {
+                    if let RunViewUpdate::RunCompleted { reason, .. } = update {
+                        published = Some(reason);
+                    }
+                    ready(())
+                },
+            )
+            .await;
+            assert!(!outcome.artifacts_persisted, "{blocked}");
+            assert_eq!(outcome.reason, TerminationReason::Error);
+            assert_eq!(published, Some(TerminationReason::Error));
+        }
+    }
 
     #[tokio::test]
     async fn driver_projects_events_and_finalizes_shared_artifacts() {

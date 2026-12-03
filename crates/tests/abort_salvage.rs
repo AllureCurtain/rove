@@ -306,7 +306,8 @@ impl Harness {
                 engine.model_id(),
                 &run_dir,
             )
-            .await;
+            .await
+            .unwrap();
         let state = self.state_store.load_task_state(run_id).await.unwrap();
         let state_json = std::fs::read_to_string(run_dir.join("task_state.json")).unwrap();
         let trace = std::fs::read_to_string(run_dir.join("trace.jsonl")).unwrap();

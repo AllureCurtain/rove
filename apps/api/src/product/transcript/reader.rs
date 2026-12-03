@@ -205,7 +205,7 @@ impl CanonicalProductTranscriptReader {
             );
         }
 
-        let Some(run_status) = parse_run_status(&run.status) else {
+        let Some(mut run_status) = parse_run_status(&run.status) else {
             push_reason(
                 reasons,
                 reason_for_binding(
@@ -227,6 +227,7 @@ impl CanonicalProductTranscriptReader {
         let mut projected = Vec::with_capacity(record_count);
         let mut terminal = None;
         let mut canonical_incomplete = false;
+        let mut terminal_artifacts_incomplete = false;
         let mut response_limited = false;
         // Durable rows this response read but did not deliver because the
         // requesting client cannot decode their kind. They are neither a gap nor
@@ -396,6 +397,28 @@ impl CanonicalProductTranscriptReader {
                 break;
             }
             if let StreamEvent::RunCompleted { reason, .. } = &event {
+                if record.seq == high_water_seq
+                    && !crate::supervisor::runtime_run_terminal_is_durable(
+                        state_store,
+                        &run,
+                        &event,
+                    )
+                    .await
+                {
+                    push_reason(
+                        reasons,
+                        reason_for_binding(
+                            ProductTranscriptPartialReasonCode::RuntimeStateUnavailable,
+                            binding,
+                            Some(record.seq),
+                            None,
+                        ),
+                    );
+                    canonical_incomplete = true;
+                    terminal_artifacts_incomplete = true;
+                    run_status = RunStatus::Error;
+                    break;
+                }
                 terminal = Some((record.seq, terminal_status_for_reason(reason)));
             }
 
@@ -494,11 +517,9 @@ impl CanonicalProductTranscriptReader {
             canonical_incomplete = true;
         }
 
-        let fallback = if report_fallback_allowed(
-            canonical_incomplete,
-            response_limited,
-            terminal.is_some(),
-        ) {
+        let fallback = if !terminal_artifacts_incomplete
+            && report_fallback_allowed(canonical_incomplete, response_limited, terminal.is_some())
+        {
             self.load_report_fallback(
                 workspace,
                 state_store,
@@ -511,6 +532,14 @@ impl CanonicalProductTranscriptReader {
         } else {
             None
         };
+        if run_status == RunStatus::Done
+            && canonical_incomplete
+            && !response_limited
+            && !every_record_withheld
+            && terminal.is_none()
+        {
+            run_status = RunStatus::Error;
+        }
         let segment = run_segment(
             binding,
             run_status,
@@ -751,7 +780,9 @@ impl CanonicalProductTranscriptReader {
         }
 
         Some(ValidatedFallback {
-            run_status,
+            // A report fallback is partial evidence, never a proof of a
+            // complete lifecycle when canonical events are unavailable.
+            run_status: RunStatus::Error,
             fallback: ProductTranscriptFallback {
                 source: ProductTranscriptFallbackSource::Report,
                 status: report.status,

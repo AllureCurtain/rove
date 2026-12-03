@@ -13,7 +13,89 @@ use std::path::Path;
 
 use rove_foundation::events::{StreamEvent, TraceEntry};
 
+use super::index::RunIndexRecord;
+use super::reverse_trace_scanner::{ReverseJsonlScanner, ScanOutcome};
 use super::trace::TraceLine;
+
+/// Verify every canonical record before trusting an indexed terminal. The
+/// scanner bounds memory per record and does not retain the run's history.
+pub fn read_complete_trace_terminal(run: &RunIndexRecord) -> std::io::Result<Option<StreamEvent>> {
+    if run.last_event_seq == 0 {
+        return Ok(None);
+    }
+    let file = std::fs::File::open(&run.trace_path)?;
+    let mut scanner = ReverseJsonlScanner::new(std::io::BufReader::new(file))?
+        .with_max_record_bytes(8 * 1024 * 1024);
+    let mut expected = Some(run.last_event_seq);
+    let mut terminal = None;
+    while let Some(outcome) = scanner.scan_next::<serde_json::Value>()? {
+        let (Some(seq), ScanOutcome::Parsed(line)) = (expected, outcome) else {
+            return Ok(None);
+        };
+        let payload = if let Some(envelope_seq) = line.get("seq") {
+            if envelope_seq.as_u64() != Some(seq) {
+                return Ok(None);
+            }
+            line.get("event").cloned().unwrap_or_default()
+        } else {
+            line
+        };
+        let entry = match serde_json::from_value::<TraceEntry>(payload.clone()) {
+            Ok(entry) => entry,
+            Err(_)
+                if terminal.is_some()
+                    && seq > 1
+                    && payload
+                        .get("type")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|name| {
+                            !name.is_empty() && !StreamEvent::is_known_event_name(name)
+                        }) =>
+            {
+                // Newer canonical event kinds remain sequence-accounted even
+                // when this reader cannot project their payloads.
+                expected = seq.checked_sub(1);
+                continue;
+            }
+            Err(_) => return Ok(None),
+        };
+        if terminal.is_none() {
+            match &entry {
+                TraceEntry::Ui(event @ StreamEvent::RunCompleted { .. }) => {
+                    terminal = Some(event.clone());
+                }
+                _ => return Ok(None),
+            }
+        } else if matches!(&entry, TraceEntry::Ui(StreamEvent::RunCompleted { .. })) {
+            return Ok(None);
+        }
+        match &entry {
+            TraceEntry::Meta(rove_foundation::events::RunMeta::RunIdentity {
+                session_id,
+                job_id,
+                run_id,
+                ..
+            }) if seq == 0
+                && *session_id == run.session_id
+                && *job_id == run.job_id
+                && *run_id == run.run_id => {}
+            TraceEntry::Meta(_) => return Ok(None),
+            TraceEntry::Ui(StreamEvent::RunStarted { run_id, job_id, .. })
+                if seq == 1 && *run_id == run.run_id && *job_id == run.job_id => {}
+            TraceEntry::Ui(StreamEvent::RunStarted { .. }) => return Ok(None),
+            _ if seq <= 1 => return Ok(None),
+            _ => {}
+        }
+        expected = seq.checked_sub(1);
+    }
+    Ok(
+        if !scanner.has_skipped_oversized_record() && matches!(expected, None | Some(0)) {
+            terminal
+        } else {
+            None
+        },
+    )
+}
 
 /// One decoded trace record with its effective sequence number.
 #[derive(Debug, Clone)]
@@ -172,6 +254,70 @@ mod tests {
             "delta": delta
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn terminal_validation_checks_history_gaps_duplicates_and_corruption() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::super::store::StateStore::new(dir.path());
+        let run = store
+            .start_run(SessionId::new(), JobId::new(), RunId::new())
+            .unwrap();
+        let writer = &run.trace_writer;
+        writer
+            .append(&StreamEvent::RunStarted {
+                run_id: run.run_id,
+                job_id: run.job_id,
+                user_message: "hello".to_owned(),
+                content_blocks: Vec::new(),
+            })
+            .unwrap();
+        writer
+            .append_history(&sample_history_item("ready"))
+            .unwrap();
+        writer
+            .append(&StreamEvent::RunCompleted {
+                reason: rove_foundation::types::TerminationReason::Final,
+                output: Some("ready".to_owned()),
+            })
+            .unwrap();
+        let record = store.index.run_record(run.run_id).unwrap().unwrap();
+        let raw = std::fs::read_to_string(writer.path()).unwrap();
+        assert!(read_complete_trace_terminal(&record).unwrap().is_some());
+        let oversized = "x".repeat(8 * 1024 * 1024 + 1);
+        for position in [0, 2, raw.lines().count()] {
+            let mut lines: Vec<_> = raw.lines().map(str::to_owned).collect();
+            lines.insert(position, oversized.clone());
+            std::fs::write(writer.path(), lines.join("\n") + "\n").unwrap();
+            assert!(
+                read_complete_trace_terminal(&record).unwrap().is_none(),
+                "oversized record at {position}"
+            );
+        }
+        for corruption in ["missing", "duplicate", "invalid", "wrong_sequence"] {
+            let mut lines: Vec<_> = raw.lines().map(str::to_owned).collect();
+            match corruption {
+                "missing" => {
+                    lines.remove(2);
+                }
+                "duplicate" => lines.insert(2, lines[2].clone()),
+                "invalid" => lines[2] = "{broken".to_owned(),
+                _ => {
+                    let mut line: serde_json::Value = serde_json::from_str(&lines[2]).unwrap();
+                    line["seq"] = serde_json::json!(1);
+                    lines[2] = line.to_string();
+                }
+            }
+            std::fs::write(writer.path(), lines.join("\n") + "\n").unwrap();
+            assert!(
+                read_complete_trace_terminal(&record).unwrap().is_none(),
+                "{corruption}"
+            );
+        }
+        // Legacy envelopes without a run identity header remain readable.
+        let without_meta = raw.lines().skip(1).collect::<Vec<_>>().join("\n") + "\n";
+        std::fs::write(writer.path(), without_meta).unwrap();
+        assert!(read_complete_trace_terminal(&record).unwrap().is_some());
     }
 
     fn sample_history_item(text: &str) -> HistoryItem {

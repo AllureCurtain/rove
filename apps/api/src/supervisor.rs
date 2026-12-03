@@ -49,15 +49,20 @@ pub(crate) async fn finalize_prestarted_run(
         Some(engine.runtime_identity()),
     );
     recorder.record_event(&terminal, &state_store).await;
-    recorder
-        .finalize(
-            &state_store,
-            engine.workspace(),
-            engine.model_id(),
-            &run.run_dir,
-        )
-        .await;
-    if !trace_persisted || !runtime_terminal_is_durable(&state_store, record, &terminal).await {
+    let artifacts_persisted = !run.trace_writer.has_failed()
+        && recorder
+            .finalize(
+                &state_store,
+                engine.workspace(),
+                engine.model_id(),
+                &run.run_dir,
+            )
+            .await
+            .is_ok();
+    if !artifacts_persisted
+        || !trace_persisted
+        || !runtime_terminal_is_durable(&state_store, record, &terminal).await
+    {
         tracing::warn!(
             job_id = %record.job_id,
             run_id = %record.run_id,
@@ -314,7 +319,12 @@ pub(crate) async fn run_job_supervisor(
     // The terminal event is the public lifecycle barrier. A client that sees
     // it must never observe the old product turn still claimed, so publish
     // only after ProductStore has released or atomically replaced that claim.
-    publish_terminal_event(&record, public_terminal).await;
+    if runtime_durable {
+        publish_terminal_event(&record, public_terminal).await;
+    } else {
+        *record.status.lock().await = RunStatus::Error;
+        *record.control_event_trace.lock().await = None;
+    }
 }
 
 pub(crate) async fn finalize_review_execution(
@@ -1020,7 +1030,8 @@ pub(crate) async fn recover_job_supervisor_panic(
 ) {
     let state_store = state_store_for_record(record);
     let terminal = match load_persisted_terminal_event(&state_store.index, record.run_id).await {
-        Ok(Some(event)) => event,
+        Ok(Some(event)) if runtime_terminal_is_durable(&state_store, record, &event).await => event,
+        Ok(Some(_)) => supervisor_failure_event("runtime terminal artifacts are incomplete"),
         Ok(None) => supervisor_failure_event("job supervisor failed"),
         Err(error) => {
             tracing::warn!(job_id = %record.job_id, "failed to inspect terminal event during supervisor recovery: {error}");
@@ -1092,23 +1103,43 @@ pub(crate) async fn runtime_terminal_is_durable(
     if run.session_id != record.session_id
         || run.job_id != record.job_id
         || run.run_id != record.run_id
-        || run.status != run_status_label(&terminal_run_status(terminal))
+    {
+        return false;
+    }
+    runtime_run_terminal_is_durable(state_store, &run, terminal).await
+}
+
+pub(crate) async fn runtime_run_terminal_is_durable(
+    state_store: &StateStore,
+    run: &RunIndexRecord,
+    terminal: &StreamEvent,
+) -> bool {
+    if run.status != run_status_label(&terminal_run_status(terminal))
         || run.task_state_path.is_none()
         || run.report_path.is_none()
         || run.last_event_seq == 0
     {
         return false;
     }
-    let task_state = match state_store.load_task_state(record.run_id).await {
+    let trace_run = run.clone();
+    let trace_terminal = tokio::task::spawn_blocking(move || {
+        rove_state::state::trace_reader::read_complete_trace_terminal(&trace_run)
+    })
+    .await;
+    if !matches!(trace_terminal, Ok(Ok(Some(ref stored))) if terminal_events_match(stored, terminal))
+    {
+        return false;
+    }
+    let task_state = match state_store.load_task_state(run.run_id).await {
         Ok(task_state) => task_state,
         Err(error) => {
-            tracing::warn!(job_id = %record.job_id, "failed to reload finalized task state: {error}");
+            tracing::warn!(job_id = %run.job_id, kind = ?error.kind(), "failed to reload finalized task state");
             return false;
         }
     };
-    if task_state.session_id != record.session_id
-        || task_state.job_id != record.job_id
-        || task_state.run_id != record.run_id
+    if task_state.session_id != run.session_id
+        || task_state.job_id != run.job_id
+        || task_state.run_id != run.run_id
         || task_state
             .checkpoint
             .as_ref()
@@ -1117,24 +1148,24 @@ pub(crate) async fn runtime_terminal_is_durable(
     {
         return false;
     }
-    let report = match state_store.load_report(record.run_id).await {
+    let report = match state_store.load_report(run.run_id).await {
         Ok(report) => report,
         Err(error) => {
-            tracing::warn!(job_id = %record.job_id, "failed to reload finalized report: {error}");
+            tracing::warn!(job_id = %run.job_id, kind = ?error.kind(), "failed to reload finalized report");
             return false;
         }
     };
-    if report.session_id != record.session_id
-        || report.job_id != record.job_id
-        || report.run_id != record.run_id
+    if report.session_id != run.session_id
+        || report.job_id != run.job_id
+        || report.run_id != run.run_id
     {
         return false;
     }
-    let persisted = match load_persisted_terminal_event(&state_store.index, record.run_id).await {
+    let persisted = match load_persisted_terminal_event(&state_store.index, run.run_id).await {
         Ok(Some(event)) => event,
         Ok(None) => return false,
         Err(error) => {
-            tracing::warn!(job_id = %record.job_id, "failed to reload finalized terminal event: {error}");
+            tracing::warn!(job_id = %run.job_id, kind = ?error.kind(), "failed to reload finalized terminal event");
             return false;
         }
     };
@@ -1324,15 +1355,17 @@ pub(crate) async fn persist_terminal_and_finalize(
 ) -> bool {
     let persisted = append_trace_event(trace_writer, record, &terminal).await;
     recorder.record_event(&terminal, state_store).await;
-    recorder
-        .finalize(
-            state_store,
-            engine.workspace(),
-            engine.model_id(),
-            &run.run_dir,
-        )
-        .await;
-    persisted
+    let artifacts_persisted = !trace_writer.has_failed()
+        && recorder
+            .finalize(
+                state_store,
+                engine.workspace(),
+                engine.model_id(),
+                &run.run_dir,
+            )
+            .await
+            .is_ok();
+    persisted && artifacts_persisted
 }
 
 pub(crate) async fn publish_terminal_event(record: &JobRecord, terminal: StreamEvent) {

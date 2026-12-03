@@ -1,3 +1,5 @@
+//! Durable run snapshots and their derived query index.
+
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -111,14 +113,19 @@ impl StateStore {
         let run_dir = self.run_store.run_dir(&state.run_id);
         tokio::fs::create_dir_all(&run_dir).await?;
         let path = run_dir.join("task_state.json");
-        let json = serde_json::to_vec_pretty(state).map_err(std::io::Error::other)?;
-        atomic_write(&path, &json).await?;
+        // Snapshot decoding is CPU work with a large serde stack frame. Keep it
+        // off the executor's nested run/TUI future poll stack.
+        let state = Box::new(state.clone());
+        let (persisted, json) = tokio::task::spawn_blocking(move || redact_task_state(state))
+            .await
+            .map_err(std::io::Error::other)??;
+        atomic_write(&path, json.as_bytes()).await?;
         let modified = tokio::fs::metadata(&path)
             .await?
             .modified()
             .unwrap_or(SystemTime::UNIX_EPOCH);
         self.index
-            .record_task_state_async(state.clone(), path, modified)
+            .record_task_state_async(*persisted, path, modified)
             .await
     }
 
@@ -613,11 +620,18 @@ impl StateStore {
     }
 
     async fn load_task_state_path(&self, path: &Path) -> std::io::Result<TaskState> {
-        let bytes = tokio::fs::read(path).await?;
-        let state: TaskState = serde_json::from_slice(&bytes)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-        validate_task_state_schema(&state)?;
-        Ok(state)
+        let json = tokio::fs::read_to_string(path).await?;
+        let state = tokio::task::spawn_blocking(move || {
+            let state: Box<TaskState> = serde_json::from_str(&json).map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid task state")
+            })?;
+            let (state, _) = redact_task_state(state)?;
+            validate_task_state_schema(&state)?;
+            Ok::<_, std::io::Error>(state)
+        })
+        .await
+        .map_err(std::io::Error::other)??;
+        Ok(*state)
     }
 
     async fn load_report_path(&self, path: &Path) -> std::io::Result<RunReport> {
@@ -653,10 +667,53 @@ impl RunHandle {
     }
 }
 
+fn redact_task_state(state: Box<TaskState>) -> std::io::Result<(Box<TaskState>, String)> {
+    let original = serde_json::to_string_pretty(&state).map_err(std::io::Error::other)?;
+    let json = rove_foundation::secrets::registry().redact_json_text(&original);
+    if json == original {
+        return Ok((state, json));
+    }
+    let persisted: Box<TaskState> = serde_json::from_str(&json)
+        .map_err(|_| std::io::Error::other("redacted task state is not recoverable"))?;
+    if persisted.agent_profile != state.agent_profile
+        || persisted.runtime_identity != state.runtime_identity
+        || persisted
+            .checkpoint
+            .as_ref()
+            .map(|checkpoint| (&checkpoint.agent_profile, &checkpoint.runtime_identity))
+            != state
+                .checkpoint
+                .as_ref()
+                .map(|checkpoint| (&checkpoint.agent_profile, &checkpoint.runtime_identity))
+    {
+        return Err(std::io::Error::other(
+            "task state contains a credential in its immutable runtime identity or agent profile",
+        ));
+    }
+    Ok((persisted, json))
+}
+
 async fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp_path = path.with_extension("json.tmp");
-    tokio::fs::write(&tmp_path, bytes).await?;
-    tokio::fs::rename(tmp_path, path).await
+    use tokio::io::AsyncWriteExt;
+
+    let tmp_path = path.with_extension(format!("json.{}.tmp", ulid::Ulid::new()));
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .await?;
+    file.write_all(bytes).await?;
+    file.sync_all().await?;
+    drop(file);
+    tokio::fs::rename(tmp_path, path).await?;
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        let parent = parent.to_owned();
+        tokio::task::spawn_blocking(move || std::fs::File::open(parent)?.sync_all())
+            .await
+            .map_err(std::io::Error::other)??;
+    }
+    Ok(())
 }
 
 /// Reject task-state artifacts that this runtime cannot safely resume.
@@ -698,6 +755,96 @@ mod tests {
     use crate::state::trace::{RUN_META_SEQ, TraceLine};
     use rove_foundation::StreamEvent;
     use rove_foundation::events::{RunMeta, TraceEntry};
+
+    #[tokio::test]
+    async fn task_state_redacts_disk_index_and_legacy_reads_without_changing_live_state() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let canary = "snapshot-credential-canary-20261203";
+        assert!(rove_foundation::secrets::registry().register_value(canary));
+        let store = StateStore::new(dir.path());
+        let state = TaskState {
+            schema_version: TASK_STATE_SCHEMA_VERSION,
+            session_id: SessionId::new(),
+            job_id: JobId::new(),
+            run_id: RunId::new(),
+            goal: format!("goal {canary}"),
+            step: 1,
+            history: vec![rove_models::Message::user(format!("history {canary}"))],
+            summary: Some(format!("summary {canary}")),
+            checkpoint: None,
+            plan: None,
+            runtime_identity: None,
+            agent_profile: None,
+            step_ledger: Default::default(),
+            execution_lifecycle: Default::default(),
+        };
+        store.write_task_state(&state).await.unwrap();
+        assert!(state.goal.contains(canary));
+        let path = dir
+            .path()
+            .join("runs")
+            .join(state.run_id.to_string())
+            .join("task_state.json");
+        let json = std::fs::read_to_string(&path).unwrap();
+        assert!(!json.contains(canary));
+        let persisted: TaskState = serde_json::from_str(&json).unwrap();
+        assert_eq!(persisted.run_id, state.run_id);
+        assert_eq!(persisted.history.len(), 1);
+        let conn = rusqlite::Connection::open(dir.path().join("state.sqlite")).unwrap();
+        let (goal, summary): (String, String) = conn
+            .query_row(
+                "SELECT goal, summary FROM task_states WHERE run_id = ?1",
+                [state.run_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(!goal.contains(canary));
+        assert!(!summary.contains(canary));
+        std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        let loaded = store.load_task_state_path(&path).await.unwrap();
+        assert!(!serde_json::to_string(&loaded).unwrap().contains(canary));
+        store.import_task_states().await.unwrap();
+        let indexed: String = conn
+            .query_row(
+                "SELECT goal FROM task_states WHERE run_id = ?1",
+                [state.run_id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!indexed.contains(canary));
+
+        let mut state = state;
+        let mut profile = rove_agents::legacy_profile(
+            &rove_agents::validation::OperatorConstraints::unconstrained(),
+            &rove_agents::profile::ResolvedRuntimeFacts::default(),
+        );
+        profile.default_instructions = Some("Safe instructions".to_owned());
+        profile = rove_agents::attach_hydrated_procedures(profile, Vec::new()).unwrap();
+        state.agent_profile = Some(profile.clone());
+        store.write_task_state(&state).await.unwrap();
+        let clean_snapshot = std::fs::read(&path).unwrap();
+        store
+            .load_task_state_path(&path)
+            .await
+            .unwrap()
+            .agent_profile
+            .unwrap()
+            .validate_snapshot()
+            .unwrap();
+        profile.default_instructions = Some(canary.to_owned());
+        profile = rove_agents::attach_hydrated_procedures(profile, Vec::new()).unwrap();
+        profile.validate_snapshot().unwrap();
+        state.agent_profile = Some(profile.clone());
+        assert!(store.write_task_state(&state).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), clean_snapshot);
+        state.agent_profile = None;
+        state.continue_from_summary("safe summary".to_owned());
+        state.checkpoint.as_mut().unwrap().agent_profile = Some(profile);
+        assert!(store.write_task_state(&state).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), clean_snapshot);
+        std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(store.load_task_state_path(&path).await.is_err());
+    }
 
     #[tokio::test]
     async fn index_repair_never_reindexes_a_known_credential() {
