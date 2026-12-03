@@ -1,10 +1,12 @@
+//! Runtime-neutral conversation kernel with pre-dispatch resource limits.
+
 use futures::future::BoxFuture;
 use futures::stream::{BoxStream, StreamExt};
 use rove_models::{Message, ModelError, Usage};
 use tokio_util::sync::CancellationToken;
 
 use crate::model_turn::ModelTurn;
-use crate::{Action, ToolCallAction};
+use crate::{Action, SharedToolBudget, ToolCallAction};
 
 /// Independent limits enforced by the runtime-neutral Agent kernel.
 #[derive(Debug, Clone, Copy, Default)]
@@ -174,6 +176,11 @@ pub trait AgentKernelHost: Send {
         action.call_count()
     }
 
+    /// An optional family allowance, in addition to this kernel's own limits.
+    fn shared_tool_budget(&self) -> Option<&SharedToolBudget> {
+        None
+    }
+
     fn tool_turn<'a>(
         &'a mut self,
         action: KernelToolAction,
@@ -222,6 +229,10 @@ where
         loop {
             if cancel_token.is_cancelled() {
                 yield finished_item(&mut host, state, KernelTermination::Cancelled);
+                return;
+            }
+            if host.shared_tool_budget().is_some_and(SharedToolBudget::is_exhausted) {
+                yield finished_item(&mut host, state, KernelTermination::ToolCallLimit);
                 return;
             }
             if limits
@@ -434,6 +445,10 @@ where
             }
             // Reserve an entire batch before dispatch so a limit can never
             // leave half of a model-requested batch executed.
+            if host.shared_tool_budget().is_some_and(|budget| !budget.try_reserve(call_count)) {
+                yield finished_item(&mut host, state, KernelTermination::ToolCallLimit);
+                return;
+            }
             state.tool_calls = state.tool_calls.saturating_add(call_count);
 
             let outcome = {

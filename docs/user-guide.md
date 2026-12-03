@@ -127,6 +127,8 @@ max_model_turns_per_step = 24
 
 Zero is rejected at load; a per-step limit may not exceed its matching global limit.
 
+`max_tool_calls` includes the parent’s `task` calls, each inline child’s tool calls, and matching command hooks. Planned steps share `max_tool_calls_per_step` with their inline children. The runtime reserves the complete batch before dispatch; an unaffordable batch executes no tools. Reservations are retained on cancellation, failed hooks and same-run recovery, so budget usage can exceed the number of tools that actually ran. A completed child does not replenish the parent’s allowance.
+
 The context window ceiling follows the same layering: `context_hard_limit_tokens` (default 128_000) refuses a prompt that outgrows the window, `context_soft_limit_tokens` (default 96_000) triggers automatic compaction, and `context_reserved_tokens` (default 16_000) keeps headroom for the answer. Set `ROVE_CONTEXT_HARD_LIMIT_TOKENS`, `ROVE_CONTEXT_SOFT_LIMIT_TOKENS` and `ROVE_CONTEXT_RESERVED_TOKENS` — or the matching `[runtime]` keys — for models with smaller windows; `reserved` and `soft` must both stay below `hard`.
 
 ## Reviewing changes (Review)
@@ -193,4 +195,4 @@ timeout_ms = 10000
 
 Grant `project_configuration` and `hooks_extensions` with `rove trust grant --capability project_configuration --capability hooks_extensions` from that workspace, or use the project trust UI. Changing the hook configuration requires renewing its grant. Tool names are exact matches; commands receive no interpolated model arguments or output. Commands run in the workspace with the configured shell environment, sandbox and timeout cap.
 
-With `ask`, each hook command needs its own shell approval. `never` prevents hook commands from running. A failed or rejected pre-hook prevents the target tool; a post-hook failure is reported after the already completed target and does not undo or rerun it. Hooks count toward their kernel’s tool-call budget, run in declaration order and do not recursively trigger themselves. Read-only Review never runs command hooks. Hooks currently support commands only, not dynamically loaded plugins.
+With `ask`, each hook command needs its own shell approval. `never` prevents hook commands from running. A failed or rejected pre-hook prevents the target tool; a post-hook failure is reported after the already completed target and does not undo or rerun it. Hooks count toward the shared parent/child tool-call budget, run in declaration order and do not recursively trigger themselves. Read-only Review never runs command hooks. Hooks currently support commands only, not dynamically loaded plugins.

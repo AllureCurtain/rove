@@ -1,3 +1,5 @@
+//! Direct execution and shared runtime context for planned and delegated work.
+
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -33,7 +35,7 @@ use rove_agents::{
 use rove_core::{
     AgentKernelHost, KernelBeforeModelTurnItem, KernelFinalAction, KernelHook, KernelItem,
     KernelLimits, KernelModelTurnItem, KernelState, KernelTermination, KernelToolAction,
-    KernelToolTurnItem, ToolRegistry, run_agent_kernel,
+    KernelToolTurnItem, SharedToolBudget, ToolRegistry, run_agent_kernel,
 };
 use rove_foundation::capability::CapabilitySnapshot;
 use rove_foundation::environment::ExecutionEnvironment;
@@ -114,6 +116,9 @@ pub(crate) struct LoopContext<'a> {
     /// this run has made; drained into the `ExecutionBudgetTracker` at the
     /// same boundary the run's own usage is charged.
     pub subagent_usage_ledger: Arc<Mutex<rove_tools::delegate::SubUsageLedger>>,
+    /// Shared pre-dispatch allowance for this direct run or plan step and all
+    /// inline children. The owning loop initializes it from remaining usage.
+    pub tool_budget: SharedToolBudget,
     /// Live child cancel handles for this run's `task` calls, shared with the
     /// embedding so a per-subagent stop can reach exactly one subagent.
     pub subagents: rove_tools::delegate::SubagentRegistry,
@@ -138,6 +143,7 @@ impl<'a> LoopContext<'a> {
             model: self.model_shared.clone(),
             subagent_depth: 0,
             subagent_usage_ledger: Arc::clone(&self.subagent_usage_ledger),
+            tool_budget: self.tool_budget.clone(),
             subagents: self.subagents.clone(),
         }
     }
@@ -429,7 +435,7 @@ pub(crate) enum LoopItem {
 }
 
 pub(crate) fn run_unplanned_loop<'a>(
-    ctx: LoopContext<'a>,
+    mut ctx: LoopContext<'a>,
     state: RunLoopState,
     cancel_token: CancellationToken,
 ) -> BoxStream<'a, LoopItem> {
@@ -455,6 +461,10 @@ pub(crate) fn run_unplanned_loop<'a>(
             .budgets
             .max_tool_calls
             .map(|limit| limit.saturating_sub(budget.usage().tool_calls));
+        let tool_budget = SharedToolBudget::new(remaining_tools);
+        ctx.tool_budget = tool_budget.clone();
+        let initial_tool_calls = budget.usage().tool_calls;
+        let mut published_tool_reservations = 0;
         let remaining_repairs = policy
             .budgets
             .max_model_repairs
@@ -493,7 +503,19 @@ pub(crate) fn run_unplanned_loop<'a>(
 
         while let Some(item) = kernel.next().await {
             match item {
-                KernelItem::Event(event) => yield LoopItem::Event(event),
+                KernelItem::Event(event) => {
+                    let reserved = tool_budget.consumed();
+                    if reserved != published_tool_reservations {
+                        let mut snapshot = budget.snapshot();
+                        snapshot.consumed.tool_calls = initial_tool_calls.saturating_add(reserved);
+                        yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+                            phase: ExecutionPhase::Run,
+                            snapshot: Box::new(snapshot),
+                        });
+                        published_tool_reservations = reserved;
+                    }
+                    yield LoopItem::Event(event);
+                }
                 KernelItem::Finished(result) => {
                     let (mut reason, direct_output, mut finish_reason) = match result.termination {
                         KernelTermination::Final { output } => {
@@ -540,7 +562,7 @@ pub(crate) fn run_unplanned_loop<'a>(
                     };
                     if let Err(exhaustion) = budget.record_step_usage(
                         result.state.model_turns,
-                        result.state.tool_calls,
+                        tool_budget.consumed(),
                         result.state.repairs,
                         &result.state.usage,
                     ) {
@@ -548,17 +570,16 @@ pub(crate) fn run_unplanned_loop<'a>(
                         reason = TerminationReason::TokenLimit;
                         finish_reason = PlanFinishReason::BudgetExhausted;
                     }
-                    // Charge every delegated sub-run this run spent. Entries
-                    // accumulate in the shared ledger as each `task` call
-                    // finishes; draining once at this boundary charges them
-                    // through the same limits path as the parent's own usage.
-                    for (model_turns, tool_calls, repairs, usage) in subagent_usage_ledger
+                    // Tool reservations above already include every child,
+                    // even if its future was dropped during cancellation.
+                    // Charge the other child counters exactly once.
+                    for (model_turns, _tool_calls, repairs, usage) in subagent_usage_ledger
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .expect("the subagent usage ledger lock is poisoned")
                         .drain()
                     {
                         if let Err(exhaustion) =
-                            budget.record_step_usage(model_turns, tool_calls, repairs, &usage)
+                            budget.record_step_usage(model_turns, 0, repairs, &usage)
                         {
                             budget.mark_exhausted(exhaustion);
                             reason = TerminationReason::TokenLimit;
@@ -840,6 +861,10 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                 total.saturating_add(self.ctx.hooks.commands().call_cost(&call.name))
             }),
         }
+    }
+
+    fn shared_tool_budget(&self) -> Option<&SharedToolBudget> {
+        Some(&self.ctx.tool_budget)
     }
 
     fn tool_turn<'a>(

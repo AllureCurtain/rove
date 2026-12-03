@@ -1,3 +1,5 @@
+//! Bounded planned-step execution through the shared conversation kernel.
+
 use async_stream::stream;
 use futures::StreamExt;
 use futures::future::BoxFuture;
@@ -18,10 +20,12 @@ use crate::tool_turn::{
 use rove_core::{
     AgentKernelHost, KernelBeforeModelTurnItem, KernelFinalAction, KernelHook, KernelItem,
     KernelLimits, KernelModelTurnItem, KernelState, KernelTermination, KernelToolAction,
-    KernelToolTurnItem, run_agent_kernel,
+    KernelToolTurnItem, SharedToolBudget, run_agent_kernel,
 };
 use rove_foundation::events::StreamEvent;
-use rove_foundation::execution::ExecutionBudgetDimension;
+use rove_foundation::execution::{
+    ExecutionBudgetDimension, ExecutionBudgetSnapshot, ExecutionPhase,
+};
 use rove_foundation::types::{CallId, Message, PlanStep, ToolMutation, Usage};
 use rove_state::memory::session::append_session_notes_to_dir_sync;
 
@@ -46,6 +50,7 @@ pub(crate) struct StepRunnerInput {
     pub max_tool_calls: u32,
     pub max_repairs: u32,
     pub max_total_tokens: Option<u64>,
+    pub budget: ExecutionBudgetSnapshot,
 }
 
 #[derive(Debug)]
@@ -89,6 +94,9 @@ pub(crate) struct StepRunnerResult {
     pub compact_summary: Option<String>,
     pub compaction: crate::context::compaction::CompactionRuntime,
     pub metrics: StepRunMetrics,
+    /// Conservative reservations across the parent and all inline children;
+    /// separate from the event-derived tool IDs in the step's evidence.
+    pub reserved_tool_calls: u32,
 }
 
 #[derive(Debug)]
@@ -100,13 +108,18 @@ pub(crate) enum StepRunnerItem {
 /// Run one plan step through the same Runtime-neutral kernel used by the
 /// embedded Agent and the unplanned Runtime path.
 pub(crate) fn run_step<'a>(
-    ctx: LoopContext<'a>,
+    mut ctx: LoopContext<'a>,
     input: StepRunnerInput,
     cancel_token: CancellationToken,
 ) -> BoxStream<'a, StepRunnerItem> {
     Box::pin(stream! {
         let max_model_turns = input.max_model_turns;
         let max_tool_calls = input.max_tool_calls;
+        let tool_budget = SharedToolBudget::new(Some(max_tool_calls));
+        ctx.tool_budget = tool_budget.clone();
+        let mut budget_snapshot = input.budget;
+        let initial_tool_calls = budget_snapshot.consumed.tool_calls;
+        let mut published_tool_reservations = 0;
         let max_repairs = input.max_repairs;
         let step_prompt = format!(
             "Goal: {}\nCurrent step {}: {}\nComplete this step and report the result. A tool result is evidence, not step completion; continue this step until you can state its conclusion. If evidence, unavailable capability, unmet preconditions, a user constraint, staleness, or a safer path requires departing from supplied procedure guidance, return a structured conclusion with summary and procedure_deviations; a deviation never grants permission.",
@@ -144,6 +157,15 @@ pub(crate) fn run_step<'a>(
         while let Some(item) = kernel.next().await {
             match item {
                 KernelItem::Event(event) => {
+                    let reserved = tool_budget.consumed();
+                    if reserved != published_tool_reservations {
+                        budget_snapshot.consumed.tool_calls = initial_tool_calls.saturating_add(reserved);
+                        yield StepRunnerItem::Event(StreamEvent::ExecutionBudgetUpdated {
+                            phase: ExecutionPhase::Step,
+                            snapshot: Box::new(budget_snapshot.clone()),
+                        });
+                        published_tool_reservations = reserved;
+                    }
                     record_step_event(&mut metrics, &event);
                     yield StepRunnerItem::Event(event);
                 }
@@ -223,6 +245,7 @@ pub(crate) fn run_step<'a>(
                         compact_summary: extension.compact_summary,
                         compaction: extension.compaction,
                         metrics,
+                        reserved_tool_calls: tool_budget.consumed(),
                     });
                     return;
                 }
@@ -432,6 +455,10 @@ impl AgentKernelHost for StepKernelHost<'_> {
                 total.saturating_add(self.ctx.hooks.commands().call_cost(&call.name))
             }),
         }
+    }
+
+    fn shared_tool_budget(&self) -> Option<&SharedToolBudget> {
+        Some(&self.ctx.tool_budget)
     }
 
     fn tool_turn<'a>(

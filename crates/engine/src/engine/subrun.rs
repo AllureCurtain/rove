@@ -14,6 +14,7 @@ use async_stream::stream;
 use futures::future::BoxFuture;
 use futures::stream::{BoxStream, StreamExt};
 use tokio::sync::mpsc;
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use rove_agents::AgentRuntimeProfile;
@@ -34,6 +35,14 @@ use crate::engine::tool_turn::{
     ToolAction, ToolTurnContext, ToolTurnItem, ToolTurnOutcome, append_tool_history, run_tool_turn,
 };
 use rove_foundation::events::StreamEvent;
+
+/// Internal transport acknowledgement, never a second lifecycle contract.
+/// Tool starts cannot advance until the parent publishes their reservation
+/// snapshot and canonical event to its durable consumer.
+pub(crate) struct SubagentEventDelivery {
+    pub event: StreamEvent,
+    pub acknowledged: Option<oneshot::Sender<()>>,
+}
 
 /// Hard cap on delegation depth. The child is built without a model or event
 /// sink on its tool context, so it can never spawn in this phase; the guard is
@@ -88,7 +97,7 @@ pub(crate) struct SubRunSpawner {
     approval: SubRunApprovalParts,
     /// Events pushed here are already `SubagentEvent`-wrapped; the tool turn
     /// drains them into the parent stream attributed to `parent_call_id`.
-    events: mpsc::Sender<StreamEvent>,
+    events: mpsc::Sender<SubagentEventDelivery>,
     /// The parent `task` call this spawner serves — the attribution edge.
     parent_call_id: rove_core::CallId,
     /// `0` for a top-level run; each spawned child would get +1.
@@ -96,6 +105,7 @@ pub(crate) struct SubRunSpawner {
     /// Shared sink the child run's kernel counters land in; the parent run
     /// loop drains it when it charges its own budget.
     usage_ledger: Arc<std::sync::Mutex<SubUsageLedger>>,
+    tool_budget: rove_core::SharedToolBudget,
     /// Registry this sub-run publishes its child token under `parent_call_id`
     /// into while it runs, so an embedding's per-subagent stop can find and
     /// cancel exactly this child without touching the parent run.
@@ -109,10 +119,11 @@ impl SubRunSpawner {
         registry: ToolRegistry,
         services: RuntimeToolServices,
         approval: SubRunApprovalParts,
-        events: mpsc::Sender<StreamEvent>,
+        events: mpsc::Sender<SubagentEventDelivery>,
         parent_call_id: rove_core::CallId,
         depth: u8,
         usage_ledger: Arc<std::sync::Mutex<SubUsageLedger>>,
+        tool_budget: rove_core::SharedToolBudget,
         subagents: SubagentRegistry,
     ) -> Self {
         Self {
@@ -125,6 +136,7 @@ impl SubRunSpawner {
             parent_call_id,
             depth,
             usage_ledger,
+            tool_budget,
             subagents,
         }
     }
@@ -208,29 +220,55 @@ impl SubRunSpawner {
             approval: self.approval.clone(),
             depth: self.depth,
             subagents: self.subagents.clone(),
+            tool_budget: self.tool_budget.clone(),
         };
         let state = KernelState::new(vec![
             Message::system(subagent_system_prompt(&self.services)),
             Message::user(request.prompt.clone()),
         ]);
 
-        let mut kernel = run_agent_kernel(host, state, limits, child_cancel);
+        let mut kernel = run_agent_kernel(host, state, limits, child_cancel.clone());
         let parent_call_id = self.parent_call_id;
         let events = self.events.clone();
         let mut finished = None;
         while let Some(item) = kernel.next().await {
             match item {
                 KernelItem::Event(event) => {
-                    // Best-effort: if the parent stopped listening (its tool
-                    // call returned, or cancel raced ahead) keep driving the
-                    // child to its own terminal rather than deadlock on a full
-                    // channel.
-                    let _ = events
-                        .send(StreamEvent::SubagentEvent {
+                    let (acknowledged, acknowledgement) =
+                        if matches!(event, StreamEvent::ToolCallStarted { .. }) {
+                            let (tx, rx) = oneshot::channel();
+                            (Some(tx), Some(rx))
+                        } else {
+                            (None, None)
+                        };
+                    let delivery = SubagentEventDelivery {
+                        event: StreamEvent::SubagentEvent {
                             parent_call_id,
                             event: Box::new(event),
-                        })
-                        .await;
+                        },
+                        acknowledged,
+                    };
+                    let sent = tokio::select! {
+                        biased;
+                        _ = child_cancel.cancelled() => false,
+                        sent = events.send(delivery) => sent.is_ok(),
+                    };
+                    if !sent {
+                        child_cancel.cancel();
+                        continue;
+                    }
+                    if let Some(acknowledgement) = acknowledgement {
+                        let received = tokio::select! {
+                            biased;
+                            _ = child_cancel.cancelled() => false,
+                            received = acknowledgement => received.is_ok(),
+                        };
+                        if !received {
+                            // Drive cancellation to a kernel result so known
+                            // model usage still reaches the parent ledger.
+                            child_cancel.cancel();
+                        }
+                    }
                 }
                 KernelItem::Finished(result) => {
                     finished = Some(result);
@@ -246,7 +284,7 @@ impl SubRunSpawner {
         // ledger regardless of how the run ended — turns it spent are real.
         self.usage_ledger
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .expect("the subagent usage ledger lock is poisoned")
             .record(
                 result.state.model_turns,
                 result.state.tool_calls,
@@ -327,6 +365,7 @@ struct SubagentKernelHost {
     /// tool-turn context so the `ToolTurnContext` shape stays complete even
     /// though a child can never reach the spawn path.
     subagents: SubagentRegistry,
+    tool_budget: rove_core::SharedToolBudget,
 }
 
 impl SubagentKernelHost {
@@ -352,6 +391,7 @@ impl SubagentKernelHost {
             model: None,
             subagent_depth: self.depth,
             subagent_usage_ledger: Arc::new(std::sync::Mutex::new(SubUsageLedger::default())),
+            tool_budget: self.tool_budget.clone(),
             subagents: self.subagents.clone(),
         }
     }
@@ -429,6 +469,10 @@ impl AgentKernelHost for SubagentKernelHost {
                 total.saturating_add(self.approval.hooks.commands().call_cost(&call.name))
             }),
         }
+    }
+
+    fn shared_tool_budget(&self) -> Option<&rove_core::SharedToolBudget> {
+        Some(&self.tool_budget)
     }
 
     fn tool_turn<'a>(
@@ -535,6 +579,20 @@ mod tests {
     ) -> (SubRunSpawner, Arc<Mutex<SubUsageLedger>>, SubagentRegistry) {
         let ledger = Arc::new(Mutex::new(SubUsageLedger::default()));
         let subagents = SubagentRegistry::default();
+        // Unit fixtures consume plain events. Acknowledge only after their
+        // receiving channel has accepted the canonical event.
+        let (child_events, mut child_rx) =
+            tokio::sync::mpsc::channel::<super::SubagentEventDelivery>(64);
+        tokio::spawn(async move {
+            while let Some(delivery) = child_rx.recv().await {
+                if events.send(delivery.event).await.is_err() {
+                    break;
+                }
+                if let Some(acknowledged) = delivery.acknowledged {
+                    let _ = acknowledged.send(());
+                }
+            }
+        });
         let spawner = SubRunSpawner::new(
             model,
             registry,
@@ -545,13 +603,87 @@ mod tests {
                 hooks: HookRegistry::default(),
                 run_mode: RunMode::Normal,
             },
-            events,
+            child_events,
             parent_call_id,
             depth,
             Arc::clone(&ledger),
+            rove_core::SharedToolBudget::default(),
             subagents.clone(),
         );
         (spawner, ledger, subagents)
+    }
+
+    #[tokio::test]
+    async fn concurrent_children_share_the_parent_remaining_tool_budget() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = Workspace::detect(temp.path()).unwrap();
+        let budget = rove_core::SharedToolBudget::new(Some(3));
+        assert!(budget.try_reserve(2), "two parent task calls reserve first");
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(rove_tools::fs::FsWriteTool::new(
+            workspace.root.clone(),
+        )));
+        let mut spawners = Vec::new();
+        let mut receivers = Vec::new();
+        for path in ["child-a.txt", "child-b.txt"] {
+            let model = Arc::new(FakeModelClient::with_turns(
+                "child done".into(),
+                vec![FakeTurn::ToolUse {
+                    id: path.into(),
+                    name: "write_file".into(),
+                    args: serde_json::json!({"path":path,"content":"created"}),
+                }],
+            ));
+            let (events, receiver) = tokio::sync::mpsc::channel(64);
+            let (mut spawner, _, _) = fixture_spawner(
+                model,
+                registry.snapshot(),
+                &workspace,
+                events,
+                CallId::new(),
+                0,
+            );
+            spawner.tool_budget = budget.clone();
+            spawners.push(spawner);
+            receivers.push(receiver);
+        }
+        let cancel = CancellationToken::new();
+        let results = futures::future::join_all(spawners.iter().map(|spawner| {
+            SubRunSpawn::run(
+                spawner,
+                SubRunRequest {
+                    prompt: "write the child file".into(),
+                    agent: None,
+                    max_turns: None,
+                },
+                &cancel,
+            )
+        }))
+        .await;
+        assert!(
+            results
+                .iter()
+                .any(|result| matches!(result, Err(SubRunError::ToolCallLimit)))
+        );
+        assert_eq!(
+            ["child-a.txt", "child-b.txt"]
+                .into_iter()
+                .filter(|path| workspace.root.join(path).exists())
+                .count(),
+            1
+        );
+        assert_eq!(budget.consumed(), 3);
+        let mut completed = 0;
+        drop(spawners);
+        for receiver in &mut receivers {
+            while let Some(event) = receiver.recv().await {
+                if matches!(event, StreamEvent::SubagentEvent { event, .. } if matches!(*event, StreamEvent::ToolCallCompleted { .. }))
+                {
+                    completed += 1;
+                }
+            }
+        }
+        assert_eq!(completed, 1);
     }
 
     #[tokio::test]
@@ -629,8 +761,9 @@ mod tests {
         assert_eq!(outcome.tool_calls, 1);
 
         // Drain every wrapped event the child pushed while it ran.
+        drop(spawner);
         let mut wrapped = Vec::new();
-        while let Ok(event) = rx.try_recv() {
+        while let Some(event) = rx.recv().await {
             wrapped.push(event);
         }
         assert!(!wrapped.is_empty());

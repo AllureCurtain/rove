@@ -17,7 +17,7 @@ Updated: 2026-12-03
   - [x] Preserve provider credential trust across session model, reasoning and budget changes while binding grants to destination/authentication authority (#113).
   - [x] Fork a completed historical run after successor turns while verifying the complete canonical source boundary (#114).
   - [x] Verify and document the existing Agent `react` strategy with a deterministic request-count regression (#118).
-  - [ ] Enforce the remaining parent tool budget across delegated tasks before child side effects; current child kernels reserve their own hooks but parent aggregation occurs after execution.
+  - [x] Enforce the remaining parent tool budget across inline delegated tasks before child side effects, including hooks/concurrent children, per-step limits and durable pre-dispatch snapshots; independent review, 11 focused contracts and 2,402 workspace tests (excluding Desktop) passed.
   - [ ] Implement scoped approval rules, MCP schema compatibility, missing tools and durable rollback (#110–#112/#116).
   - [ ] Complete the experimental memory series with Web procedure review, combined regression validation and measured task-quality/cost fixtures; validate durable collaboration on real tasks when the configured provider is usable.
   - [ ] Reconcile project documentation and desktop acceptance status; record unavailable OS/certificate gates without claiming they passed.
