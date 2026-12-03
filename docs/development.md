@@ -101,7 +101,7 @@ When compiles are slow: use `cargo check -p <crate>` and targeted tests day to d
 - Web: `vitest` unit tests colocated with sources (`*.test.ts(x)`); Playwright in `apps/web/tests/e2e/`, mostly using `product-api-mock.ts` to mock the backend, while `real-api.spec.ts` is the `local-full` scenario against a real API.
 - Gates that must be enabled explicitly — a skipped run only proves the "skipped" path, not interop:
   - `ROVE_LOCAL_STRESS=1`: `--test it stress::`, local stress and soak
-  - `ROVE_MCP_MEMORY_SMOKE=1` / `ROVE_MCP_FILESYSTEM_SMOKE=1`: real MCP servers
+  - `ROVE_MCP_MEMORY_SMOKE=1` / `ROVE_MCP_FILESYSTEM_SMOKE=1`: real MCP servers. Run `ROVE_MCP_MEMORY_SMOKE=1 ROVE_MCP_FILESYSTEM_SMOKE=1 cargo test -p rove-integration-tests --test it mcp_official -- --nocapture` (macOS: also `TMPDIR=/private/tmp`). The fixed npm package revisions are `@modelcontextprotocol/server-{filesystem,memory}@2026.8.31`; `npx` and npm access/cache are required. Discovery refusal fails the gate. Both services passed locally on 2026-12-03, including schema validation, outside-root refusals, media artifact bytes, and child-process teardown. The filesystem schemas are also captured in an offline catalog regression fixture.
   - Real providers: `provider_smoke` tests and `scripts/provider-integration.ps1`, credentials read from `.env`
   - `ROVE_TUI_REAL_USE_GATE`: installed-TUI real-use gate
 - Changes to safety or approval behavior must add negative tests. Tests must never point at production services.

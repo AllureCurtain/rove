@@ -20,7 +20,7 @@ use rove_core::ToolError;
 use rove_core::ToolErrorDomain;
 use rove_core::ToolRegistry;
 use rove_core::ToolResultOutcome;
-use rove_foundation::environment::{ExecutionEnvironment, local_environment};
+use rove_foundation::environment::local_environment;
 use rove_foundation::root::Workspace;
 use rove_foundation::types::{ApprovalPolicy, ToolContext};
 use rove_state::memory::paths::MemoryPaths;
@@ -652,28 +652,10 @@ async fn official_filesystem_interoperability() {
     let environment = local_environment(&workspace);
 
     let mut registry = ToolRegistry::new();
-    let count = match register_mcp_tools_with_environment(
-        &mut registry,
-        vec![config.clone()],
-        Arc::clone(&environment),
-    )
-    .await
-    {
-        Ok(count) => count,
-        Err(registration) => {
-            // Rove refused the server's published catalog. A coarse failure code
-            // is not evidence of why, so drive the same proxy directly for the
-            // exact protocol diagnostic, then record the blocker loudly.
-            let refusal = official_filesystem_catalog_refusal(
-                config,
-                Arc::clone(&environment),
-                &allowed_dir.to_string_lossy(),
-            )
-            .await;
-            record_official_filesystem_blocker(&registration, &refusal);
-            return;
-        }
-    };
+    let count =
+        register_mcp_tools_with_environment(&mut registry, vec![config], Arc::clone(&environment))
+            .await
+            .expect("the official filesystem catalog must register successfully");
 
     // --- Discovery: the tool set comes from the server, not from this file ---
     let namespace = format!("mcp__{OFFICIAL_FILESYSTEM_SERVER_NAME}__");
@@ -815,6 +797,13 @@ async fn official_filesystem_interoperability() {
     .await;
     let media_envelope = media.envelope.as_ref().expect("an envelope is produced");
     assert_eq!(media_envelope.outcome, ToolResultOutcome::Success);
+    assert!(
+        !media_envelope.model_projection().contains("iVBORw0KGgo")
+            && !serde_json::to_string(media_envelope)
+                .unwrap()
+                .contains("iVBORw0KGgo"),
+        "the duplicated structured media payload must never bypass the artifact boundary"
+    );
     assert_eq!(
         media_envelope.artifacts.len(),
         1,
@@ -1228,74 +1217,6 @@ async fn official_memory_interoperability() {
     // --- Boundedness: the third-party process tree dies with the registry ----
     drop(context);
     assert_process_tree_dies(&workspace_root.to_string_lossy(), || drop(registry)).await;
-}
-
-/// The exact protocol diagnostic for a refused official-server catalog.
-///
-/// Drives the same stdio client the proxy uses, so the recorded reason is the
-/// real one rather than a coarse activation code. The refused server must still
-/// be torn down: a refusal that leaks a process is not a bounded failure.
-async fn official_filesystem_catalog_refusal(
-    config: McpServerConfig,
-    environment: Arc<dyn ExecutionEnvironment>,
-    marker: &str,
-) -> String {
-    let client =
-        rove_tools::mcp_proxy::StdioMcpClient::connect_with_environment(config, environment)
-            .await
-            .expect("the official filesystem server must speak MCP over rove's stdio proxy");
-    let reason = client
-        .list_tools()
-        .await
-        .expect_err("a refused catalog must be reported as a protocol failure")
-        .to_string();
-    assert_process_tree_dies(marker, || drop(client)).await;
-    reason
-}
-
-/// Records the one confirmed reason this gate cannot yet prove interop.
-///
-/// The assertions are deliberately narrow and drift-proof: this branch may only
-/// absorb the official filesystem server's own published `read_media_file`
-/// output schema, refused for the one unenforceable keyword recorded in
-/// `docs/development.md`. Any other activation failure — a
-/// missing `npx`, no network, a timeout, a different protocol error, a different
-/// tool, or a different keyword — fails the gate. Registration succeeding means
-/// the interop assertions above run instead, so a fixed subset cannot leave this
-/// record quietly stale.
-fn record_official_filesystem_blocker(registration: &anyhow::Error, refusal: &str) {
-    let registration = registration.to_string();
-    assert!(
-        registration.contains("mcp_catalog_invalid"),
-        "unexpected activation failure: {registration}"
-    );
-    assert!(
-        refusal.contains("MCP output schema is invalid"),
-        "unexpected catalog diagnostic: {refusal}"
-    );
-    assert!(
-        refusal.contains(&format!(
-            "tool `mcp__{OFFICIAL_FILESYSTEM_SERVER_NAME}__read_media_file`"
-        )),
-        "the recorded blocker must still be this tool's published output schema: {refusal}"
-    );
-    assert!(
-        refusal.contains("unsupported keyword `anyOf`"),
-        "the recorded blocker must still be this keyword: {refusal}"
-    );
-    // The path matters as much as the keyword: a different `anyOf` appearing
-    // elsewhere in the same tool's output schema is a different blocker to
-    // record, and it must not keep this record green.
-    assert!(
-        refusal.contains("at parameters.properties.content.items"),
-        "the recorded blocker must still be at this position: {refusal}"
-    );
-    println!("MCP_INTEROP BLOCKED: the official server cannot be registered yet");
-    println!("MCP_INTEROP activation refused: {registration}");
-    println!("MCP_INTEROP protocol diagnostic: {refusal}");
-    println!(
-        "MCP_INTEROP this run records a blocker, NOT interoperability; see docs/development.md"
-    );
 }
 
 /// Asserts a server's whole launcher chain is gone after the owner is dropped.

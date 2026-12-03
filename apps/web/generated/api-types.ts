@@ -5018,7 +5018,8 @@ export interface components {
         StructuredToolContent: {
             schema_error?: string | null;
             /**
-             * @description Whether a declared output schema was satisfied. `None` when the tool
+             * @description Whether the received value satisfied its declared output schema, before
+             *     protocol binary fields were omitted from the retained value. `None` when the tool
              *     declared no output schema.
              */
             schema_valid?: boolean | null;

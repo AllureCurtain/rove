@@ -539,7 +539,8 @@ impl std::fmt::Display for StructuredContentRejection {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct StructuredToolContent {
     pub value: Value,
-    /// Whether a declared output schema was satisfied. `None` when the tool
+    /// Whether the received value satisfied its declared output schema, before
+    /// protocol binary fields were omitted from the retained value. `None` when the tool
     /// declared no output schema.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema_valid: Option<bool>,

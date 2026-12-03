@@ -87,7 +87,7 @@ One run:
 
 1. `Workspace::detect` resolves the workspace root; the state directory comes from the user state contract.
 2. `AppConfig::load` resolves Project Trust first, then merges config in the order "defaults → user directory → trusted project config → environment variables → CLI/API overrides".
-3. The shell builds `ModelClient`, a validated `ToolRegistry`, `ContextManager`, and `StateStore`. Each tool's schema is pinned at registration, and the Engine derives an immutable capability snapshot from the registry.
+3. The shell builds `ModelClient`, a validated `ToolRegistry`, `ContextManager`, and `StateStore`. Each tool's schema is pinned at registration, and the Engine derives an immutable capability snapshot from the registry. `rove-models::validate_tool_value` is the executable schema authority for both `ToolRegistry`/`Executor` input and MCP structured output. Before compilation it bounds the schema/reference graph and rejects external references; evaluation also bounds instance size and composition work. MCP binary fields duplicated in structured output are omitted after validating the received value, so only Tool Artifacts retain the bytes.
 4. `StateStore::start_run` creates the run directory and writes session/job/run identities into SQLite.
 5. `Engine::run` produces `StreamEvent`s. The event chain is `ModelEvent → AgentEvent → StreamEvent`; conversion happens in `crates/engine/src/engine/model_turn.rs`, and only `StreamEvent` is persisted or exposed externally.
 
