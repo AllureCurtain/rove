@@ -252,7 +252,9 @@ mod tests {
             Request::builder()
                 .method(method)
                 .uri(path)
-                .header("x-rove-session-binding", "a".repeat(64))
+                // Login registers the binding for process-wide redaction. A
+                // distinctive fixture must not match other tests' file data.
+                .header("x-rove-session-binding", "0123456789abcdef".repeat(4))
                 .header(header::HOST, "localhost:8787")
                 .header(header::ORIGIN, "http://localhost:8787")
         };
@@ -430,7 +432,10 @@ mod tests {
     fn expired_duplicate_and_cross_port_cookies_are_denied() {
         let token = "a".repeat(43);
         let mut headers = HeaderMap::new();
-        headers.insert("x-rove-session-binding", "a".repeat(64).parse().unwrap());
+        headers.insert(
+            "x-rove-session-binding",
+            "0123456789abcdef".repeat(4).parse().unwrap(),
+        );
         headers.insert(header::HOST, "localhost:8787".parse().unwrap());
         headers.insert("sec-fetch-site", "same-origin".parse().unwrap());
         headers.insert(
