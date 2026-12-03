@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::RwLock;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
@@ -46,6 +46,8 @@ pub enum EnvironmentError {
     NotFound,
     #[error("execution capability is unavailable: {0}")]
     CapabilityUnavailable(&'static str),
+    #[error("shell sandbox refused execution: {reason}")]
+    SandboxUnavailable { reason: String },
     #[error("execution timed out after {0} ms")]
     Timeout(u64),
     #[error("execution was cancelled")]
@@ -200,6 +202,8 @@ pub struct ProcessRequest {
     pub cwd: PathBuf,
     pub environment: BTreeMap<String, String>,
     pub clear_environment: bool,
+    pub environment_allowlist: Vec<String>,
+    pub workspace_sandbox: bool,
     pub timeout_ms: u64,
     pub max_output_bytes: usize,
 }
@@ -1396,10 +1400,43 @@ struct CapturedStream {
 }
 
 struct BackgroundProcess {
-    child: Mutex<Child>,
+    process_group: ProcessGroupGuard,
+    stop_process: CancellationToken,
+    completion: tokio::sync::watch::Sender<bool>,
+    waiter: std::sync::OnceLock<tokio::task::AbortHandle>,
+    stop_readers: CancellationToken,
+    _readers: ProcessReaderGuard,
     stdout: Arc<RwLock<CapturedStream>>,
     stderr: Arc<RwLock<CapturedStream>>,
     terminal: RwLock<Option<(BackgroundProcessStatus, Option<i32>)>>,
+}
+
+impl Drop for BackgroundProcess {
+    fn drop(&mut self) {
+        if let Some(waiter) = self.waiter.get() {
+            waiter.abort();
+        }
+    }
+}
+
+impl BackgroundProcess {
+    fn finish_output(&self) {
+        let stop = self.stop_readers.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            stop.cancel();
+        });
+    }
+}
+
+struct ProcessReaderGuard(Vec<tokio::task::AbortHandle>);
+
+impl Drop for ProcessReaderGuard {
+    fn drop(&mut self) {
+        for task in &self.0 {
+            task.abort();
+        }
+    }
 }
 
 #[async_trait]
@@ -1434,6 +1471,7 @@ impl ProcessHost for LocalProcessHost {
         if cancel.is_cancelled() {
             return Err(EnvironmentError::Cancelled);
         }
+        let request = prepare_local_process_request(request, &canonical_root)?;
         let mut process = Command::new(&request.program);
         process
             .args(&request.args)
@@ -1445,9 +1483,11 @@ impl ProcessHost for LocalProcessHost {
             process.env_clear();
         }
         process.envs(&request.environment);
+        configure_process_group(&mut process);
         let mut child = process
             .spawn()
             .map_err(|error| EnvironmentError::Host(error.to_string()))?;
+        let process_group = ProcessGroupGuard::new(&child);
         let stdout = child
             .stdout
             .take()
@@ -1458,25 +1498,30 @@ impl ProcessHost for LocalProcessHost {
             .ok_or_else(|| EnvironmentError::Host("process stderr unavailable".to_string()))?;
         let stdout_task = tokio::spawn(read_stream_bounded(stdout, request.max_output_bytes));
         let stderr_task = tokio::spawn(read_stream_bounded(stderr, request.max_output_bytes));
+        let _readers =
+            ProcessReaderGuard(vec![stdout_task.abort_handle(), stderr_task.abort_handle()]);
         let status = tokio::select! {
             _ = cancel.cancelled() => {
+                process_group.terminate();
+                stdout_task.abort();
+                stderr_task.abort();
                 terminate_child(&mut child).await;
-                let _ = join_bounded_reader(stdout_task).await;
-                let _ = join_bounded_reader(stderr_task).await;
                 return Err(EnvironmentError::Cancelled);
             }
             result = timeout(Duration::from_millis(request.timeout_ms), child.wait()) => {
                 match result {
                     Ok(status) => status.map_err(|error| EnvironmentError::Host(error.to_string()))?,
                     Err(_) => {
+                        process_group.terminate();
+                        stdout_task.abort();
+                        stderr_task.abort();
                         terminate_child(&mut child).await;
-                        let _ = join_bounded_reader(stdout_task).await;
-                        let _ = join_bounded_reader(stderr_task).await;
                         return Err(EnvironmentError::Timeout(request.timeout_ms));
                     }
                 }
             }
         };
+        process_group.terminate();
         let (stdout, stdout_truncated) = join_bounded_reader(stdout_task).await?;
         let (stderr, stderr_truncated) = join_bounded_reader(stderr_task).await?;
         Ok(ProcessOutput {
@@ -1565,6 +1610,7 @@ impl ProcessHost for LocalProcessHost {
             return Err(EnvironmentError::ResourceLimit("background_processes"));
         }
 
+        let request = prepare_local_process_request(request, &canonical_root)?;
         let mut command = Command::new(&request.program);
         command
             .args(&request.args)
@@ -1576,9 +1622,11 @@ impl ProcessHost for LocalProcessHost {
             command.env_clear();
         }
         command.envs(&request.environment);
+        configure_process_group(&mut command);
         let mut child = command
             .spawn()
             .map_err(|error| EnvironmentError::Host(error.to_string()))?;
+        let process_group = ProcessGroupGuard::new(&child);
         let stdout = child
             .stdout
             .take()
@@ -1589,20 +1637,32 @@ impl ProcessHost for LocalProcessHost {
             .ok_or_else(|| EnvironmentError::Host("process stderr unavailable".to_string()))?;
         let stdout_capture = Arc::new(RwLock::new(CapturedStream::default()));
         let stderr_capture = Arc::new(RwLock::new(CapturedStream::default()));
-        tokio::spawn(read_stream_progressive(
+        let stop_readers = CancellationToken::new();
+        let stdout_task = tokio::spawn(read_stream_progressive(
             stdout,
             request.max_output_bytes,
             stdout_capture.clone(),
+            stop_readers.clone(),
         ));
-        tokio::spawn(read_stream_progressive(
+        let stderr_task = tokio::spawn(read_stream_progressive(
             stderr,
             request.max_output_bytes,
             stderr_capture.clone(),
+            stop_readers.clone(),
         ));
 
         let process_id = ulid::Ulid::new().to_string();
+        let stop_process = CancellationToken::new();
         let process = Arc::new(BackgroundProcess {
-            child: Mutex::new(child),
+            process_group,
+            stop_process: stop_process.clone(),
+            completion: tokio::sync::watch::channel(false).0,
+            waiter: std::sync::OnceLock::new(),
+            stop_readers,
+            _readers: ProcessReaderGuard(vec![
+                stdout_task.abort_handle(),
+                stderr_task.abort_handle(),
+            ]),
             stdout: stdout_capture,
             stderr: stderr_capture,
             terminal: RwLock::new(None),
@@ -1614,23 +1674,35 @@ impl ProcessHost for LocalProcessHost {
 
         let weak_process = Arc::downgrade(&process);
         let timeout_ms = request.timeout_ms;
-        tokio::spawn(async move {
-            let terminal_status = tokio::select! {
-                _ = cancel.cancelled() => BackgroundProcessStatus::Terminated,
+        let waiter = tokio::spawn(async move {
+            let (terminal_status, status_code) = tokio::select! {
+                result = child.wait() => match result {
+                    Ok(status) => (BackgroundProcessStatus::Exited, status.code()),
+                    Err(_) => (BackgroundProcessStatus::Terminated, None),
+                },
+                _ = cancel.cancelled() => (BackgroundProcessStatus::Terminated, None),
+                _ = stop_process.cancelled() => (BackgroundProcessStatus::Terminated, None),
                 _ = tokio::time::sleep(Duration::from_millis(timeout_ms)) => {
-                    BackgroundProcessStatus::TimedOut
+                    (BackgroundProcessStatus::TimedOut, None)
                 }
             };
             let Some(process) = weak_process.upgrade() else {
                 return;
             };
-            let mut child = process.child.lock().await;
-            if child.try_wait().ok().flatten().is_none() {
-                let _ = child.start_kill();
-                let _ = child.wait().await;
-                *process.terminal.write().await = Some((terminal_status, None));
+            process.process_group.terminate();
+            if terminal_status != BackgroundProcessStatus::Exited {
+                terminate_child(&mut child).await;
+                process.stop_readers.cancel();
+            } else {
+                process.finish_output();
             }
+            *process.terminal.write().await = Some((terminal_status, status_code));
+            process.completion.send_replace(true);
         });
+        process
+            .waiter
+            .set(waiter.abort_handle())
+            .expect("the background process waiter is set only once");
         Ok(BackgroundProcessStarted { process_id })
     }
 
@@ -1648,16 +1720,6 @@ impl ProcessHost for LocalProcessHost {
             .get(process_id)
             .cloned()
             .ok_or(EnvironmentError::ResourceNotFound("background_process"))?;
-        if process.terminal.read().await.is_none() {
-            let mut child = process.child.lock().await;
-            if let Some(status) = child
-                .try_wait()
-                .map_err(|error| EnvironmentError::Host(error.to_string()))?
-            {
-                *process.terminal.write().await =
-                    Some((BackgroundProcessStatus::Exited, status.code()));
-            }
-        }
         let terminal = process.terminal.read().await.clone();
         let stdout = process.stdout.read().await;
         let stderr = process.stderr.read().await;
@@ -1716,17 +1778,16 @@ impl ProcessHost for LocalProcessHost {
             .get(process_id)
             .cloned()
             .ok_or(EnvironmentError::ResourceNotFound("background_process"))?;
-        let mut child = process.child.lock().await;
-        if child
-            .try_wait()
-            .map_err(|error| EnvironmentError::Host(error.to_string()))?
-            .is_none()
-        {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
-        }
-        *process.terminal.write().await = Some((BackgroundProcessStatus::Terminated, None));
-        drop(child);
+        let mut completion = process.completion.subscribe();
+        process.stop_process.cancel();
+        timeout(
+            Duration::from_secs(2),
+            completion.wait_for(|finished| *finished),
+        )
+        .await
+        .map_err(|_| EnvironmentError::Host("background process did not stop".to_owned()))?
+        .map_err(|_| EnvironmentError::Host("background process waiter ended".to_owned()))?;
+        process.stop_readers.cancel();
         self.background.write().await.remove(process_id);
         Ok(())
     }
@@ -2244,9 +2305,17 @@ async fn read_stream_progressive(
     mut reader: impl AsyncRead + Unpin,
     max_bytes: usize,
     capture: Arc<RwLock<CapturedStream>>,
+    stop: CancellationToken,
 ) {
     let mut chunk = [0_u8; 8 * 1024];
-    while let Ok(read) = reader.read(&mut chunk).await {
+    loop {
+        let read = tokio::select! {
+            _ = stop.cancelled() => break,
+            result = reader.read(&mut chunk) => match result {
+                Ok(read) => read,
+                Err(_) => break,
+            },
+        };
         if read == 0 {
             break;
         }
@@ -2275,15 +2344,89 @@ fn process_page(
 }
 
 async fn join_bounded_reader(
-    task: tokio::task::JoinHandle<Result<(Vec<u8>, bool), EnvironmentError>>,
+    mut task: tokio::task::JoinHandle<Result<(Vec<u8>, bool), EnvironmentError>>,
 ) -> Result<(Vec<u8>, bool), EnvironmentError> {
-    task.await
-        .map_err(|error| EnvironmentError::Host(error.to_string()))?
+    match timeout(Duration::from_secs(1), &mut task).await {
+        Ok(result) => result.map_err(|error| EnvironmentError::Host(error.to_string()))?,
+        Err(_) => {
+            task.abort();
+            Err(EnvironmentError::Host(
+                "process output did not close after termination".to_owned(),
+            ))
+        }
+    }
 }
 
 async fn terminate_child(child: &mut Child) {
     let _ = child.start_kill();
-    let _ = child.wait().await;
+    let _ = timeout(Duration::from_secs(1), child.wait()).await;
+}
+
+fn prepare_local_process_request(
+    mut request: ProcessRequest,
+    root: &Path,
+) -> Result<ProcessRequest, EnvironmentError> {
+    for name in &request.environment_allowlist {
+        if let Ok(value) = std::env::var(name) {
+            request.environment.entry(name.clone()).or_insert(value);
+        }
+    }
+    if request.workspace_sandbox {
+        (request.program, request.args) =
+            crate::process_sandbox::wrap(root, request.program, request.args)?;
+        for name in ["TMPDIR", "TMP", "TEMP"] {
+            request
+                .environment
+                .insert(name.to_owned(), root.to_string_lossy().into_owned());
+        }
+    }
+    Ok(request)
+}
+
+fn configure_process_group(command: &mut Command) {
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(not(unix))]
+    let _ = command;
+}
+
+struct ProcessGroupGuard {
+    #[cfg(unix)]
+    id: std::sync::Mutex<Option<rustix::process::Pid>>,
+}
+
+impl ProcessGroupGuard {
+    fn new(child: &Child) -> Self {
+        #[cfg(not(unix))]
+        let _ = child;
+        Self {
+            #[cfg(unix)]
+            id: std::sync::Mutex::new(child.id().and_then(|id| {
+                i32::try_from(id)
+                    .ok()
+                    .filter(|id| *id > 1)
+                    .and_then(rustix::process::Pid::from_raw)
+            })),
+        }
+    }
+
+    fn terminate(&self) {
+        #[cfg(unix)]
+        if let Some(id) = self
+            .id
+            .lock()
+            .expect("the process group lock is poisoned")
+            .take()
+        {
+            let _ = rustix::process::kill_process_group(id, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+impl Drop for ProcessGroupGuard {
+    fn drop(&mut self) {
+        self.terminate();
+    }
 }
 
 fn version_bytes(bytes: &[u8]) -> String {
@@ -2603,5 +2746,133 @@ mod productization_traversal_tests {
         assert!(traversal.entries.is_empty());
         assert!(traversal.truncated);
         assert!(traversal.scanned_entries <= TRAVERSAL_SCAN_MULTIPLIER);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod process_lifecycle_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn background_exit_cleans_descendants_without_polling() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let workspace = Workspace::detect(temp.path()).unwrap();
+        let environment = LocalExecutionEnvironment::new(&workspace);
+        let started = environment
+            .processes()
+            .spawn_background(
+                ProcessRequest {
+                    program: "/bin/sh".to_owned(),
+                    args: vec![
+                        "-c".to_owned(),
+                        "(sleep 0.4; printf escaped > descendant.txt) & exit 0".to_owned(),
+                    ],
+                    cwd: workspace.root.clone(),
+                    environment: BTreeMap::new(),
+                    clear_environment: true,
+                    environment_allowlist: Vec::new(),
+                    workspace_sandbox: false,
+                    timeout_ms: 30_000,
+                    max_output_bytes: 1024,
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert!(!workspace.root.join("descendant.txt").exists());
+        let output = environment
+            .processes()
+            .poll_background(&started.process_id, 0, 0, 1024)
+            .await
+            .unwrap();
+        assert_eq!(output.status, BackgroundProcessStatus::Exited);
+        assert_eq!(output.status_code, Some(0));
+    }
+
+    #[test]
+    fn detached_process_fixture() {
+        let Ok(path) = std::env::var("ROVE_DETACHED_PROCESS_FIXTURE_PID") else {
+            return;
+        };
+        rustix::process::setsid().unwrap();
+        std::fs::write(path, std::process::id().to_string()).unwrap();
+        std::thread::sleep(Duration::from_secs(10));
+    }
+
+    struct DetachedProcessCleanup(PathBuf);
+
+    impl Drop for DetachedProcessCleanup {
+        fn drop(&mut self) {
+            if let Ok(value) = std::fs::read_to_string(&self.0)
+                && let Ok(raw) = value.parse::<i32>()
+                && let Some(pid) = rustix::process::Pid::from_raw(raw)
+            {
+                let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn detached_descendant_pipes_do_not_block_foreground_or_background_timeout() {
+        for background in [false, true] {
+            let temp = tempfile::TempDir::new().unwrap();
+            let workspace = Workspace::detect(temp.path()).unwrap();
+            let environment = LocalExecutionEnvironment::new(&workspace);
+            let pid_path = workspace.root.join("detached.pid");
+            let _cleanup = DetachedProcessCleanup(pid_path.clone());
+            let request = ProcessRequest {
+                program: "/bin/sh".to_owned(),
+                args: vec!["-c".to_owned(),
+                    "\"$ROVE_PROCESS_FIXTURE\" --exact environment::process_lifecycle_tests::detached_process_fixture --nocapture & wait".to_owned()],
+                cwd: workspace.root.clone(),
+                environment: BTreeMap::from([
+                    ("ROVE_PROCESS_FIXTURE".to_owned(), std::env::current_exe().unwrap().to_str().unwrap().to_owned()),
+                    ("ROVE_DETACHED_PROCESS_FIXTURE_PID".to_owned(), pid_path.to_str().unwrap().to_owned()),
+                ]),
+                clear_environment: true,
+                environment_allowlist: Vec::new(),
+                workspace_sandbox: false,
+                timeout_ms: 500,
+                max_output_bytes: 1024,
+            };
+            if background {
+                let started = environment
+                    .processes()
+                    .spawn_background(request, CancellationToken::new())
+                    .await
+                    .unwrap();
+                timeout(Duration::from_secs(3), async {
+                    loop {
+                        let output = environment
+                            .processes()
+                            .poll_background(&started.process_id, 0, 0, 1024)
+                            .await
+                            .unwrap();
+                        if output.status == BackgroundProcessStatus::TimedOut
+                            && output.output_complete
+                        {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("background readers must terminate at the process deadline");
+            } else {
+                let result = timeout(
+                    Duration::from_secs(3),
+                    environment
+                        .processes()
+                        .run(request, CancellationToken::new()),
+                )
+                .await;
+                assert!(matches!(result, Ok(Err(EnvironmentError::Timeout(500)))));
+            }
+            assert!(
+                pid_path.exists(),
+                "the fixture must detach before the timeout"
+            );
+        }
     }
 }

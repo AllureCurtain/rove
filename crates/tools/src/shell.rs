@@ -1,3 +1,6 @@
+//! Bounded shell execution through the authorized environment port.
+
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use async_trait::async_trait;
@@ -22,6 +25,8 @@ pub struct ShellPolicy {
     pub timeout_ms: u64,
     pub max_output_bytes: usize,
     pub inherit_environment: bool,
+    pub environment_allowlist: Vec<String>,
+    pub sandbox: bool,
     pub denylist: Vec<String>,
 }
 
@@ -30,10 +35,30 @@ impl Default for ShellPolicy {
         Self {
             timeout_ms: 30_000,
             max_output_bytes: 64 * 1024,
-            inherit_environment: true,
+            inherit_environment: false,
+            environment_allowlist: default_environment_allowlist(),
+            sandbox: cfg!(any(target_os = "macos", target_os = "linux")),
             denylist: Vec::new(),
         }
     }
+}
+
+pub fn default_environment_allowlist() -> Vec<String> {
+    [
+        "PATH",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TERM",
+        "COLORTERM",
+        "SystemRoot",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
 }
 
 #[derive(Serialize)]
@@ -105,8 +130,9 @@ impl Tool for ShellTool {
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 32768,
-                        "description": "Command to execute with sh -lc"
+                        "description": "Command to execute in a non-login shell"
                     },
+                    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 3600000 },
                     "background": {
                         "type": "boolean",
                         "default": false,
@@ -154,13 +180,26 @@ impl Tool for ShellTool {
                 EnvironmentError::CapabilityUnavailable("process_run"),
             ));
         }
+        let timeout_ms = match args.get("timeout_ms") {
+            None => self.policy.timeout_ms,
+            Some(value) => value
+                .as_u64()
+                .filter(|value| *value > 0 && *value <= self.policy.timeout_ms)
+                .ok_or_else(|| ToolError::InvalidInput {
+                    reason:
+                        "timeout_ms must be positive and no greater than the operator timeout limit"
+                            .to_owned(),
+                })?,
+        };
         let request = ProcessRequest {
             program,
             args: shell_args,
             cwd: services.workspace.root.clone(),
-            environment: Default::default(),
+            environment: BTreeMap::new(),
+            environment_allowlist: self.policy.environment_allowlist.clone(),
+            workspace_sandbox: self.policy.sandbox,
             clear_environment: !self.policy.inherit_environment,
-            timeout_ms: self.policy.timeout_ms,
+            timeout_ms,
             max_output_bytes: self.policy.max_output_bytes,
         };
         if background {
@@ -527,6 +566,6 @@ fn shell_command(command: &str) -> (String, Vec<String>) {
 fn shell_command(command: &str) -> (String, Vec<String>) {
     (
         "sh".to_string(),
-        vec!["-lc".to_string(), command.to_string()],
+        vec!["-c".to_string(), command.to_string()],
     )
 }

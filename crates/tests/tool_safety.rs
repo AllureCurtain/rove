@@ -512,6 +512,87 @@ async fn run_shell_output_is_truncated_and_marked() {
 }
 
 #[tokio::test]
+async fn run_shell_call_timeout_cannot_increase_the_operator_limit() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let workspace = Workspace::detect(tmp.path()).unwrap();
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(ShellTool::with_policy(
+        workspace.root.clone(),
+        ShellPolicy {
+            timeout_ms: 1000,
+            ..ShellPolicy::default()
+        },
+    )));
+    let executor = Executor::new(&registry);
+    let ctx = tool_context(&workspace);
+    for timeout in [0, 1001, 3_600_001] {
+        let err = executor
+            .run(
+                &ctx,
+                "run_shell",
+                serde_json::json!({
+                    "command": "echo must-not-run", "timeout_ms": timeout
+                }),
+                CallId::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            ToolError::InvalidInput { .. } | ToolError::InvalidArgs { .. }
+        ));
+    }
+    let command = if cfg!(windows) {
+        "Start-Sleep -Seconds 1"
+    } else {
+        "sleep 1"
+    };
+    let err = executor
+        .run(
+            &ctx,
+            "run_shell",
+            serde_json::json!({
+                "command": command, "timeout_ms": 50
+            }),
+            CallId::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ToolError::Timeout { timeout_ms: 50 }));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_shell_default_environment_excludes_unlisted_parent_values() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let workspace = Workspace::detect(tmp.path()).unwrap();
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(ShellTool::new(workspace.root.clone())));
+    let executor = Executor::new(&registry);
+    let result = executor
+        .run(
+            &tool_context(&workspace),
+            "run_shell",
+            serde_json::json!({
+                "command": "env"
+            }),
+            CallId::new(),
+        )
+        .await
+        .unwrap();
+    let output: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+    let allowed = rove_tools::shell::default_environment_allowlist();
+    for line in output["stdout"].as_str().unwrap().lines() {
+        let name = line.split('=').next().unwrap();
+        assert!(
+            allowed.iter().any(|allowed| allowed == name)
+                || ["PWD", "SHLVL", "_", "TMPDIR", "TMP", "TEMP"].contains(&name),
+            "unexpected inherited variable: {name}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn save_memory_invalid_type_is_rejected_by_schema_before_execution() {
     let tmp = tempfile::TempDir::new().unwrap();
     let workspace = Workspace::detect(tmp.path()).unwrap();

@@ -131,7 +131,7 @@ If a run cannot save its recovery state or report, the terminal reports failure 
 ## Current limitations
 
 - Local single user only: no accounts, cloud sync, or billing.
-- Shell tools are policy-constrained and approval-gated, but not container-sandboxed.
+- Shell tools require the configured approval and start with a small environment allowlist. macOS/Linux enable workspace write isolation by default; Linux requires bubblewrap. Read access and networking are not isolated. Hardlinked dependency trees or workspaces above 100,000 entries are refused by the write-boundary preflight. macOS detached background processes and Windows child processes have incomplete cancellation containment; see the development guide before enabling long-lived shell jobs.
 - No vector search; the agent learns the project by reading files and searching code.
 - Sub-agent delegation renders in two places: a `task` tool's card in the transcript carries a topology block naming the delegated child (status, model, steps, elapsed) with a stop button while it runs, and the work panel's **subagents** tab lists the run's delegations and shows the selected child's own transcript (prompt as the user row, then its tools and answers) with a disabled composer that reads "driven by the main agent". `POST /jobs/{job_id}/subagents/{call_id}/stop` cancels one delegated subagent without cancelling the job.
 - macOS and Linux packages are not yet verified.

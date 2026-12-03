@@ -6,7 +6,8 @@ Updated: 2026-12-03
 
 - **Reliability and product completion** (2026-12-03, `fix/reliability-foundation`; user-authorized follow-up to the repository audit):
   - [x] Reject non-loopback Host authorities and malformed/duplicate Origin headers on loopback API listeners, with negative DNS-rebinding tests (#105, partial).
-  - [ ] Finish default local authentication (#105), shell environment/workspace safeguards (#106).
+  - [ ] Finish default local authentication (#105).
+  - [x] Default shell environment allowlist, native workspace write isolation, bounded per-call timeouts and descendant cleanup (#106; macOS verified, platform CI pending).
   - [x] Redact recovery snapshots, reject credential-bearing immutable profiles, synchronize durable writes, propagate final persistence failures, and withhold unverifiable API completion (#107).
   - [x] Correct exec failure exit codes and add redacted canonical JSONL output with checked finalization (#108).
   - [ ] Finish the offline Fake PR (#149; checks passed).

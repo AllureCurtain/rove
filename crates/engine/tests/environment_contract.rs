@@ -350,6 +350,8 @@ async fn local_process_port_bounds_output_and_cleans_up_timeout_and_cancel() {
                 cwd: workspace.root.clone(),
                 environment: BTreeMap::new(),
                 clear_environment: false,
+                environment_allowlist: Vec::new(),
+                workspace_sandbox: false,
                 timeout_ms: 5_000,
                 max_output_bytes: 128,
             },
@@ -372,6 +374,8 @@ async fn local_process_port_bounds_output_and_cleans_up_timeout_and_cancel() {
                     cwd: workspace.root.clone(),
                     environment: BTreeMap::new(),
                     clear_environment: false,
+                    environment_allowlist: Vec::new(),
+                    workspace_sandbox: false,
                     timeout_ms: 50,
                     max_output_bytes: 128,
                 },
@@ -396,6 +400,8 @@ async fn local_process_port_bounds_output_and_cleans_up_timeout_and_cancel() {
                     cwd: workspace_root,
                     environment: BTreeMap::new(),
                     clear_environment: false,
+                    environment_allowlist: Vec::new(),
+                    workspace_sandbox: false,
                     timeout_ms: 5_000,
                     max_output_bytes: 128,
                 },
@@ -412,6 +418,28 @@ async fn local_process_port_bounds_output_and_cleans_up_timeout_and_cancel() {
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert!(!workspace.root.join("timeout-marker.txt").exists());
     assert!(!workspace.root.join("cancel-marker.txt").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn process_timeout_terminates_ordinary_descendants() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let workspace = Workspace::detect(temp.path()).unwrap();
+    let environment = LocalExecutionEnvironment::new(&workspace);
+    let mut request = process_request(&workspace, "/bin/sh", 100, 128);
+    request.args = vec![
+        "-c".to_owned(),
+        "(sleep 0.4; printf escaped > descendant.txt) & wait".to_owned(),
+    ];
+    assert!(matches!(
+        environment
+            .processes()
+            .run(request, CancellationToken::new())
+            .await,
+        Err(EnvironmentError::Timeout(100))
+    ));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!workspace.root.join("descendant.txt").exists());
 }
 
 #[tokio::test]
@@ -744,6 +772,8 @@ fn process_request(
         cwd: workspace.root.clone(),
         environment: BTreeMap::new(),
         clear_environment: false,
+        environment_allowlist: Vec::new(),
+        workspace_sandbox: false,
         timeout_ms,
         max_output_bytes,
     }

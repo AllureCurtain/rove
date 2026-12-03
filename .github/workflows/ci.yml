@@ -7,7 +7,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
 
 # A new push to the same PR/branch cancels the previous in-flight run; only the
 # latest commit's result matters.
@@ -42,7 +41,7 @@ jobs:
 
       # rove-api depends on rfd, whose ashpd backend builds wayland-sys crates.
       - name: Install system libraries (wayland for rfd/ashpd)
-        run: sudo apt-get update && sudo apt-get install -y libwayland-dev wayland-protocols
+        run: sudo apt-get update && sudo apt-get install -y libwayland-dev wayland-protocols bubblewrap
 
       - name: cargo fmt
         run: cargo fmt --all --check
