@@ -9189,6 +9189,39 @@ async fn product_provider_selection_is_part_of_trust_and_non_fake_jobs_fail_clos
     );
     assert!(!granted.to_string().contains("PROJECT_PROVIDER_SECRET"));
 
+    let current = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/product/sessions/{session_id}/model-config"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let current: serde_json::Value = decode_json(current).await;
+    let changed = request_json(
+        &app,
+        "PUT",
+        &format!("/product/sessions/{session_id}/model-config"),
+        serde_json::json!({
+            "profile_id": profile_id, "model": "model-b", "reasoning": "default", "max_steps": 2,
+            "expected_revision": current["revision"]
+        }),
+    )
+    .await;
+    assert_eq!(changed.status(), StatusCode::OK);
+    let still_trusted = get_response(&app, &trust_uri).await;
+    let still_trusted: serde_json::Value = decode_json(still_trusted).await;
+    assert_eq!(
+        still_trusted["granted_capabilities"],
+        serde_json::json!(["provider_credentials"])
+    );
+    assert_eq!(
+        still_trusted["invalidated_capabilities"],
+        serde_json::json!([])
+    );
+
     let updated_profile = request_json(
         &app,
         "PUT",
