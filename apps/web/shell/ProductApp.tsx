@@ -2416,6 +2416,7 @@ function ServerProductApp({ draftStore }: {
                     onInputSubmit={(inputId, answer) =>
                       void continuity.answer(inputId, answer)
                     }
+                    onCancel={handleCancelRun}
                   />
                   <QueuedPromptStack
                     messages={activeMessages}

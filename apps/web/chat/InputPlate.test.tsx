@@ -164,6 +164,27 @@ describe("InputPlate", () => {
 });
 
 describe("PendingInteractionSlot", () => {
+  it("keeps cancellation reachable without an answer and prevents duplicate stops", async () => {
+    let finish!: () => void;
+    const onCancel = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const onInputSubmit = vi.fn();
+    await act(async () => {
+      root.render(<CopyProvider><PendingInteractionSlot
+        gate={null} gateBusy={false} onGateDecision={vi.fn()}
+        input={input()} inputBusy={false} onInputSubmit={onInputSubmit}
+        onCancel={onCancel}
+      /></CopyProvider>);
+    });
+    const stop = container.querySelector<HTMLButtonElement>('.input-plate button[type="button"]')!;
+    expect(stop).not.toBeNull();
+    await act(async () => { stop.click(); stop.click(); });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(stop.disabled).toBe(true);
+    expect(onInputSubmit).not.toHaveBeenCalled();
+    await act(async () => { finish(); });
+    expect(stop.disabled).toBe(false);
+  });
+
   const gate = {
     approvalId: "approval-1",
     plan: { steps: [{ id: "step-1", title: "Do it" }] } as unknown as TaskPlan,

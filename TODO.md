@@ -11,6 +11,7 @@ Updated: 2026-12-03
   - [x] Redact recovery snapshots, reject credential-bearing immutable profiles, synchronize durable writes, propagate final persistence failures, and withhold unverifiable API completion (#107).
   - [x] Correct exec failure exit codes and add redacted canonical JSONL output with checked finalization (#108).
   - [ ] Finish the offline Fake PR (#149; checks passed).
+  - [x] Keep Stop reachable on the pending-input takeover card, with duplicate-stop protection.
   - [ ] Run CI for stacked PRs and add deterministic browser E2E gates (#115).
   - [x] Preserve provider credential trust across session model, reasoning and budget changes while binding grants to destination/authentication authority (#113).
   - [x] Fork a completed historical run after successor turns while verifying the complete canonical source boundary (#114).
