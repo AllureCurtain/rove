@@ -1,3 +1,5 @@
+//! Durable plan lifecycle, bounded step attempts and finalization.
+
 use async_stream::stream;
 use futures::StreamExt;
 use futures::stream::BoxStream;
@@ -758,6 +760,7 @@ pub(crate) fn run_planned_loop<'a>(
                 max_tool_calls,
                 max_repairs,
                 max_total_tokens,
+                budget: budget.snapshot(),
             };
             let mut runner = run_step(ctx.clone(), runner_input, cancel_token.clone());
             let runner_result = loop {
@@ -817,24 +820,22 @@ pub(crate) fn run_planned_loop<'a>(
             }
             if let Err(exhaustion) = budget.record_step_usage(
                 runner_result.metrics.model_turns_used,
-                u32::try_from(runner_result.metrics.tool_call_ids.len()).unwrap_or(u32::MAX),
+                runner_result.reserved_tool_calls,
                 runner_result.metrics.repairs_used,
                 &runner_result.metrics.token_usage,
             ) {
                 budget.mark_exhausted(exhaustion);
             }
-            // Charge any delegated sub-runs `task` calls inside this step
-            // spent. Entries land in the shared ledger as each call finishes;
-            // draining here charges them through the same limits path as the
-            // step's own usage, once each.
-            for (model_turns, tool_calls, repairs, usage) in ctx
+            // The shared reservation count already includes child tools.
+            // Drain only the other child counters into run usage here.
+            for (model_turns, _tool_calls, repairs, usage) in ctx
                 .subagent_usage_ledger
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .expect("the subagent usage ledger lock is poisoned")
                 .drain()
             {
                 if let Err(exhaustion) =
-                    budget.record_step_usage(model_turns, tool_calls, repairs, &usage)
+                    budget.record_step_usage(model_turns, 0, repairs, &usage)
                 {
                     budget.mark_exhausted(exhaustion);
                 }

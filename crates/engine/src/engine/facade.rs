@@ -1275,6 +1275,7 @@ impl Engine {
                     subagent_usage_ledger: Arc::new(Mutex::new(
                         rove_tools::delegate::SubUsageLedger::default(),
                     )),
+                    tool_budget: rove_core::SharedToolBudget::default(),
                     subagents: self.subagents.clone(),
                 };
 

@@ -8,7 +8,7 @@ use futures::stream::{BoxStream, StreamExt};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::engine::subrun::SubRunSpawner;
+use crate::engine::subrun::{SubRunSpawner, SubagentEventDelivery};
 use rove_agents::AgentRuntimeProfile;
 use rove_agents::instructions::normalize_workspace_target;
 use rove_core::ToolError;
@@ -186,6 +186,7 @@ pub(crate) struct ToolTurnContext<'a> {
     /// Shared sink a delegated sub-run's kernel counters land in. The owning
     /// run loop drains it when it charges its `ExecutionBudgetTracker`.
     pub subagent_usage_ledger: Arc<std::sync::Mutex<SubUsageLedger>>,
+    pub tool_budget: rove_core::SharedToolBudget,
     /// Live child cancel handles for this run's `task` calls, shared with the
     /// embedding so a per-subagent stop can reach exactly one subagent.
     pub subagents: SubagentRegistry,
@@ -314,7 +315,7 @@ impl<'a> ToolTurnContext<'a> {
         call: ToolCallAction,
         approval_decision: ApprovalDecision,
         input_events: Option<mpsc::Sender<RegisteredUserInput>>,
-        subagent_events: Option<mpsc::Sender<StreamEvent>>,
+        subagent_events: Option<mpsc::Sender<SubagentEventDelivery>>,
     ) -> ToolExecution {
         if let Err(error) = self.check_agent_capability(&call.name) {
             return ToolExecution {
@@ -382,7 +383,7 @@ impl<'a> ToolTurnContext<'a> {
     fn build_subrun_spawner(
         &self,
         parent_call_id: CallId,
-        events: Option<mpsc::Sender<StreamEvent>>,
+        events: Option<mpsc::Sender<SubagentEventDelivery>>,
     ) -> Option<SubRunSpawner> {
         let (model, events) = (self.model.as_ref()?, events?);
         // Snapshot so an MCP catalog refresh cannot change the child's tool
@@ -420,6 +421,7 @@ impl<'a> ToolTurnContext<'a> {
                 parent_call_id,
                 self.subagent_depth.saturating_add(1),
                 Arc::clone(&self.subagent_usage_ledger),
+                self.tool_budget.clone(),
                 self.subagents.clone(),
             )
             .with_agent_profile(self.agent_profile.clone()),
@@ -512,7 +514,12 @@ impl<'a> ToolTurnContext<'a> {
                     }
                     event = subagent_stream.recv(), if subagent_stream_open => {
                         match event {
-                            Some(event) => yield ToolExecutionItem::Event(event),
+                            Some(delivery) => {
+                                yield ToolExecutionItem::Event(delivery.event);
+                                if let Some(acknowledged) = delivery.acknowledged {
+                                    let _ = acknowledged.send(());
+                                }
+                            }
                             None => subagent_stream_open = false,
                         }
                     }
@@ -520,8 +527,11 @@ impl<'a> ToolTurnContext<'a> {
                 }
             };
             // A synchronous child can finish while its audit events are still buffered.
-            while let Ok(event) = subagent_stream.try_recv() {
-                yield ToolExecutionItem::Event(event);
+            while let Ok(delivery) = subagent_stream.try_recv() {
+                yield ToolExecutionItem::Event(delivery.event);
+                if let Some(acknowledged) = delivery.acknowledged {
+                    let _ = acknowledged.send(());
+                }
             }
             yield ToolExecutionItem::Finished(Box::new(completed));
         })
@@ -1114,6 +1124,7 @@ mod tests {
             model: None,
             subagent_depth: 0,
             subagent_usage_ledger: Arc::new(std::sync::Mutex::new(SubUsageLedger::default())),
+            tool_budget: rove_core::SharedToolBudget::default(),
             subagents: SubagentRegistry::default(),
         }
     }
@@ -1398,6 +1409,7 @@ mod tests {
             model: None,
             subagent_depth: 0,
             subagent_usage_ledger: Arc::new(std::sync::Mutex::new(SubUsageLedger::default())),
+            tool_budget: rove_core::SharedToolBudget::default(),
             subagents: SubagentRegistry::default(),
         };
 
@@ -1443,6 +1455,7 @@ mod tests {
             model: None,
             subagent_depth: 1,
             subagent_usage_ledger: Arc::new(std::sync::Mutex::new(SubUsageLedger::default())),
+            tool_budget: rove_core::SharedToolBudget::default(),
             subagents: SubagentRegistry::default(),
         };
         let events = run_tool_turn(ctx, ToolAction::Call(ToolCallAction {
@@ -1485,6 +1498,7 @@ mod tests {
             model: None,
             subagent_depth: 0,
             subagent_usage_ledger: Arc::new(std::sync::Mutex::new(SubUsageLedger::default())),
+            tool_budget: rove_core::SharedToolBudget::default(),
             subagents: SubagentRegistry::default(),
         };
         let action = ToolAction::Call(ToolCallAction {
@@ -1538,6 +1552,7 @@ mod tests {
             model: None,
             subagent_depth: 0,
             subagent_usage_ledger: Arc::new(std::sync::Mutex::new(SubUsageLedger::default())),
+            tool_budget: rove_core::SharedToolBudget::default(),
             subagents: SubagentRegistry::default(),
         };
         let items = run_tool_turn(

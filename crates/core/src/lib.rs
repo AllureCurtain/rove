@@ -6,6 +6,7 @@ pub mod kernel;
 pub mod model_turn;
 mod parser;
 mod policy;
+mod tool_budget;
 pub mod tool_result;
 mod tools;
 mod types;
@@ -21,6 +22,7 @@ pub use kernel::{
 };
 pub use parser::parse_action;
 pub use policy::{AllowAllToolPolicy, ToolInvocation, ToolPolicy};
+pub use tool_budget::SharedToolBudget;
 pub use tool_result::{
     ArtifactId, ArtifactTrust, ArtifactValidation, AuditArtifactLineage, AuditResultProjection,
     ContentBlockMeta, ExternalEffect, FinalizerResultProjection, MAX_BLOCK_PREVIEW_BYTES,
