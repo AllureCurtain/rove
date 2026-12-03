@@ -159,3 +159,5 @@ Attempt reconciliation runs after the ordinary product terminal boundary. An aba
 ### Local shell write boundary
 
 Shell tools pass the trusted operator policy into the shared local process host. The host clears inherited environment, applies the allowlist, validates workspace/cwd, and wraps execution in the native workspace write sandbox on macOS/Linux. Background children have an owned async waiter for normal exit, cancellation and timeout; polling only reads bounded retained output and terminal status. Process-group cleanup and bounded reader drainage prevent ordinary descendants or inherited pipes from keeping a completed run active. Protected metadata links and hardlinked files are rejected before execution; read/network isolation and complete hostile-process containment are outside this boundary.
+
+Historical product forks validate the immutable run binding and the chosen run’s trace, checkpoint and report. The job row’s current run pointer is a mutable latest-run projection and does not determine whether an earlier bound run is a valid fork source. Source history is cut at the selected boundary and is revalidated when the child starts.

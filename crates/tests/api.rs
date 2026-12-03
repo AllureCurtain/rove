@@ -4536,6 +4536,75 @@ async fn product_session_fork_replays_exactly_and_keeps_child_history_independen
     );
 }
 
+#[tokio::test]
+async fn product_session_can_fork_a_completed_historical_run_after_a_successor() {
+    let server = tempfile::TempDir::new().unwrap();
+    let folder = tempfile::TempDir::new().unwrap();
+    let mut config = test_config();
+    config.state.state_dir = "api-state".into();
+    let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
+    let workspace = create_product_workspace(&app, folder.path()).await;
+    let workspace_id = workspace["id"].as_str().unwrap();
+    let parent = create_product_session(&app, workspace_id, "Historical fork").await;
+    let parent_id = parent["id"].as_str().unwrap();
+    set_product_default_approval_auto(&app).await;
+    let source = create_product_job(&app, parent_id, "Historical source").await;
+    let source_state = wait_for_done(app.clone(), source.job_id.to_string()).await;
+    assert_product_runtime_terminal_durable(folder.path(), &source, &source_state).await;
+    let queued = post_json(
+        &app,
+        &format!("/product/sessions/{parent_id}/messages"),
+        serde_json::json!({
+            "content": "Later turn", "idempotency_key": "historical-fork-successor"
+        }),
+    )
+    .await;
+    assert_eq!(queued.status(), StatusCode::CREATED);
+    let queued: serde_json::Value = decode_json(queued).await;
+    let delivered =
+        wait_for_delivered_message(&app, parent_id, queued["id"].as_str().unwrap()).await;
+    let successor_id = delivered["successor_run_id"].as_str().unwrap();
+    wait_for_successor_run_done(&app, workspace_id, parent_id, successor_id).await;
+    assert_ne!(successor_id, source.run_id.to_string());
+    let trace_path = product_run_dir(folder.path(), source.run_id).join("trace.jsonl");
+    let original_trace = std::fs::read(&trace_path).unwrap();
+    for damage in ["missing", "corrupt"] {
+        if damage == "missing" {
+            std::fs::remove_file(&trace_path).unwrap();
+        } else {
+            std::fs::write(&trace_path, "{corrupt\n").unwrap();
+        }
+        let rejected = post_json(
+            &app,
+            &format!("/product/sessions/{parent_id}/forks"),
+            serde_json::json!({
+                "fork_at_run_id": source.run_id,
+                "idempotency_key": format!("historical-fork-{damage}")
+            }),
+        )
+        .await;
+        assert_eq!(rejected.status(), StatusCode::CONFLICT);
+        let rejected: serde_json::Value = decode_json(rejected).await;
+        assert_eq!(rejected["code"], "product_fork_source_invalid");
+        std::fs::write(&trace_path, &original_trace).unwrap();
+    }
+    let fork = post_json(
+        &app,
+        &format!("/product/sessions/{parent_id}/forks"),
+        serde_json::json!({
+            "fork_at_run_id": source.run_id, "idempotency_key": "historical-fork-create"
+        }),
+    )
+    .await;
+    let status = fork.status();
+    let fork: serde_json::Value = decode_json(fork).await;
+    assert_eq!(status, StatusCode::CREATED, "{fork}");
+    assert_eq!(
+        fork["fork"]["source_runtime_run_id"],
+        source.run_id.to_string()
+    );
+}
+
 /// A fork child starts with a clean compaction breaker.
 ///
 /// The fork seed is the *parent's* run state: the same checkpoint under a new

@@ -281,7 +281,7 @@ pub(crate) async fn load_final_fork_source_state(
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| fork_source_rejection("the fork source runtime job is missing"))?;
-    if job.session_id != runtime_session_id || job.run_id != Some(runtime_run_id) {
+    if job.session_id != runtime_session_id {
         return Err(fork_source_rejection(
             "the fork source runtime job identity does not match its product binding",
         ));
@@ -366,6 +366,22 @@ pub(crate) async fn load_final_fork_source_state(
     ) {
         return Err(fork_source_rejection(
             "the fork source does not end with a final canonical completion event",
+        ));
+    }
+    let trace_run = run.clone();
+    let canonical_terminal = tokio::task::spawn_blocking(move || {
+        rove_state::state::trace_reader::read_complete_trace_terminal(&trace_run)
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .flatten();
+    if !canonical_terminal
+        .as_ref()
+        .is_some_and(|stored| crate::supervisor::terminal_events_match(stored, &terminal))
+    {
+        return Err(fork_source_rejection(
+            "the fork source canonical trace is missing, incomplete or inconsistent",
         ));
     }
     Ok((task_state, run.last_event_seq))

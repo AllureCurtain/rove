@@ -148,3 +148,7 @@ If a run cannot save its recovery state or report, the terminal reports failure 
 Appending while a task waits for approval keeps the active approval visible in its detail tab. If that attempt fails or is cancelled before a queued append can start, the append becomes **需处理** and can be explicitly retried. Retry corrections accept up to 24,000 UTF-8 bytes; the full correction is retained alongside bounded excerpts of the original task and previous result. A parent conversation cannot be deleted while its child work is active or still has pending controls.
 
 Provider model lists separate inventory, saved configuration, and real completion testing. **获取并选择模型** searches the full list and preserves selections hidden by the current filter. Capability values marked **未知** have no reliable provider evidence; a real completion test proves only basic completion and model availability, not tool, vision, or reasoning support.
+
+## Forking earlier turns
+
+After a session is idle, you can fork any of its fully completed turns, including an earlier turn followed by later messages. The child inherits history only through the chosen turn; later parent turns remain with the parent. The source must still have its complete trace, recovery snapshot and report. Missing or inconsistent source records produce `product_fork_source_invalid` instead of creating a child from incomplete history.
