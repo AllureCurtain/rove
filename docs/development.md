@@ -217,3 +217,7 @@ python3 tests/collab-e2e/api_regression.py --scenario history
 ```
 
 For restart recovery, run `restart-prepare`, kill and restart the API process, then run `restart-check`. The prepare step writes `/tmp/rove-collab-restart-state.json` (override with `ROVE_RESTART_STATE`). The check asserts the persisted `interrupted` state and performs an idempotent explicit retry.
+
+## Execution strategy regression
+
+`AgentDefinition.execution_defaults.strategy` accepts `react` and `plan_react`; the activated profile overrides the Engine compatibility planning default while retaining operator budgets and tool authorization. `TMPDIR=/private/tmp cargo test -p rove-integration-tests --test it agent_react_strategy` verifies one model request/no `PlanCreated` for a simple `react` answer and two requests/one plan for the corresponding `plan_react` fixture. No heuristic task classifier or additional execution loop is needed.
