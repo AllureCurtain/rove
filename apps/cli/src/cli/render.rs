@@ -1,8 +1,10 @@
+//! Terminal and JSONL projections of canonical run events.
+
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 
-use futures::Stream;
+use futures::{Stream, StreamExt};
 use serde::Deserialize;
 
 use crate::terminal::run::{RunEventContext, drive_run_events};
@@ -30,6 +32,7 @@ pub struct CliRunRenderContext<'a> {
 pub enum CliRunRenderMode {
     OneShot,
     ReplCompact,
+    Json,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -59,6 +62,17 @@ where
 {
     let report_path = relative_report_path(context.workspace, &context.run.run_dir);
     let mut render_state = ReplLineRenderState::new(report_path);
+    let mut output_failed = false;
+    let mut completion = None;
+    let stream = stream.inspect(|event| {
+        if options.mode == CliRunRenderMode::Json {
+            if matches!(event, StreamEvent::RunCompleted { .. }) {
+                completion = Some(event.clone());
+            } else if write_json_event(&mut std::io::stdout().lock(), event).is_err() {
+                output_failed = true;
+            }
+        }
+    });
     let outcome = drive_run_events(
         stream,
         RunEventContext {
@@ -72,17 +86,40 @@ where
             agent_profile: context.agent_profile,
         },
         |update| {
-            let _ = render_repl_update(update, options, &mut render_state);
+            if options.mode != CliRunRenderMode::Json {
+                let _ = render_repl_update(update, options, &mut render_state);
+            }
             std::future::ready(())
         },
     )
     .await;
 
+    if !outcome.artifacts_persisted {
+        eprintln!("Run artifacts could not be persisted");
+    }
+    if outcome.artifacts_persisted
+        && let Some(event) = completion
+        && write_json_event(&mut std::io::stdout().lock(), &event).is_err()
+    {
+        output_failed = true;
+    }
+
     if options.print_trailing_newline {
         println!();
     }
 
-    outcome.reason
+    if output_failed {
+        TerminationReason::Error
+    } else {
+        outcome.reason
+    }
+}
+
+fn write_json_event(writer: &mut impl Write, event: &StreamEvent) -> std::io::Result<()> {
+    let json = serde_json::to_string(event).map_err(std::io::Error::other)?;
+    let json = rove_foundation::secrets::registry().redact_json_text(&json);
+    writeln!(writer, "{json}")?;
+    writer.flush()
 }
 
 struct ReplLineRenderState {
