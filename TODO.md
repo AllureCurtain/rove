@@ -7,12 +7,12 @@ Updated: 2026-12-03
 - **Reliability and product completion** (2026-12-03, `fix/reliability-foundation`; user-authorized follow-up to the repository audit):
   - [x] Reject non-loopback Host authorities and malformed/duplicate Origin headers on loopback API listeners, with negative DNS-rebinding tests (#105, partial).
   - [ ] Finish default local authentication (#105).
-  - [x] Default shell environment allowlist, native workspace write isolation, bounded per-call timeouts and descendant cleanup (#106; macOS verified, platform CI pending).
+  - [x] Default shell environment allowlist, native workspace write isolation, bounded per-call timeouts and descendant cleanup (#106; macOS local and Linux CI passed, Windows gate pending).
   - [x] Redact recovery snapshots, reject credential-bearing immutable profiles, synchronize durable writes, propagate final persistence failures, and withhold unverifiable API completion (#107).
   - [x] Correct exec failure exit codes and add redacted canonical JSONL output with checked finalization (#108).
   - [ ] Finish the offline Fake PR (#149; checks passed).
   - [x] Keep Stop reachable on the pending-input takeover card, with duplicate-stop protection.
-  - [x] Enable CI for stacked PRs and add production Playwright plus hosted offline-Fake API acceptance (#115; local gates passed, hosted CI running).
+  - [x] Enable CI for stacked PRs and add production Playwright plus hosted offline-Fake API acceptance (#115; local gates passed; browser CI pinned to Ubuntu 24.04 after the latest runner exceeded Playwright support, rerun pending).
   - [x] Preserve provider credential trust across session model, reasoning and budget changes while binding grants to destination/authentication authority (#113).
   - [x] Fork a completed historical run after successor turns while verifying the complete canonical source boundary (#114).
   - [x] Verify and document the existing Agent `react` strategy with a deterministic request-count regression (#118).
