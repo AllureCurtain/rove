@@ -766,3 +766,92 @@ fn create_file_symlink(target: &std::path::Path, link: &std::path::Path) -> bool
 fn create_file_symlink(target: &std::path::Path, link: &std::path::Path) -> bool {
     std::os::windows::fs::symlink_file(target, link).is_ok()
 }
+
+struct ComposedSchemaTool {
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Tool for ComposedSchemaTool {
+    fn schema(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            name: "composed_fixture".to_string(),
+            description: "Test executable composition and local references.".to_string(),
+            parameters: serde_json::json!({
+                "type":"object",
+                "$defs":{"name":{"type":"string","pattern":"^[a-z]+$"}},
+                "properties":{
+                    "value":{"anyOf":[{"$ref":"#/$defs/name"},{"type":"null"}]},
+                    "count":{"oneOf":[{"type":"number"},{"type":"integer"}]}
+                },
+                "required":["value","count"], "additionalProperties":false
+            }),
+            destructive: false,
+            parallel_safe: false,
+            capability_id: None,
+            capability: None,
+        }
+    }
+
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        _ctx: &ToolContext<'_>,
+    ) -> Result<ToolOutput, ToolError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(ToolOutput::text("validated"))
+    }
+}
+
+#[tokio::test]
+async fn composed_schemas_guard_registry_and_executor_before_side_effects() {
+    let tmp = TempDir::new().unwrap();
+    let workspace = Workspace::detect(tmp.path()).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut registry = ToolRegistry::new();
+    registry
+        .try_register(Box::new(ComposedSchemaTool {
+            calls: Arc::clone(&calls),
+        }))
+        .unwrap();
+    let executor = Executor::new(&registry);
+    let ctx = tool_context(&workspace);
+    for args in [
+        serde_json::json!({"value":"123","count":1.5}),
+        serde_json::json!({"value":false,"count":1.5}),
+        serde_json::json!({"value":"ok","count":1}),
+        serde_json::json!({"value":"ok","count":"1"}),
+    ] {
+        assert!(matches!(
+            registry
+                .execute("composed_fixture", args.clone(), &ctx)
+                .await,
+            Err(ToolError::InvalidArgs { .. })
+        ));
+        assert!(matches!(
+            executor
+                .run(&ctx, "composed_fixture", args, CallId::new())
+                .await,
+            Err(ToolError::InvalidArgs { .. })
+        ));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    registry
+        .execute(
+            "composed_fixture",
+            serde_json::json!({"value":null,"count":1.5}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    executor
+        .run(
+            &ctx,
+            "composed_fixture",
+            serde_json::json!({"value":"ok","count":1.5}),
+            CallId::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}

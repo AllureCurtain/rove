@@ -10453,7 +10453,7 @@
             ]
           },
           "schema_valid": {
-            "description": "Whether a declared output schema was satisfied. `None` when the tool\ndeclared no output schema.",
+            "description": "Whether the received value satisfied its declared output schema, before\nprotocol binary fields were omitted from the retained value. `None` when the tool\ndeclared no output schema.",
             "type": [
               "boolean",
               "null"

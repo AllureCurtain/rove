@@ -454,6 +454,23 @@ mod tests {
     }
 
     #[test]
+    fn official_filesystem_published_schemas_register_offline() {
+        // Captured tools/list from the pinned official 2026.8.31 package;
+        // includes the actual read_media_file composition output schema.
+        let catalog: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/official_filesystem_2026_8_31_schemas.json"
+        ))
+        .unwrap();
+        let page = parse_catalog_page("filesystem", &catalog).unwrap();
+        assert_eq!(page.entries.len(), 14);
+        assert!(
+            page.entries
+                .iter()
+                .all(|entry| entry.output_schema.is_some())
+        );
+    }
+
+    #[test]
     fn output_schema_and_annotations_are_validated_but_never_grant_local_safety() {
         let result = json!({
             "tools": [{

@@ -125,18 +125,28 @@ pub async fn envelope_from_mcp_result(
     let mut structured_schema_failed = false;
     let structured = match result.get("structuredContent") {
         Some(value) => match StructuredToolContent::bounded(value.clone()) {
-            Ok(structured) => {
+            Ok(mut structured) => {
+                // Several official servers duplicate media blocks in structured
+                // output. Validate the received value, but retain/project only
+                // a binary-free representation next to the content artifacts.
+                if omit_structured_binary(&mut structured.value) {
+                    diagnostics.push(ToolDiagnostic::new(
+                        ToolErrorDomain::Protocol,
+                        "mcp_structured_binary_omitted",
+                        "binary fields were omitted from structured content; use the content artifacts",
+                    ));
+                }
                 if let Some(schema) = ctx.output_schema {
-                    match rove_core::validate_tool_args(schema, value) {
+                    match rove_models::validate_tool_value(schema, value) {
                         Ok(()) => Some(structured.with_schema_verdict(true, None)),
                         Err(error) => {
                             structured_schema_failed = true;
                             diagnostics.push(ToolDiagnostic::new(
                                 ToolErrorDomain::OutputSchema,
                                 "mcp_output_schema_validation_failed",
-                                &error.to_string(),
+                                &error.reason,
                             ));
-                            Some(structured.with_schema_verdict(false, Some(error.to_string())))
+                            Some(structured.with_schema_verdict(false, Some(error.reason)))
                         }
                     }
                 } else {
@@ -212,6 +222,39 @@ pub async fn envelope_from_mcp_result(
         diagnostics,
     }
     .enforce_bounds()
+}
+
+/// Only protocol-shaped binary fields are omitted; ordinary structured text
+/// and user data remain usable. The input is depth/node bounded before walking.
+fn omit_structured_binary(value: &mut Value) -> bool {
+    let mut omitted = false;
+    match value {
+        Value::Object(object) => {
+            let media = matches!(
+                object.get("type").and_then(Value::as_str),
+                Some("image" | "audio")
+            );
+            let resource = object.contains_key("uri") && object.contains_key("blob");
+            for field in ["data", "blob"] {
+                if ((field == "data" && media) || (field == "blob" && resource))
+                    && let Some(payload) = object.get_mut(field)
+                {
+                    *payload = Value::String("[binary payload omitted]".to_string());
+                    omitted = true;
+                }
+            }
+            for child in object.values_mut() {
+                omitted |= omit_structured_binary(child);
+            }
+        }
+        Value::Array(values) => {
+            for child in values {
+                omitted |= omit_structured_binary(child);
+            }
+        }
+        _ => {}
+    }
+    omitted
 }
 
 /// Preserve a committed remote call whose effect cannot be established.

@@ -486,3 +486,75 @@ async fn a_rejected_mime_claim_does_not_stop_the_payload_being_stored() {
         payload.to_vec()
     );
 }
+
+#[tokio::test]
+async fn composed_output_constraints_cannot_be_reported_as_success_when_invalid() {
+    let schema = json!({
+        "type":"object",
+        "$defs":{"name":{"type":"string","pattern":"^[a-z]+$"}},
+        "properties":{
+            "value":{"anyOf":[{"$ref":"#/$defs/name"},{"type":"null"}]},
+            "count":{"oneOf":[{"type":"number"},{"type":"integer"}]},
+            "kind":{"const":"resource"}
+        },
+        "required":["value","count","kind"]
+    });
+    let mut ctx = context(None);
+    ctx.output_schema = Some(&schema);
+    for (value, valid) in [
+        (json!({"value":"ok","count":1.5,"kind":"resource"}), true),
+        (json!({"value":null,"count":1.5,"kind":"resource"}), true),
+        (json!({"value":"123","count":1.5,"kind":"resource"}), false),
+        (json!({"value":false,"count":1.5,"kind":"resource"}), false),
+        (json!({"value":null,"count":1,"kind":"resource"}), false),
+        (json!({"value":null,"count":1.5,"kind":"other"}), false),
+    ] {
+        let envelope = envelope_from_mcp_result(&json!({"content":[{"type":"text","text":"claimed success"}],"structuredContent":value}), &ctx).await;
+        assert_eq!(
+            envelope.outcome,
+            if valid {
+                ToolResultOutcome::Success
+            } else {
+                ToolResultOutcome::Error
+            }
+        );
+        assert_eq!(
+            envelope.structured_content.as_ref().unwrap().schema_valid,
+            Some(valid)
+        );
+    }
+}
+
+#[tokio::test]
+async fn duplicated_structured_binary_never_reaches_projection_or_serialization() {
+    let (_dir, store) = store();
+    for kind in ["image", "audio", "resource"] {
+        let payload = encode_base64(b"binary-payload-marker");
+        let block = if kind == "resource" {
+            json!({"type":"resource","resource":{"uri":"fixture://media","blob":payload,"mimeType":"application/octet-stream"}})
+        } else {
+            json!({"type":kind,"data":payload,"mimeType":if kind=="image" {"image/png"} else {"audio/wav"}})
+        };
+        let field = if kind == "resource" { "blob" } else { "data" };
+        let schema = json!({"type":"object","properties":{"copy":{"properties":if kind == "resource" {json!({"resource":{"properties":{field:{"type":"string"}}}})} else {json!({field:{"type":"string"}})}}}});
+        let mut ctx = context(Some(&store));
+        ctx.output_schema = Some(&schema);
+        let envelope = envelope_from_mcp_result(
+            &json!({"content":[block.clone()],"structuredContent":{"copy":block}}),
+            &ctx,
+        )
+        .await;
+        assert_eq!(envelope.outcome, ToolResultOutcome::Success);
+        assert_eq!(
+            envelope.structured_content.as_ref().unwrap().schema_valid,
+            Some(true)
+        );
+        assert!(!envelope.model_projection().contains(&payload));
+        assert!(!serde_json::to_string(&envelope).unwrap().contains(&payload));
+        assert_eq!(envelope.artifacts.len(), 1);
+        assert_eq!(
+            store.get(&envelope.artifacts[0].artifact_id).await.unwrap(),
+            b"binary-payload-marker"
+        );
+    }
+}

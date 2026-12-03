@@ -18,7 +18,8 @@ Updated: 2026-12-03
   - [x] Fork a completed historical run after successor turns while verifying the complete canonical source boundary (#114).
   - [x] Verify and document the existing Agent `react` strategy with a deterministic request-count regression (#118).
   - [x] Enforce the remaining parent tool budget across inline delegated tasks before child side effects, including hooks/concurrent children, per-step limits and durable pre-dispatch snapshots; independent review, 11 focused contracts and 2,402 workspace tests (excluding Desktop) passed.
-  - [ ] Implement scoped approval rules, MCP schema compatibility, missing tools and durable rollback (#110–#112/#116).
+  - [x] MCP schema compatibility (#112, partial): unified bounded input/output validation, safe composition/reference/pattern support, official filesystem and memory interoperability, binary structured-output omission; independent review and local Rust gates passed. Sampling and remote OAuth remain separate follow-up work.
+  - [ ] Implement scoped approval rules, missing tools and durable rollback (#110–#111/#116).
   - [x] Keep same-session attachment previews mounted through terminal transcript reconciliation; deterministic delayed-message regression and browser-timed pagination layout fixtures.
   - [ ] Complete the experimental memory series with Web procedure review, combined regression validation and measured task-quality/cost fixtures; validate durable collaboration on real tasks when the configured provider is usable.
   - [ ] Reconcile project documentation and desktop acceptance status; record unavailable OS/certificate gates without claiming they passed.
@@ -46,7 +47,6 @@ Ordered by priority.
 
 - External interop gates (require credentials or an external environment; run by the repository owner):
   - Credentialed external provider gates on Web and Desktop
-  - Real third-party MCP interop (the official filesystem server is rejected for its `anyOf` output schema)
   - Windows ConPTY automation
   - Signed/clean-machine macOS packages and Linux packaging
   - Code signing

@@ -2,155 +2,64 @@ use serde_json::Value;
 
 use crate::ToolError;
 
-/// Validate tool arguments against the bounded JSON Schema subset used by
-/// first-party and embedded tools.
+/// Validate through the same bounded evaluator used for tool registration and
+/// MCP output. Keep actionable type corrections at the execution boundary.
 pub fn validate_tool_args(schema: &Value, value: &Value) -> Result<(), ToolError> {
-    validate_value(schema, value, "arguments")
-}
-
-fn validate_value(schema: &Value, value: &Value, path: &str) -> Result<(), ToolError> {
-    if let Some(expected) = schema.get("type").and_then(Value::as_str)
-        && !matches_type(value, expected)
-    {
-        let reason = if path == "arguments" && expected == "object" {
-            "tool arguments must be a JSON object".to_string()
+    rove_models::validate_tool_value(schema, value).map_err(|error| {
+        let reason = if let Some(expected) = error.expected_type {
+            let received = value.pointer(&error.instance_pointer).unwrap_or(value);
+            format!(
+                "field '{}' must be a JSON {expected}; received {} {}. Retry with {}.",
+                error.path,
+                json_type(received),
+                bounded_json(received, 96),
+                deterministic_correction(&error.path, &expected, received),
+            )
         } else {
-            format!("Argument {path} must be {expected}")
+            error.reason
         };
-        return invalid(reason);
-    }
+        ToolError::InvalidArgs { reason }
+    })
+}
 
-    if let Some(values) = schema.get("enum").and_then(Value::as_array)
-        && !values.iter().any(|candidate| candidate == value)
-    {
-        return invalid(format!("Argument {path} must match one of the enum values"));
-    }
-
-    validate_scalar_bounds(schema, value, path)?;
-    match schema.get("type").and_then(Value::as_str) {
-        Some("object") => validate_object(schema, value, path),
-        Some("array") => validate_array(schema, value, path),
-        _ => Ok(()),
+fn json_type(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "boolean",
+        serde_json::Value::Number(number) if number.is_i64() || number.is_u64() => "integer",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
     }
 }
 
-fn validate_object(schema: &Value, value: &Value, path: &str) -> Result<(), ToolError> {
-    let Some(object) = value.as_object() else {
-        return Ok(());
+fn bounded_json(value: &serde_json::Value, max: usize) -> String {
+    let encoded = serde_json::to_string(value).unwrap_or_else(|_| "<unserializable>".to_string());
+    crate::truncate_utf8(&encoded, max).0
+}
+
+fn deterministic_correction(path: &str, expected_type: &str, value: &serde_json::Value) -> String {
+    let corrected = match (expected_type, value) {
+        ("boolean", serde_json::Value::String(text)) if text == "true" => serde_json::json!(true),
+        ("boolean", serde_json::Value::String(text)) if text == "false" => serde_json::json!(false),
+        ("integer", serde_json::Value::String(text)) => text
+            .parse::<i64>()
+            .map(serde_json::Value::from)
+            .unwrap_or(serde_json::Value::from(0)),
+        ("string", other) => serde_json::Value::String(other.to_string()),
+        ("array", _) => serde_json::json!([]),
+        ("object", _) => serde_json::json!({}),
+        ("boolean", _) => serde_json::json!(false),
+        ("integer", _) | ("number", _) => serde_json::json!(0),
+        ("null", _) => serde_json::Value::Null,
+        _ => serde_json::Value::Null,
     };
-    if let Some(required) = schema.get("required").and_then(Value::as_array) {
-        for field in required.iter().filter_map(Value::as_str) {
-            if !object.contains_key(field) {
-                return invalid(format!("Missing required argument: {}", child(path, field)));
-            }
-        }
-    }
-
-    let properties = schema.get("properties").and_then(Value::as_object);
-    if schema.get("additionalProperties").and_then(Value::as_bool) == Some(false) {
-        for field in object.keys() {
-            if !properties.is_some_and(|properties| properties.contains_key(field)) {
-                return invalid(format!(
-                    "Argument {} is not allowed by additionalProperties=false",
-                    child(path, field)
-                ));
-            }
-        }
-    }
-    if let Some(properties) = properties {
-        for (field, child_schema) in properties {
-            if let Some(child_value) = object.get(field) {
-                validate_value(child_schema, child_value, &child(path, field))?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn validate_array(schema: &Value, value: &Value, path: &str) -> Result<(), ToolError> {
-    let Some(items) = value.as_array() else {
-        return Ok(());
-    };
-    if let Some(minimum) = schema.get("minItems").and_then(Value::as_u64)
-        && items.len() < minimum as usize
-    {
-        return invalid(format!(
-            "Argument {path} must have at least {minimum} items"
-        ));
-    }
-    if let Some(maximum) = schema.get("maxItems").and_then(Value::as_u64)
-        && items.len() > maximum as usize
-    {
-        return invalid(format!("Argument {path} must have at most {maximum} items"));
-    }
-    if let Some(item_schema) = schema.get("items") {
-        for (index, item) in items.iter().enumerate() {
-            validate_value(item_schema, item, &format!("{path}[{index}]"))?;
-        }
-    }
-    Ok(())
-}
-
-fn validate_scalar_bounds(schema: &Value, value: &Value, path: &str) -> Result<(), ToolError> {
-    if let Some(text) = value.as_str() {
-        let length = text.chars().count();
-        if let Some(minimum) = schema.get("minLength").and_then(Value::as_u64)
-            && length < minimum as usize
-        {
-            return invalid(format!(
-                "Argument {path} must have at least {minimum} characters"
-            ));
-        }
-        if let Some(maximum) = schema.get("maxLength").and_then(Value::as_u64)
-            && length > maximum as usize
-        {
-            return invalid(format!(
-                "Argument {path} must have at most {maximum} characters"
-            ));
-        }
-    }
-    if let Some(number) = value.as_f64() {
-        if let Some(minimum) = schema.get("minimum").and_then(Value::as_f64)
-            && number < minimum
-        {
-            return invalid(format!(
-                "Argument {path} must be greater than or equal to minimum {minimum}"
-            ));
-        }
-        if let Some(maximum) = schema.get("maximum").and_then(Value::as_f64)
-            && number > maximum
-        {
-            return invalid(format!(
-                "Argument {path} must be less than or equal to maximum {maximum}"
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn child(path: &str, field: &str) -> String {
     if path == "arguments" {
-        field.to_string()
+        bounded_json(&corrected, 160)
     } else {
-        format!("{path}.{field}")
+        bounded_json(&serde_json::json!({path: corrected}), 160)
     }
-}
-
-fn matches_type(value: &Value, expected: &str) -> bool {
-    match expected {
-        "array" => value.is_array(),
-        "boolean" => value.is_boolean(),
-        "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
-        "null" => value.is_null(),
-        "number" => value.is_number(),
-        "object" => value.is_object(),
-        "string" => value.is_string(),
-        _ => true,
-    }
-}
-
-fn invalid<T>(reason: String) -> Result<T, ToolError> {
-    Err(ToolError::InvalidArgs { reason })
 }
 
 #[cfg(test)]

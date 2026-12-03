@@ -198,3 +198,11 @@ Grant `project_configuration` and `hooks_extensions` with `rove trust grant --ca
 With `ask`, each hook command needs its own shell approval. `never` prevents hook commands from running. A failed or rejected pre-hook prevents the target tool; a post-hook failure is reported after the already completed target and does not undo or rerun it. Hooks count toward the shared parent/child tool-call budget, run in declaration order and do not recursively trigger themselves. Read-only Review never runs command hooks. Hooks currently support commands only, not dynamically loaded plugins.
 
 Completed-turn transcript refreshes retain the current session's message attachments while the server message ledger reloads, so an open image preview stays open. Switching sessions shows only the new session's attachments; retained inactive panes remain hidden and inert.
+
+## MCP schema compatibility
+
+MCP tools can use nullable `anyOf`/type unions, `oneOf` (exactly one matching branch), `allOf`, `const`, local `$ref` pointers into `definitions`/`$defs`, and common string patterns. Inputs and declared structured outputs enforce the same constraints. The official filesystem and memory servers at version `2026.8.31` pass the local interoperability gate.
+
+Schemas declare draft-07, 2019-09 or 2020-12; absent a declaration, 2020-12 is used. External references, reference cycles, unsupported keywords and excessive complexity prevent catalog activation. Patterns support literals, character classes, ASCII `\d`/`\w`, ECMA whitespace, anchors, ordinary/noncapturing groups and bounded repetition. Word boundaries, Unicode property escapes, lookaround, backreferences, native regex extensions and oversized compiled expressions are refused. Rove reports these as unsupported schemas instead of executing with omitted constraints.
+
+When a server repeats image/audio/resource binary data inside structured output, the received value is validated and the binary fields are omitted from the retained structured representation. The tool's artifacts hold the bytes. MCP sampling and remote OAuth are not enabled by schema compatibility.
