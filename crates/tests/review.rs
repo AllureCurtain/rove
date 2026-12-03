@@ -10,6 +10,8 @@ use rove_state::state::store::StateStore;
 use serde_json::Value;
 use tower::ServiceExt;
 
+const FIXTURE_API_TOKEN: &str = "review-api-fixture-bearer-c472e9";
+
 fn workspace_root() -> PathBuf {
     let mut root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     root.pop();
@@ -19,6 +21,7 @@ fn workspace_root() -> PathBuf {
 
 fn test_config() -> AppConfig {
     let mut config = AppConfig::default();
+    config.api.token_auth = Some(FIXTURE_API_TOKEN.to_string());
     config.provider.model = "fake".to_string();
     config.runtime.max_steps = 4;
     config.source_summary.user_config_path = workspace_root()
@@ -83,6 +86,7 @@ async fn request_json(
                 .method(method)
                 .uri(uri)
                 .header(CONTENT_TYPE, "application/json")
+                .header("authorization", format!("Bearer {FIXTURE_API_TOKEN}"))
                 .body(Body::from(value.to_string()))
                 .unwrap(),
         )
@@ -92,7 +96,13 @@ async fn request_json(
 
 async fn get(app: &axum::Router, uri: &str) -> axum::response::Response {
     app.clone()
-        .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri(uri)
+                .header("authorization", format!("Bearer {FIXTURE_API_TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap()
 }
