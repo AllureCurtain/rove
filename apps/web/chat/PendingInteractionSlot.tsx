@@ -57,6 +57,7 @@ export function PendingInteractionSlot({
   input,
   inputBusy,
   onInputSubmit,
+  onCancel,
 }: {
   gate: PlanApprovalGate | null;
   gateBusy: boolean;
@@ -64,6 +65,7 @@ export function PendingInteractionSlot({
   input: TranscriptInputView | null;
   inputBusy: boolean;
   onInputSubmit: (inputId: string, answer: string) => void;
+  onCancel?: () => Promise<void>;
 }) {
   // `live` tracks what the props say is pending, even mid-render; `rendered`
   // is what is on screen. During an exit they differ — rendered keeps its
@@ -71,6 +73,19 @@ export function PendingInteractionSlot({
   // transition ends.
   const [live, setLive] = useState<SlotPresence | null>(() => presenceOf(gate, input));
   const [rendered, setRendered] = useState<SlotPresence | null>(live);
+  const [cancelBusy, setCancelBusy] = useState(false);
+  const cancelInFlight = useRef(false);
+  async function cancelRun() {
+    if (!onCancel || cancelInFlight.current) return;
+    cancelInFlight.current = true;
+    setCancelBusy(true);
+    try {
+      await onCancel();
+    } finally {
+      cancelInFlight.current = false;
+      setCancelBusy(false);
+    }
+  }
   const next = presenceOf(gate, input);
   if (!samePresence(next, live)) {
     setLive(next);
@@ -151,6 +166,8 @@ export function PendingInteractionSlot({
             input={rendered.input}
             busy={inputBusy}
             onSubmit={onInputSubmit}
+            onCancel={onCancel ? cancelRun : undefined}
+            cancelBusy={cancelBusy}
           />
         ) : null}
       </div>

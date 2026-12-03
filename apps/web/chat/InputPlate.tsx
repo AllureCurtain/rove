@@ -25,10 +25,14 @@ export function InputPlate({
   input,
   busy,
   onSubmit,
+  onCancel,
+  cancelBusy = false,
 }: {
   input: TranscriptInputView;
   busy: boolean;
   onSubmit: (inputId: string, answer: string) => void;
+  onCancel?: () => Promise<void>;
+  cancelBusy?: boolean;
 }) {
   const { t } = useCopy();
   const options = input.options ?? [];
@@ -120,6 +124,11 @@ export function InputPlate({
           </div>
         ) : null}
         <div className="field-actions">
+          {onCancel ? (
+            <button type="button" className="secondary" disabled={cancelBusy} onClick={() => void onCancel()}>
+              {cancelBusy ? t("common.loading") : t("chat.stop")}
+            </button>
+          ) : null}
           <button type="submit" disabled={!canSubmit}>
             {t("chat.send")}
           </button>
