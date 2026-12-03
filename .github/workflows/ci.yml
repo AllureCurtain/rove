@@ -124,7 +124,14 @@ jobs:
         with:
           cache-on-failure: true
       - name: Install hosted API system libraries
-        run: sudo apt-get update && sudo apt-get install -y libwayland-dev wayland-protocols bubblewrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev wayland-protocols bubblewrap apparmor-profiles
+          if [ -f /usr/share/apparmor/extra-profiles/bwrap-userns-restrict ]; then
+            sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+          fi
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid --die-with-parent -- /bin/true
       - name: Run hosted API with offline Fake model
         run: bash ../../scripts/serve-acceptance.sh
       - name: Preserve failure evidence
