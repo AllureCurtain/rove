@@ -1,3 +1,6 @@
+//! Authentication, origin isolation and request limits for the API.
+
+use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -18,6 +21,26 @@ pub(crate) async fn api_security(
     next: Next,
 ) -> Response {
     let headers = request.headers().clone();
+    if state
+        .inner
+        .config
+        .api
+        .bind_addr
+        .parse::<std::net::SocketAddr>()
+        .map_or(true, |address| address.ip().is_loopback())
+        && !has_loopback_authority(&request)
+    {
+        return (StatusCode::FORBIDDEN, "request host not allowed").into_response();
+    }
+    if headers.get_all(ORIGIN).iter().count() > 1
+        || (headers.contains_key(ORIGIN)
+            && headers
+                .get(ORIGIN)
+                .and_then(|value| value.to_str().ok())
+                .is_none())
+    {
+        return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
+    }
     // A browser posting to the same origin that served its page still sends
     // an Origin header; that is not a cross-origin request, so the CORS
     // allowlist does not apply. This is what lets the API host the console
@@ -61,6 +84,64 @@ pub(crate) async fn api_security(
         .headers_mut()
         .insert(VARY, HeaderValue::from_static("origin"));
     response
+}
+
+fn has_loopback_authority(request: &Request<Body>) -> bool {
+    let hosts = request.headers().get_all(HOST);
+    if hosts.iter().count() > 1 {
+        return false;
+    }
+    if let Some(host) = hosts.iter().next() {
+        let Ok(host) = host.to_str() else {
+            return false;
+        };
+        if !is_loopback_authority(host) {
+            return false;
+        }
+    }
+    if let Some(authority) = request.uri().authority() {
+        if !is_loopback_authority(authority.as_str()) {
+            return false;
+        }
+        if let Some(host) = hosts.iter().next()
+            && !host
+                .to_str()
+                .is_ok_and(|host| host.eq_ignore_ascii_case(authority.as_str()))
+        {
+            return false;
+        }
+    }
+    // In-process router callers may use relative URIs without an HTTP Host.
+    // Browsers always supply an authority; an Origin without one fails closed.
+    !request.headers().contains_key(ORIGIN)
+        || hosts.iter().next().is_some()
+        || request.uri().authority().is_some()
+}
+
+fn is_loopback_authority(value: &str) -> bool {
+    let Ok(authority) = value.parse::<axum::http::uri::Authority>() else {
+        return false;
+    };
+    if value.contains('@') {
+        return false;
+    }
+    let host = authority.host();
+    let suffix = &value[host.len()..];
+    if !suffix.is_empty()
+        && !suffix.strip_prefix(':').is_some_and(|port| {
+            !port.is_empty()
+                && port.bytes().all(|byte| byte.is_ascii_digit())
+                && port.parse::<u16>().is_ok()
+        })
+    {
+        return false;
+    }
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
 }
 
 fn disallowed_origin_response(state: &ApiState, origin: &str) -> Option<Response> {
@@ -181,10 +262,12 @@ fn is_same_origin_request(headers: &axum::http::HeaderMap, origin: &str) -> bool
 }
 
 fn origin_authority(origin: &str) -> Option<&str> {
-    origin
-        .split_once("://")
-        .and_then(|(_, rest)| rest.split('/').next())
-        .filter(|authority| !authority.is_empty())
+    let (scheme, authority) = origin.split_once("://")?;
+    if !matches!(scheme, "http" | "https") || authority.contains(['/', '?', '#', '@']) {
+        return None;
+    }
+    authority.parse::<axum::http::uri::Authority>().ok()?;
+    Some(authority)
 }
 
 fn is_origin_allowed(state: &ApiState, origin: &str) -> bool {

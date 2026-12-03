@@ -9398,6 +9398,7 @@ async fn project_trust_mutation_requires_bearer_and_allowed_origin() {
                 .uri("/product/workspaces")
                 .header(CONTENT_TYPE, "application/json")
                 .header(AUTHORIZATION, "Bearer trust-token")
+                .header("host", "127.0.0.1:8787")
                 .header("origin", "https://allowed.example")
                 .body(Body::from(
                     serde_json::json!({
@@ -9427,6 +9428,7 @@ async fn project_trust_mutation_requires_bearer_and_allowed_origin() {
                 .method("PUT")
                 .uri(&trust_uri)
                 .header(CONTENT_TYPE, "application/json")
+                .header("host", "127.0.0.1:8787")
                 .header("origin", "https://allowed.example")
                 .body(Body::from(body.clone()))
                 .unwrap(),
@@ -9443,6 +9445,7 @@ async fn project_trust_mutation_requires_bearer_and_allowed_origin() {
                 .uri(&trust_uri)
                 .header(CONTENT_TYPE, "application/json")
                 .header(AUTHORIZATION, "Bearer trust-token")
+                .header("host", "127.0.0.1:8787")
                 .header("origin", "https://evil.example")
                 .body(Body::from(body))
                 .unwrap(),
@@ -9456,6 +9459,7 @@ async fn project_trust_mutation_requires_bearer_and_allowed_origin() {
             Request::builder()
                 .uri(&trust_uri)
                 .header(AUTHORIZATION, "Bearer trust-token")
+                .header("host", "127.0.0.1:8787")
                 .header("origin", "https://allowed.example")
                 .body(Body::empty())
                 .unwrap(),
@@ -10235,6 +10239,7 @@ async fn api_rejects_disallowed_cors_origin() {
         .oneshot(
             Request::builder()
                 .uri("/jobs/01ARZ3NDEKTSV4RRFFQ69G5FAV/state")
+                .header("host", "127.0.0.1:8787")
                 .header("origin", "https://evil.example")
                 .body(Body::empty())
                 .unwrap(),
@@ -10255,6 +10260,7 @@ async fn api_rejects_browser_origin_when_cors_is_not_configured() {
         .oneshot(
             Request::builder()
                 .uri("/jobs/01ARZ3NDEKTSV4RRFFQ69G5FAV/state")
+                .header("host", "127.0.0.1:8787")
                 .header("origin", "https://evil.example")
                 .body(Body::empty())
                 .unwrap(),
@@ -10316,6 +10322,82 @@ async fn api_rejects_an_origin_mismatching_the_host() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn loopback_api_rejects_rebinding_and_ambiguous_authorities() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let workspace = Workspace::detect(tmp.path()).unwrap();
+    let app = router(ApiState::new(workspace, test_config()).unwrap());
+    for host in [
+        "evil.example:8787",
+        "127.0.0.1.evil.example",
+        "localhost.evil.example",
+        "user@localhost",
+        "localhost:evil",
+        "localhost:99999",
+        "[::1]:garbage",
+        "localhost:",
+        "192.168.1.1:8787",
+    ] {
+        for origin in [None, Some(format!("http://{host}"))] {
+            let mut request = Request::builder()
+                .uri("/product/workspaces")
+                .header("host", host)
+                .header("x-forwarded-host", "localhost:8787");
+            if let Some(origin) = origin {
+                request = request.header("origin", origin);
+            }
+            let response = app
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{host}");
+        }
+    }
+    for request in [
+        Request::builder()
+            .uri("/product/workspaces")
+            .header("host", "localhost:8787")
+            .header("origin", "http://localhost:8787")
+            .header("origin", "http://evil.example"),
+        Request::builder()
+            .uri("http://localhost:8788/product/workspaces")
+            .header("host", "localhost:8787"),
+        Request::builder()
+            .uri("http://evil.example/product/workspaces")
+            .header("host", "localhost:8787"),
+        Request::builder()
+            .uri("/product/workspaces")
+            .header("host", "localhost:8787")
+            .header("host", "evil.example"),
+        Request::builder()
+            .uri("/product/workspaces")
+            .header("origin", "http://localhost:8787"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    for host in ["127.0.0.1:8787", "localhost:8787", "[::1]:8787"] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/product/workspaces")
+                    .header("host", host)
+                    .header("origin", format!("http://{host}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{host}");
+    }
 }
 
 #[tokio::test]
@@ -10520,6 +10602,7 @@ async fn api_allows_configured_cors_origin_and_sets_headers() {
         .oneshot(
             Request::builder()
                 .uri("/jobs/01ARZ3NDEKTSV4RRFFQ69G5FAV/state")
+                .header("host", "127.0.0.1:8787")
                 .header("origin", "https://allowed.example")
                 .body(Body::empty())
                 .unwrap(),
@@ -10551,6 +10634,7 @@ async fn api_allows_configured_authenticated_cors_preflight() {
             Request::builder()
                 .method("OPTIONS")
                 .uri("/product/runtime")
+                .header("host", "127.0.0.1:8787")
                 .header("origin", "tauri://localhost")
                 .header("access-control-request-method", "GET")
                 .header("access-control-request-headers", "authorization")
@@ -20146,6 +20230,7 @@ async fn product_preview_credentials_and_origins_stay_separate() {
                 .uri(format!("/product/workspaces/{workspace_id}/previews"))
                 .header(CONTENT_TYPE, "application/json")
                 .header(AUTHORIZATION, "Bearer secret-token")
+                .header("host", "127.0.0.1:8787")
                 .header("origin", &preview_origin)
                 .body(Body::from(r#"{"path":"index.html"}"#))
                 .unwrap(),

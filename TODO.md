@@ -1,8 +1,17 @@
 # TODO
 
-Updated: 2026-11-30
+Updated: 2026-12-03
 
 ## In progress
+
+- **Reliability and product completion** (2026-12-03, `fix/reliability-foundation`; user-authorized follow-up to the repository audit):
+  - [x] Reject non-loopback Host authorities and malformed/duplicate Origin headers on loopback API listeners, with negative DNS-rebinding tests (#105, partial).
+  - [ ] Finish default local authentication (#105), shell environment/workspace safeguards (#106), and task-state secret/durability safeguards (#107).
+  - [ ] Correct exec failure exit codes and add canonical JSONL output (#108); finish the offline Fake fix (#149).
+  - [ ] Run CI for stacked PRs and add deterministic browser E2E gates (#115).
+  - [ ] Resolve model-selection trust invalidation and historical forks (#113/#114); implement scoped approval rules, MCP schema compatibility, missing tools and durable rollback (#110–#112/#116); verify the existing unplanned strategy (#118).
+  - [ ] Complete the experimental memory series with Web procedure review, combined regression validation and measured task-quality/cost fixtures; validate durable collaboration on real tasks when the configured provider is usable.
+  - [ ] Reconcile project documentation and desktop acceptance status; record unavailable OS/certificate gates without claiming they passed.
 
 - **Scheduled tasks** (in progress, U9+U14, branch `feature/scheduled-tasks`): durable prompts a background tick enqueues into a session. `product_scheduled_tasks` + `product_task_runs` (migration 023), CRUD + `run-now` + history under `/product/scheduled-tasks`, a 15s scheduler tick delivering through the successor-queue path with `(task_id, fire_at)` + `sched:{task_id}:{fire_at}` fire idempotency, and a Settings "Scheduled tasks" section with the `once`/`interval`/`daily`/`weekly`/`cron` picker. Schedule model + cron-subset + fire-idempotency decisions recorded in `docs/decisions.md`.
 - **Desktop pilot** (in progress): universality plan in `docs/desktop-plan.md`. Done: packaging metadata (PR #97), three-OS CI bundle matrix — unsigned `.app`/`.dmg`, `.msi`/NSIS, `.deb`/AppImage artifacts on every desktop change (PR #98), and macOS arm64 acceptance — all six matrix cells PASS with evidence `evidence/desktop/2026-11-14-macos-acceptance/PILOT.md` (2026-11-14), plus window-state persistence and the platform app menu (PR #100), tray icon with user-selectable close action (PR #101), and native run-lifecycle notifications (PR #102); tray+notifications verified on the release `.app` — evidence `evidence/desktop/2026-11-14-macos-tray-notifications/PILOT.md`. Resolved finding: turn-3 `plan_approval_resolved.approved_policy: auto` was correct strictness, not a defect — a racing `auto` resolve won the gate before the re-POSTed `ask` requests (which 404'd as designed); `approved_policy` records the decision that reached the gate, not the submitted mode. All in-house scope done. Remaining: Windows/Linux acceptance (needs machines), then signing/notarization (Blocked on certs).
