@@ -52,7 +52,7 @@ test("the reasoning effort follows the model it was chosen for", async ({
 
   const trigger = page.getByRole("button", { name: "更改会话模型设置" });
   const provider = page.getByLabel("会话模型服务");
-  const model = page.getByRole("combobox", { name: "会话模型", exact: true });
+  const model = page.getByRole("textbox", { name: "会话模型", exact: true });
   const reasoning = page.getByLabel("会话推理设置");
 
   // Model A: choose "high" and save it.

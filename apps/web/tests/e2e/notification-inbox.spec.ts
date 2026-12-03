@@ -208,26 +208,23 @@ test("a failed provider test waits in the inbox with a way back", async ({ page 
     activeWorkspaceId: workspace.id,
     activeSessionId: session.id,
   });
-  await page.route("/api/providers/test", async (route) => {
+  await page.route("/api/product/provider-profiles/*/test", async (route) => {
     // The probe outlives the panel that started it, so its result can only be
     // reported by a notification.
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     await route.fulfill({
+      status: 502,
       contentType: "application/json",
       body: JSON.stringify({
-        status: "error",
-        provider: "gateway.test",
-        provider_type: "openai",
-        api_base: "https://gateway.test/v1",
-        key_env: "GATEWAY_API_KEY",
-        key_present: true,
+        code: "provider_completion_failed",
         error: "connection refused",
       }),
     });
   });
 
   await page.goto("/settings/providers");
-  await page.getByRole("button", { name: "测试连接" }).click();
+  await page.getByRole("button", { name: "保存更改", exact: true }).click();
+  await page.getByRole("button", { name: "真实调用测试" }).click();
   await page.locator(".settings-nav").getByRole("button", { name: "通用" }).click();
   await expect(page.getByRole("heading", { name: "通用" })).toBeVisible();
 

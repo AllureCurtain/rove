@@ -60,7 +60,8 @@ test("opens from the composer, filters, and runs the selected command", async ({
   await expect(option).toHaveAttribute("aria-selected", "true");
 
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(/\/settings\/keyboard$/u);
+  await expect(page.getByRole("dialog", { name: "键盘快捷键" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "输入框", exact: true })).toContainText("发送消息");
   await expect(dialog).toHaveCount(0);
 });
 

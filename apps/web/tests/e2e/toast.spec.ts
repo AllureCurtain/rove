@@ -270,27 +270,25 @@ test("a provider test whose panel is gone still reports", async ({ page }) => {
     activeWorkspaceId: workspace.id,
     activeSessionId: session.id,
   });
-  await page.route("/api/providers/test", async (route) => {
+  await page.route("/api/product/provider-profiles/*/test", async (route) => {
     // Outlive the panel that started it.
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     await route.fulfill({
       contentType: "application/json",
       body: JSON.stringify({
-        status: "pass",
-        provider: "gateway.test",
-        provider_type: "openai",
-        api_base: "https://gateway.test/v1",
-        key_env: "GATEWAY_API_KEY",
-        key_present: true,
+        profile_id: "provider-1",
         model: "relay/model-a",
-        model_present: true,
-        models_count: 2,
+        basic_completion: true,
+        terminal_event: true,
+        duration_ms: 1500,
+        not_tested: ["tools", "vision", "reasoning"],
       }),
     });
   });
 
   await page.goto("/settings/providers");
-  await page.getByRole("button", { name: "测试连接" }).click();
+  await page.getByRole("button", { name: "保存更改", exact: true }).click();
+  await page.getByRole("button", { name: "真实调用测试" }).click();
   // Leaving the providers section unmounts the panel and its inline result.
   await page.locator(".settings-nav").getByRole("button", { name: "通用" }).click();
   await expect(page.getByRole("heading", { name: "通用" })).toBeVisible();

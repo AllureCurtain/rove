@@ -94,3 +94,45 @@ jobs:
 
       - name: pnpm build
         run: pnpm build
+
+  browser:
+    name: browser deterministic regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: apps/web
+    env:
+      ROVE_E2E_WORKERS: "2"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Install pnpm and dependencies
+        run: |
+          corepack enable pnpm
+          pnpm install --frozen-lockfile
+      - name: Install pinned browser and OS dependencies
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Run production browser suite
+        run: pnpm test:e2e:prod
+      - name: Install Rust toolchain for hosted API acceptance
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache hosted API build
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Install hosted API system libraries
+        run: sudo apt-get update && sudo apt-get install -y libwayland-dev wayland-protocols bubblewrap
+      - name: Run hosted API with offline Fake model
+        run: bash ../../scripts/serve-acceptance.sh
+      - name: Preserve failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-failure-evidence
+          path: |
+            apps/web/test-results/
+            apps/web/playwright-report/
+          retention-days: 7

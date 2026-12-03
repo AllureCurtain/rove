@@ -12,7 +12,7 @@ Updated: 2026-12-03
   - [x] Correct exec failure exit codes and add redacted canonical JSONL output with checked finalization (#108).
   - [ ] Finish the offline Fake PR (#149; checks passed).
   - [x] Keep Stop reachable on the pending-input takeover card, with duplicate-stop protection.
-  - [ ] Run CI for stacked PRs and add deterministic browser E2E gates (#115).
+  - [x] Enable CI for stacked PRs and add production Playwright plus hosted offline-Fake API acceptance (#115; local gates passed, hosted CI running).
   - [x] Preserve provider credential trust across session model, reasoning and budget changes while binding grants to destination/authentication authority (#113).
   - [x] Fork a completed historical run after successor turns while verifying the complete canonical source boundary (#114).
   - [x] Verify and document the existing Agent `react` strategy with a deterministic request-count regression (#118).
@@ -35,9 +35,9 @@ Ordered by priority.
 
 ## Known local-machine issues (not CI)
 
-- `state::index` `external_commit_guard_*` tests fail locally on macOS (`/var`↔`/private/var` SQLite canonicalization); CI on Linux is green. Pre-existing environment flake, not a code defect.
+- On macOS, use canonical `TMPDIR=/private/tmp` for SQLite no-follow guard tests; the complete Rust workspace suite excluding Desktop passed with that setting on 2026-12-03.
 - `apps/desktop/gen/schemas/macOS-schema.json` is untracked but should remain so — sibling schemas are tracked, this one is generated-per-OS; do not `git add -A`.
-- Playwright pinned `chromium_headless_shell-1223` missing on this machine + CDN unreachable via local proxy; `1248` is symlinked in as a fallback. e2e runs that need exact browser build should re-run on a machine with the correct pinned shell.
+- Pinned Playwright Chromium headless shell 1223 is installed locally as of 2026-12-03; the production browser suite and hosted API acceptance now run with the pinned build.
 
 ## Blocked
 
