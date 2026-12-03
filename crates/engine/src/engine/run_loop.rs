@@ -833,6 +833,15 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
         Box::pin(async { KernelHook::continue_with(()) })
     }
 
+    fn tool_call_cost(&self, action: &KernelToolAction) -> u32 {
+        match action {
+            KernelToolAction::Call(call) => self.ctx.hooks.commands().call_cost(&call.name),
+            KernelToolAction::Batch(calls) => calls.iter().fold(0u32, |total, call| {
+                total.saturating_add(self.ctx.hooks.commands().call_cost(&call.name))
+            }),
+        }
+    }
+
     fn tool_turn<'a>(
         &'a mut self,
         action: KernelToolAction,

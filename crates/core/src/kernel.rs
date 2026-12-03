@@ -169,6 +169,11 @@ pub trait AgentKernelHost: Send {
         cancel_token: CancellationToken,
     ) -> BoxFuture<'a, KernelHook<(), Self::Event, Self::Stop>>;
 
+    /// Reserve the upper bound of tool invocations, including host-owned hooks.
+    fn tool_call_cost(&self, action: &KernelToolAction) -> u32 {
+        action.call_count()
+    }
+
     fn tool_turn<'a>(
         &'a mut self,
         action: KernelToolAction,
@@ -419,7 +424,7 @@ where
                 Action::ToolBatch { calls } => KernelToolAction::Batch(calls),
             };
 
-            let call_count = tool_action.call_count();
+            let call_count = host.tool_call_cost(&tool_action).max(tool_action.call_count());
             if limits
                 .max_tool_calls
                 .is_some_and(|limit| state.tool_calls.saturating_add(call_count) > limit)

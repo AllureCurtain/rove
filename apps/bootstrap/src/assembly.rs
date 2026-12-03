@@ -1,3 +1,5 @@
+//! Shared normal and read-only Review Engine assembly.
+
 use std::sync::Arc;
 
 use rove_agents::{AgentActivationConfig, AgentSelector};
@@ -107,6 +109,14 @@ pub fn build_engine_with_registry(
         context_tokens,
     };
 
+    let mut hooks = HookRegistry::with_default_post_run_hooks();
+    if options
+        .config
+        .project_capability_allowed(crate::project_trust::CAP_HOOKS_EXTENSIONS)
+    {
+        hooks = hooks.with_commands(options.config.hooks.clone())?;
+    }
+
     let mut engine = Engine::with_workspace_and_approval_decision_and_environment(
         options.model,
         registry,
@@ -129,6 +139,7 @@ pub fn build_engine_with_registry(
             environment,
         },
     )
+    .with_hooks(hooks)
     .with_planner_prompt(options.config.load_planner_prompt())
     .with_memory_paths(options.config.memory_paths())
     .with_model_compaction(

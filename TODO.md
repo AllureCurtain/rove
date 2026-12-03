@@ -7,15 +7,17 @@ Updated: 2026-12-03
 - **Reliability and product completion** (2026-12-03, `fix/reliability-foundation`; user-authorized follow-up to the repository audit):
   - [x] Reject non-loopback Host authorities and malformed/duplicate Origin headers on loopback API listeners, with negative DNS-rebinding tests (#105, partial).
   - [ ] Finish default local authentication (#105).
+  - [x] Connect trust-gated pre/post command hooks to the shared tool/approval/event path; preserve provider identities through persistence/recovery and inherit Agent authority in delegated runs (#109; independent review and local checks passed).
   - [x] Default shell environment allowlist, native workspace write isolation, bounded per-call timeouts and descendant cleanup (#106; macOS local and Linux CI passed, Windows gate pending).
   - [x] Redact recovery snapshots, reject credential-bearing immutable profiles, synchronize durable writes, propagate final persistence failures, and withhold unverifiable API completion (#107).
   - [x] Correct exec failure exit codes and add redacted canonical JSONL output with checked finalization (#108).
   - [ ] Finish the offline Fake PR (#149; checks passed).
   - [x] Keep Stop reachable on the pending-input takeover card, with duplicate-stop protection.
-  - [x] Enable CI for stacked PRs and add production Playwright plus hosted offline-Fake API acceptance (#115; local gates passed; browser CI pinned to Ubuntu 24.04 after the latest runner exceeded Playwright support, rerun pending).
+  - [x] Enable CI for stacked PRs and add production Playwright plus hosted offline-Fake API acceptance (#115; local gates passed; hosted CI passed on Ubuntu 24.04 with the packaged bubblewrap AppArmor profile).
   - [x] Preserve provider credential trust across session model, reasoning and budget changes while binding grants to destination/authentication authority (#113).
   - [x] Fork a completed historical run after successor turns while verifying the complete canonical source boundary (#114).
   - [x] Verify and document the existing Agent `react` strategy with a deterministic request-count regression (#118).
+  - [ ] Enforce the remaining parent tool budget across delegated tasks before child side effects; current child kernels reserve their own hooks but parent aggregation occurs after execution.
   - [ ] Implement scoped approval rules, MCP schema compatibility, missing tools and durable rollback (#110–#112/#116).
   - [ ] Complete the experimental memory series with Web procedure review, combined regression validation and measured task-quality/cost fixtures; validate durable collaboration on real tasks when the configured provider is usable.
   - [ ] Reconcile project documentation and desktop acceptance status; record unavailable OS/certificate gates without claiming they passed.

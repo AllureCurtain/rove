@@ -611,6 +611,31 @@
         ],
         "type": "object"
       },
+      "CommandHookInvocation": {
+        "description": "Runtime-owned command hook attribution; never a provider tool-call identity.",
+        "properties": {
+          "parent_call_id": {
+            "format": "ulid",
+            "type": "string"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/CommandHookPhase"
+          }
+        },
+        "required": [
+          "parent_call_id",
+          "phase"
+        ],
+        "type": "object"
+      },
+      "CommandHookPhase": {
+        "description": "Position of a command hook relative to its target tool.",
+        "enum": [
+          "pre_tool",
+          "post_tool"
+        ],
+        "type": "string"
+      },
       "ContentBlock": {
         "description": "Provider-neutral content in an assistant or tool result.\n\nRich content is deliberately a bounded reference.  The model layer does\nnot fetch a URI or persist a remote payload as part of request projection.",
         "oneOf": [
@@ -9483,12 +9508,22 @@
             "type": "object"
           },
           {
-            "description": "A tool call has been requested by the LLM.",
+            "description": "A model tool call or an explicitly attributed runtime hook has started.",
             "properties": {
               "args": {},
               "call_id": {
                 "format": "ulid",
                 "type": "string"
+              },
+              "hook": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CommandHookInvocation"
+                  }
+                ]
               },
               "name": {
                 "type": "string"

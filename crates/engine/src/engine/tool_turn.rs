@@ -1,3 +1,5 @@
+//! Shared tool turns, approvals and canonical lifecycle projection.
+
 use std::sync::Arc;
 
 use async_stream::stream;
@@ -12,7 +14,7 @@ use rove_agents::instructions::normalize_workspace_target;
 use rove_core::ToolError;
 use rove_core::ToolRegistry;
 use rove_foundation::environment::ExecutionEnvironment;
-use rove_foundation::events::StreamEvent;
+use rove_foundation::events::{CommandHookInvocation, CommandHookPhase, StreamEvent};
 use rove_foundation::root::Workspace;
 use rove_foundation::types::{
     ApprovalDecision, ApprovalPolicy, CallId, Message, PendingToolApproval, ToolApprovalProvider,
@@ -130,6 +132,7 @@ pub(crate) fn defer_tool_turn(
         let mut records = Vec::new();
         for call in action.into_calls() {
             yield ToolTurnItem::Event(StreamEvent::ToolCallStarted {
+                hook: None,
                 call_id: call.call_id,
                 tool_use_id: call.tool_use_id.clone(),
                 name: call.name.clone(),
@@ -232,6 +235,12 @@ enum ToolExecutionItem {
     Cancelled,
 }
 
+enum CommandHookItem {
+    Event(Box<StreamEvent>),
+    Finished(bool),
+    Cancelled,
+}
+
 impl<'a> ToolTurnContext<'a> {
     fn tool_requires_approval(&self, tool_name: &str) -> bool {
         self.approval_policy == ApprovalPolicy::Ask
@@ -275,7 +284,9 @@ impl<'a> ToolTurnContext<'a> {
         let Ok(schema) = self.registry.descriptor(tool_name) else {
             return false;
         };
-        !schema.destructive && schema.parallel_safe
+        !schema.destructive
+            && schema.parallel_safe
+            && self.hooks.commands().call_cost(tool_name) == 1
     }
 
     async fn begin_approval(
@@ -386,30 +397,33 @@ impl<'a> ToolTurnContext<'a> {
                 "create_subtask_group" | "wait_subtasks" | "get_subtask"
             )
         });
-        Some(SubRunSpawner::new(
-            Arc::clone(model),
-            registry,
-            RuntimeToolServices {
-                workspace: self.workspace.clone(),
-                environment: Arc::clone(&self.environment),
-                memory_paths: self.memory_paths.clone(),
-                approval_policy: self.approval_policy,
-                input_provider: self.input_provider.clone(),
-                tool_artifacts: self.tool_artifacts.clone(),
-                run_mode: self.run_mode,
-            },
-            SubRunApprovalParts {
-                approval_decision: self.approval_decision,
-                approval_provider: self.approval_provider.clone(),
-                hooks: self.hooks.clone(),
-                run_mode: self.run_mode,
-            },
-            events,
-            parent_call_id,
-            self.subagent_depth.saturating_add(1),
-            Arc::clone(&self.subagent_usage_ledger),
-            self.subagents.clone(),
-        ))
+        Some(
+            SubRunSpawner::new(
+                Arc::clone(model),
+                registry,
+                RuntimeToolServices {
+                    workspace: self.workspace.clone(),
+                    environment: Arc::clone(&self.environment),
+                    memory_paths: self.memory_paths.clone(),
+                    approval_policy: self.approval_policy,
+                    input_provider: self.input_provider.clone(),
+                    tool_artifacts: self.tool_artifacts.clone(),
+                    run_mode: self.run_mode,
+                },
+                SubRunApprovalParts {
+                    approval_decision: self.approval_decision,
+                    approval_provider: self.approval_provider.clone(),
+                    hooks: self.hooks.clone(),
+                    run_mode: self.run_mode,
+                },
+                events,
+                parent_call_id,
+                self.subagent_depth.saturating_add(1),
+                Arc::clone(&self.subagent_usage_ledger),
+                self.subagents.clone(),
+            )
+            .with_agent_profile(self.agent_profile.clone()),
+        )
     }
 
     fn check_agent_capability(&self, tool_name: &str) -> Result<(), ToolError> {
@@ -436,11 +450,43 @@ impl<'a> ToolTurnContext<'a> {
         approval_decision: ApprovalDecision,
     ) -> BoxStream<'b, ToolExecutionItem> {
         Box::pin(stream! {
+            let preflight = (|| {
+                self.check_agent_capability(&call.name)?;
+                let descriptor = self.registry.descriptor(&call.name)?;
+                rove_tools::executor::validate_args(&descriptor.parameters, &call.args)?;
+                rove_foundation::boundary::check_tool_allowed(
+                    &descriptor,
+                    self.effective_approval_policy(&call.name, approval_decision),
+                )
+            })();
+            if let Err(error) = preflight {
+                yield ToolExecutionItem::Finished(Box::new(ToolExecution { call, result: Err(error) }));
+                return;
+            }
+            let commands_enabled = self.run_mode != rove_foundation::types::RunMode::Review;
+            if commands_enabled {
+                let hook_target = call.name.clone();
+                let mut hooks = self.command_hooks(&hook_target, call.call_id, true);
+                while let Some(item) = hooks.next().await {
+                    match item {
+                        CommandHookItem::Event(event) => yield ToolExecutionItem::Event(*event),
+                        CommandHookItem::Cancelled => {
+                            yield ToolExecutionItem::Cancelled;
+                            return;
+                        }
+                        CommandHookItem::Finished(false) => {
+                            yield ToolExecutionItem::Finished(Box::new(ToolExecution {
+                                call, result: Err(ToolError::ExecutionFailed {
+                                    reason: "pre-tool command hook did not succeed; target tool was not executed".to_string(),
+                                }),
+                            }));
+                            return;
+                        }
+                        CommandHookItem::Finished(true) => {}
+                    }
+                }
+            }
             let (input_events, mut input_requests) = mpsc::channel(1);
-            // A bounded side-channel a `task` call's sub-run pushes wrapped
-            // events into; drained below so a child's lifecycle reaches the
-            // parent stream while the call is still running. Closed-sender
-            // is fine — the channel only exists for the receiver to poll.
             let (subagent_events, mut subagent_stream) = mpsc::channel(64);
             let execution = self.execute_tool_call_with_decision(
                 call,
@@ -451,8 +497,7 @@ impl<'a> ToolTurnContext<'a> {
             tokio::pin!(execution);
             let mut input_requests_open = true;
             let mut subagent_stream_open = true;
-
-            loop {
+            let completed = loop {
                 tokio::select! {
                     biased;
                     _ = self.cancel_token.cancelled() => {
@@ -471,12 +516,61 @@ impl<'a> ToolTurnContext<'a> {
                             None => subagent_stream_open = false,
                         }
                     }
-                    execution = &mut execution => {
-                        yield ToolExecutionItem::Finished(Box::new(execution));
-                        return;
+                    execution = &mut execution => break execution,
+                }
+            };
+            // A synchronous child can finish while its audit events are still buffered.
+            while let Ok(event) = subagent_stream.try_recv() {
+                yield ToolExecutionItem::Event(event);
+            }
+            yield ToolExecutionItem::Finished(Box::new(completed));
+        })
+    }
+
+    fn command_hooks<'b>(
+        &'b self,
+        tool: &'b str,
+        parent_call_id: CallId,
+        before: bool,
+    ) -> BoxStream<'b, CommandHookItem> {
+        Box::pin(stream! {
+            let commands = if before { &self.hooks.commands().pre_tool } else { &self.hooks.commands().post_tool };
+            for hook in commands.iter().filter(|hook| hook.matches(tool)) {
+                let mut ctx = self.clone();
+                ctx.hooks = ctx.hooks.without_commands();
+                let call = ToolCallAction {
+                    call_id: CallId::new(), tool_use_id: None,
+                    name: "run_shell".to_string(), args: hook.args(),
+                };
+                let mut turn = run_tool_turn(ctx, ToolAction::Call(call));
+                let mut succeeded = false;
+                while let Some(item) = turn.next().await {
+                    match item {
+                        ToolTurnItem::Event(mut event) => {
+                            if let StreamEvent::ToolCallStarted { hook, .. } = &mut event {
+                                *hook = Some(CommandHookInvocation { parent_call_id, phase: if before { CommandHookPhase::PreTool } else { CommandHookPhase::PostTool } });
+                            }
+                            if let StreamEvent::ToolCallCompleted { result, .. } = &event {
+                                succeeded = serde_json::from_str::<serde_json::Value>(&result.output)
+                                    .ok().and_then(|output| output.get("success").and_then(serde_json::Value::as_bool)) == Some(true);
+                            }
+                            yield CommandHookItem::Event(Box::new(event));
+                        }
+                        ToolTurnItem::Cancelled => {
+                            yield CommandHookItem::Cancelled;
+                            return;
+                        }
+                        ToolTurnItem::Finished(outcome) => {
+                            succeeded &= outcome.first_error_reason().is_none();
+                        }
                     }
                 }
+                if !succeeded {
+                    yield CommandHookItem::Finished(false);
+                    return;
+                }
             }
+            yield CommandHookItem::Finished(true);
         })
     }
 
@@ -496,10 +590,49 @@ pub(crate) fn run_tool_turn<'a>(
     action: ToolAction,
 ) -> BoxStream<'a, ToolTurnItem> {
     Box::pin(stream! {
+        if let ToolAction::Batch(calls) = &action
+            && calls.iter().any(|call| ctx.hooks.commands().call_cost(&call.name) > 1)
+        {
+            let mut records = Vec::new();
+            for (index, call) in calls.iter().enumerate() {
+                let mut turn = run_tool_turn(ctx.clone(), ToolAction::Call(call.clone()));
+                while let Some(item) = turn.next().await {
+                    match item {
+                        ToolTurnItem::Finished(outcome) => {
+                            let failed = outcome.first_error_reason().is_some();
+                            records.extend(outcome.records);
+                            if failed {
+                                let mut skipped = defer_tool_turn(
+                                    ToolAction::Batch(calls[index + 1..].to_vec()),
+                                    "earlier tool in this batch failed; remaining calls were not executed".to_string(),
+                                );
+                                while let Some(item) = skipped.next().await {
+                                    match item {
+                                        ToolTurnItem::Event(event) => yield ToolTurnItem::Event(event),
+                                        ToolTurnItem::Finished(outcome) => records.extend(outcome.records),
+                                        ToolTurnItem::Cancelled => unreachable!("deferred calls have no execution"),
+                                    }
+                                }
+                                yield ToolTurnItem::Finished(ToolTurnOutcome { records });
+                                return;
+                            }
+                        }
+                        ToolTurnItem::Cancelled => {
+                            yield ToolTurnItem::Cancelled;
+                            return;
+                        }
+                        ToolTurnItem::Event(event) => yield ToolTurnItem::Event(event),
+                    }
+                }
+            }
+            yield ToolTurnItem::Finished(ToolTurnOutcome { records });
+            return;
+        }
         let mut executions = Vec::new();
         match action {
             ToolAction::Call(call) => {
                 yield ToolTurnItem::Event(StreamEvent::ToolCallStarted {
+                    hook: None,
                     call_id: call.call_id,
                     tool_use_id: call.tool_use_id.clone(),
                     name: call.name.clone(),
@@ -557,7 +690,6 @@ pub(crate) fn run_tool_turn<'a>(
                         }
                         ToolExecutionItem::Finished(execution) => {
                             executions.push(*execution);
-                            break;
                         }
                         ToolExecutionItem::Cancelled => {
                             yield ToolTurnItem::Cancelled;
@@ -570,6 +702,7 @@ pub(crate) fn run_tool_turn<'a>(
                 if ctx.can_run_parallel_batch(&calls) {
                     for call in &calls {
                         yield ToolTurnItem::Event(StreamEvent::ToolCallStarted {
+                            hook: None,
                             call_id: call.call_id,
                             tool_use_id: call.tool_use_id.clone(),
                             name: call.name.clone(),
@@ -587,6 +720,7 @@ pub(crate) fn run_tool_turn<'a>(
                 } else {
                     for call in calls {
                         yield ToolTurnItem::Event(StreamEvent::ToolCallStarted {
+                            hook: None,
                             call_id: call.call_id,
                             tool_use_id: call.tool_use_id.clone(),
                             name: call.name.clone(),
@@ -645,7 +779,6 @@ pub(crate) fn run_tool_turn<'a>(
                                 ToolExecutionItem::Finished(execution) => {
                                     failed = execution.result.is_err();
                                     executions.push(*execution);
-                                    break;
                                 }
                                 ToolExecutionItem::Cancelled => {
                                     yield ToolTurnItem::Cancelled;
@@ -712,6 +845,25 @@ pub(crate) fn run_tool_turn<'a>(
                         call_id: execution.call.call_id,
                         result,
                     });
+                    if ctx.run_mode != rove_foundation::types::RunMode::Review {
+                        let mut hooks = ctx.command_hooks(&execution.call.name, execution.call.call_id, false);
+                        while let Some(item) = hooks.next().await {
+                            match item {
+                                CommandHookItem::Event(event) => yield ToolTurnItem::Event(*event),
+                                CommandHookItem::Cancelled => {
+                                    yield ToolTurnItem::Cancelled;
+                                    return;
+                                }
+                                CommandHookItem::Finished(false) => {
+                                    yield ToolTurnItem::Event(StreamEvent::ModelStatus {
+                                        status: "hook_failed".to_string(),
+                                        message: "Post-tool command hook failed; the target tool already completed".to_string(),
+                                    });
+                                }
+                                CommandHookItem::Finished(true) => {}
+                            }
+                        }
+                    }
                 }
                 Err(error) => {
                     let metadata = failure_metadata(&error);
@@ -938,6 +1090,274 @@ mod tests {
         ) -> Result<PendingUserInput, ToolError> {
             Ok(PendingUserInput::new(async { Ok("answer".to_string()) }))
         }
+    }
+
+    fn hook_context<'a>(
+        registry: &'a ToolRegistry,
+        workspace: &'a Workspace,
+        memory: &'a MemoryPaths,
+    ) -> ToolTurnContext<'a> {
+        ToolTurnContext {
+            registry,
+            workspace,
+            memory_paths: memory,
+            environment: local_environment(workspace),
+            approval_policy: ApprovalPolicy::Auto,
+            approval_decision: ApprovalDecision::Approve,
+            approval_provider: None,
+            input_provider: None,
+            hooks: HookRegistry::default(),
+            cancel_token: CancellationToken::new(),
+            tool_artifacts: None,
+            agent_profile: None,
+            run_mode: rove_foundation::types::RunMode::Normal,
+            model: None,
+            subagent_depth: 0,
+            subagent_usage_ledger: Arc::new(std::sync::Mutex::new(SubUsageLedger::default())),
+            subagents: SubagentRegistry::default(),
+        }
+    }
+
+    fn command_hooks(pre: Option<&str>, post: Option<&str>) -> HookRegistry {
+        use rove_tools::hooks::{CommandHook, CommandHookConfig};
+        let entry = |command: &str| CommandHook {
+            tools: vec!["echo".to_string(), "run_shell".to_string()],
+            command: command.to_string(),
+            timeout_ms: Some(1000),
+        };
+        HookRegistry::default()
+            .with_commands(CommandHookConfig {
+                pre_tool: pre.map(entry).into_iter().collect(),
+                post_tool: post.map(entry).into_iter().collect(),
+            })
+            .unwrap()
+    }
+
+    fn echo_call() -> ToolCallAction {
+        ToolCallAction {
+            call_id: CallId::new(),
+            tool_use_id: None,
+            name: "echo".to_string(),
+            args: serde_json::json!({"message":"answer"}),
+        }
+    }
+
+    #[tokio::test]
+    async fn command_hooks_require_independent_shell_approval_and_preserve_target_records() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let workspace = Workspace::detect(temp.path()).unwrap();
+        let memory = MemoryPaths::from_workspace(&workspace, 8);
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(EchoTool));
+        registry.register(Box::new(rove_tools::shell::ShellTool::new(
+            workspace.root.clone(),
+        )));
+        for policy in [ApprovalPolicy::Ask, ApprovalPolicy::Never] {
+            let mut ctx = hook_context(&registry, &workspace, &memory);
+            ctx.approval_policy = policy;
+            ctx.approval_decision = ApprovalDecision::Reject;
+            ctx.hooks = command_hooks(Some("echo forbidden"), None);
+            let events = run_tool_turn(ctx, ToolAction::Call(echo_call()))
+                .collect::<Vec<_>>()
+                .await;
+            assert!(!events.iter().any(|item| matches!(
+                item,
+                ToolTurnItem::Event(StreamEvent::ToolCallCompleted { .. })
+            )));
+            assert!(events.iter().any(|item| matches!(
+                item,
+                ToolTurnItem::Event(StreamEvent::ToolCallFailed {
+                    error: ToolError::PermissionDenied { .. },
+                    ..
+                })
+            )));
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|item| matches!(
+                        item,
+                        ToolTurnItem::Event(StreamEvent::ToolCallApprovalNeeded { .. })
+                    ))
+                    .count(),
+                usize::from(policy == ApprovalPolicy::Ask)
+            );
+        }
+        let mut ctx = hook_context(&registry, &workspace, &memory);
+        ctx.approval_policy = ApprovalPolicy::Never;
+        ctx.hooks = command_hooks(None, Some("echo forbidden"));
+        let call = echo_call();
+        let id = call.call_id;
+        let events = run_tool_turn(ctx, ToolAction::Call(call))
+            .collect::<Vec<_>>()
+            .await;
+        assert!(events.iter().any(|item| matches!(item, ToolTurnItem::Event(StreamEvent::ToolCallCompleted { call_id, .. }) if *call_id == id)));
+        assert!(events.iter().any(|item| matches!(item, ToolTurnItem::Finished(outcome) if outcome.records.len() == 1 && outcome.first_error_reason().is_none())));
+        assert!(events.iter().any(|item| matches!(item, ToolTurnItem::Event(StreamEvent::ModelStatus { status, .. }) if status == "hook_failed")));
+    }
+
+    #[tokio::test]
+    async fn command_hooks_never_run_for_review_or_denied_targets() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let workspace = Workspace::detect(temp.path()).unwrap();
+        let memory = MemoryPaths::from_workspace(&workspace, 8);
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(EchoTool));
+        registry.register(Box::new(rove_tools::shell::ShellTool::new(
+            workspace.root.clone(),
+        )));
+        let mut ctx = hook_context(&registry, &workspace, &memory);
+        ctx.hooks = command_hooks(Some("echo pre"), Some("echo post"));
+        ctx.run_mode = rove_foundation::types::RunMode::Review;
+        let events = run_tool_turn(ctx.clone(), ToolAction::Call(echo_call()))
+            .collect::<Vec<_>>()
+            .await;
+        assert!(!events.iter().any(|item| matches!(item, ToolTurnItem::Event(StreamEvent::ToolCallStarted { name, .. }) if name == "run_shell")));
+        ctx.run_mode = rove_foundation::types::RunMode::Normal;
+        ctx.approval_policy = ApprovalPolicy::Never;
+        let mut call = echo_call();
+        call.name = "run_shell".to_string();
+        call.args = serde_json::json!({"command":"echo denied"});
+        let events = run_tool_turn(ctx, ToolAction::Call(call))
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(
+            events
+                .iter()
+                .filter(|item| matches!(
+                    item,
+                    ToolTurnItem::Event(StreamEvent::ToolCallStarted { .. })
+                ))
+                .count(),
+            1
+        );
+        assert!(!events.iter().any(|item| matches!(
+            item,
+            ToolTurnItem::Event(StreamEvent::ToolCallCompleted { .. })
+        )));
+    }
+
+    #[tokio::test]
+    async fn command_hooks_validate_before_side_effects_and_do_not_recurse() {
+        use rove_foundation::environment::{InMemoryExecutionEnvironment, ProcessOutput};
+        let temp = tempfile::TempDir::new().unwrap();
+        let workspace = Workspace::detect(temp.path()).unwrap();
+        let memory = MemoryPaths::from_workspace(&workspace, 8);
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(EchoTool));
+        registry.register(Box::new(rove_tools::shell::ShellTool::new(
+            workspace.root.clone(),
+        )));
+        let environment = Arc::new(InMemoryExecutionEnvironment::new(&workspace));
+        environment
+            .processes()
+            .set_response(
+                if cfg!(windows) { "cmd" } else { "sh" },
+                ProcessOutput {
+                    status_code: Some(0),
+                    stdout: vec![],
+                    stderr: vec![],
+                    stdout_truncated: false,
+                    stderr_truncated: false,
+                },
+            )
+            .await;
+        let mut ctx = hook_context(&registry, &workspace, &memory);
+        ctx.environment = environment;
+        ctx.hooks = command_hooks(Some("echo pre"), Some("echo post"));
+        let mut invalid = echo_call();
+        invalid.args = serde_json::json!({});
+        let events = run_tool_turn(ctx.clone(), ToolAction::Call(invalid))
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(
+            events
+                .iter()
+                .filter(|item| matches!(
+                    item,
+                    ToolTurnItem::Event(StreamEvent::ToolCallStarted { .. })
+                ))
+                .count(),
+            1
+        );
+        let calls = vec![echo_call(), echo_call()];
+        let events = run_tool_turn(ctx, ToolAction::Batch(calls))
+            .collect::<Vec<_>>()
+            .await;
+        let lifecycle = events
+            .iter()
+            .filter_map(|item| match item {
+                ToolTurnItem::Event(StreamEvent::ToolCallStarted { name, .. }) => {
+                    Some(format!("start:{name}"))
+                }
+                ToolTurnItem::Event(StreamEvent::ToolCallCompleted { result, .. }) => Some(
+                    if result.output == "answer" {
+                        "done:echo"
+                    } else {
+                        "done:run_shell"
+                    }
+                    .to_string(),
+                ),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            lifecycle,
+            [
+                "start:echo",
+                "start:run_shell",
+                "done:run_shell",
+                "done:echo",
+                "start:run_shell",
+                "done:run_shell"
+            ]
+            .repeat(2)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn command_hooks_native_processes_are_bounded_and_keep_order() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let workspace = Workspace::detect(temp.path()).unwrap();
+        let memory = MemoryPaths::from_workspace(&workspace, 8);
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(EchoTool));
+        registry.register(Box::new(rove_tools::shell::ShellTool::new(
+            workspace.root.clone(),
+        )));
+        let mut ctx = hook_context(&registry, &workspace, &memory);
+        ctx.hooks = command_hooks(
+            Some("printf pre > hook-order"),
+            Some("printf post >> hook-order"),
+        );
+        let events = run_tool_turn(ctx.clone(), ToolAction::Call(echo_call()))
+            .collect::<Vec<_>>()
+            .await;
+        assert!(events.iter().any(|item| matches!(item, ToolTurnItem::Finished(outcome) if outcome.first_error_reason().is_none())));
+        assert_eq!(
+            std::fs::read_to_string(workspace.root.join("hook-order")).unwrap(),
+            "prepost"
+        );
+        for command in ["exit 7", "sleep 5"] {
+            ctx.hooks = command_hooks(Some(command), None);
+            let events = run_tool_turn(ctx.clone(), ToolAction::Call(echo_call()))
+                .collect::<Vec<_>>()
+                .await;
+            assert!(events.iter().any(|item| matches!(item, ToolTurnItem::Finished(outcome) if outcome.first_error_reason().is_some())));
+        }
+        ctx.hooks = command_hooks(Some("sleep 5"), None);
+        let cancel = ctx.cancel_token.clone();
+        let stop = async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            cancel.cancel();
+        };
+        let run = run_tool_turn(ctx, ToolAction::Call(echo_call())).collect::<Vec<_>>();
+        let (events, ()) = tokio::join!(run, stop);
+        assert!(
+            events
+                .iter()
+                .any(|item| matches!(item, ToolTurnItem::Cancelled))
+        );
     }
 
     #[test]

@@ -227,3 +227,7 @@ For restart recovery, run `restart-prepare`, kill and restart the API process, t
 ## Execution strategy regression
 
 `AgentDefinition.execution_defaults.strategy` accepts `react` and `plan_react`; the activated profile overrides the Engine compatibility planning default while retaining operator budgets and tool authorization. `TMPDIR=/private/tmp cargo test -p rove-integration-tests --test it agent_react_strategy` verifies one model request/no `PlanCreated` for a simple `react` answer and two requests/one plan for the corresponding `plan_react` fixture. No heuristic task classifier or additional execution loop is needed.
+
+## Command hook regression
+
+Project command hooks are exercised by `cargo test -p rove-engine command_hooks --lib`, `cargo test -p rove-app-bootstrap command_hooks --lib`, and `cargo test -p rove-integration-tests --test it command_hooks`. The native process fixture requires the platform shell sandbox (Seatbelt on macOS, bubblewrap on Linux); it does not bypass a sandbox that cannot start. Use canonical `TMPDIR=/private/tmp` on macOS. Commands, approval refusal, pre/post ordering, failure, timeout, cancellation, configuration trust, per-kernel tool budget reservation, native batch identity, trace/checkpoint recovery and delegated Agent permissions are covered without provider credentials. Parent/child aggregate budget enforcement remains a separate follow-up.

@@ -418,6 +418,7 @@ mod tests {
         // object field rather than inside a string.
         writer
             .append(&StreamEvent::ToolCallStarted {
+                hook: None,
                 call_id: rove_core::CallId::new(),
                 tool_use_id: None,
                 name: "shell".to_string(),

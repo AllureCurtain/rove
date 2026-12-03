@@ -1,4 +1,6 @@
-use std::collections::HashMap;
+//! Durable run artifacts and provider conversation checkpoints.
+
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::inherits_session_breaker;
@@ -70,6 +72,7 @@ pub struct RunArtifactRecorder {
     /// when snapshots are written; it remains only for legacy readers.
     session: Session,
     pending_tool_calls: HashMap<CallId, ToolCall>,
+    pending_hook_calls: HashSet<CallId>,
     unassigned_tool_calls: Vec<ToolCall>,
     /// Carried forward from the resumed checkpoint so a deliberately bounded
     /// seed (a fork-at-message child) keeps telling the resume path not to
@@ -181,6 +184,7 @@ impl RunArtifactRecorder {
             inherited_breaker: inherited_breaker_facts(session_id, resume_state),
             session,
             pending_tool_calls: HashMap::new(),
+            pending_hook_calls: HashSet::new(),
             unassigned_tool_calls: Vec::new(),
             history_pruned: resume_state
                 .and_then(|state| state.checkpoint.as_ref())
@@ -354,21 +358,31 @@ impl RunArtifactRecorder {
                 self.write_snapshot(state_store).await;
             }
             StreamEvent::ToolCallStarted {
+                hook,
                 call_id,
                 tool_use_id,
                 name,
                 args,
             } => {
                 self.tool_calls += 1;
+                if hook.is_some() {
+                    self.pending_hook_calls.insert(*call_id);
+                    self.write_snapshot(state_store).await;
+                    return;
+                }
                 let selected = self
                     .unassigned_tool_calls
                     .iter()
-                    .position(|call| {
-                        tool_use_id.as_deref().is_some_and(|wire| {
-                            call.wire_reference
-                                .as_ref()
-                                .is_some_and(|reference| reference.value == wire)
-                        }) || call.name == *name
+                    .position(|call| match tool_use_id.as_deref() {
+                        Some(wire) => call
+                            .wire_reference
+                            .as_ref()
+                            .is_some_and(|reference| reference.value == wire),
+                        None => {
+                            call.wire_reference.is_none()
+                                && call.name == *name
+                                && call.arguments == *args
+                        }
                     })
                     .map(|index| self.unassigned_tool_calls.remove(index));
                 let canonical_call = selected.unwrap_or_else(|| ToolCall {
@@ -391,6 +405,20 @@ impl RunArtifactRecorder {
                 self.write_snapshot(state_store).await;
             }
             StreamEvent::ToolCallCompleted { call_id, result } => {
+                self.tool_mutations.extend(result.mutations.clone());
+                self.tool_execution_metadata.push(result.metadata.clone());
+                // The completed envelope is authoritative for this call's
+                // artifacts. Per-artifact events may have arrived first, so
+                // record by identity rather than appending blindly.
+                if let Some(envelope) = &result.envelope {
+                    for artifact in &envelope.artifacts {
+                        self.record_artifact(artifact);
+                    }
+                }
+                if self.pending_hook_calls.remove(call_id) {
+                    self.write_snapshot(state_store).await;
+                    return;
+                }
                 let tool_use_id = self.pending_tool_use_ids.remove(call_id).flatten();
                 let call = self
                     .pending_tool_calls
@@ -442,16 +470,6 @@ impl RunArtifactRecorder {
                     tracing::warn!(%error, "failed to append canonical tool result");
                 }
                 self.sync_history_from_session();
-                self.tool_mutations.extend(result.mutations.clone());
-                self.tool_execution_metadata.push(result.metadata.clone());
-                // The completed envelope is authoritative for this call's
-                // artifacts. Per-artifact events may have arrived first, so
-                // record by identity rather than appending blindly.
-                if let Some(envelope) = &result.envelope {
-                    for artifact in &envelope.artifacts {
-                        self.record_artifact(artifact);
-                    }
-                }
                 self.write_snapshot(state_store).await;
             }
             StreamEvent::ToolArtifactStored { artifact, .. } => {
@@ -479,6 +497,11 @@ impl RunArtifactRecorder {
                 metadata,
             } => {
                 self.tool_failures += 1;
+                if self.pending_hook_calls.remove(call_id) {
+                    self.tool_execution_metadata.push(metadata.clone());
+                    self.write_snapshot(state_store).await;
+                    return;
+                }
                 let tool_use_id = self.pending_tool_use_ids.remove(call_id).flatten();
                 let call = self
                     .pending_tool_calls
@@ -702,7 +725,8 @@ impl RunArtifactRecorder {
     }
 
     async fn write_snapshot(&self, state_store: &StateStore) {
-        if let Err(error) = self.persist_snapshot(state_store).await {
+        // Keep the snapshot future off callers' stacks: every event arm awaits it.
+        if let Err(error) = Box::pin(self.persist_snapshot(state_store)).await {
             tracing::warn!(kind = ?error.kind(), "failed to persist task snapshot");
         }
     }

@@ -170,3 +170,23 @@ Provider model lists separate inventory, saved configuration, and real completio
 ## Forking earlier turns
 
 After a session is idle, you can fork any of its fully completed turns, including an earlier turn followed by later messages. The child inherits history only through the chosen turn; later parent turns remain with the parent. The source must still have its complete trace, recovery snapshot and report. Missing or inconsistent source records produce `product_fork_source_invalid` instead of creating a child from incomplete history.
+
+## Project command hooks
+
+Trusted projects can run commands before or after selected tools. Add this to `.rove/config.toml`:
+
+```toml
+[[hooks.pre_tool]]
+tools = ["write_file", "edit_file"]
+command = "git diff --check"
+timeout_ms = 10000
+
+[[hooks.post_tool]]
+tools = ["write_file", "edit_file"]
+command = "git diff --check"
+timeout_ms = 10000
+```
+
+Grant `project_configuration` and `hooks_extensions` with `rove trust grant --capability project_configuration --capability hooks_extensions` from that workspace, or use the project trust UI. Changing the hook configuration requires renewing its grant. Tool names are exact matches; commands receive no interpolated model arguments or output. Commands run in the workspace with the configured shell environment, sandbox and timeout cap.
+
+With `ask`, each hook command needs its own shell approval. `never` prevents hook commands from running. A failed or rejected pre-hook prevents the target tool; a post-hook failure is reported after the already completed target and does not undo or rerun it. Hooks count toward their kernel’s tool-call budget, run in declaration order and do not recursively trigger themselves. Read-only Review never runs command hooks. Hooks currently support commands only, not dynamically loaded plugins.

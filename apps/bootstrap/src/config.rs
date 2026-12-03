@@ -40,6 +40,8 @@ pub struct AppConfig {
     pub api: ApiConfig,
     pub web: WebConfig,
     pub routing: RoutingConfig,
+    #[serde(default)]
+    pub hooks: rove_tools::hooks::CommandHookConfig,
     #[serde(skip)]
     pub source_summary: ConfigSourceSummary,
     /// Explicit user data root injection for embedders and tests; when
@@ -71,6 +73,7 @@ impl Default for AppConfig {
             api: ApiConfig::default(),
             web: WebConfig::default(),
             routing: RoutingConfig::default(),
+            hooks: rove_tools::hooks::CommandHookConfig::default(),
             source_summary: ConfigSourceSummary::default(),
             data_root_override: None,
             user_state_roots: None,
@@ -669,6 +672,7 @@ impl AppConfig {
             api: ApiConfig::default(),
             web: WebConfig::default(),
             routing: RoutingConfig::default(),
+            hooks: rove_tools::hooks::CommandHookConfig::default(),
             source_summary: ConfigSourceSummary::default(),
             data_root_override: None,
             user_state_roots: None,
@@ -861,6 +865,7 @@ impl AppConfig {
                 provider_credentials_granted,
                 mcp_processes_granted,
                 external_paths_granted,
+                capability_allowed(crate::project_trust::CAP_HOOKS_EXTENSIONS),
             )?;
             figment = figment.merge(Serialized::defaults(project_layer));
         }
@@ -1279,6 +1284,9 @@ impl AppConfig {
             .as_ref()
             .canonicalize()
             .unwrap_or_else(|_| workspace_root.as_ref().to_path_buf());
+        if self.source_summary.workspace_root != workspace_root {
+            self.hooks = rove_tools::hooks::CommandHookConfig::default();
+        }
         self.source_summary.workspace_root = workspace_root.clone();
         self.source_summary.project_config_path = workspace_root.join(".rove/config.toml");
         self.source_summary.project_config_present =
@@ -1432,6 +1440,7 @@ impl AppConfig {
         }
         self.validate_execution_config()?;
         self.validate_shell_config()?;
+        self.hooks.validate()?;
         if self.runtime.context_reserved_tokens >= self.runtime.context_hard_limit_tokens {
             anyhow::bail!(
                 "runtime.context_reserved_tokens must be less than context_hard_limit_tokens"
@@ -2364,11 +2373,15 @@ fn filtered_project_config(
     _provider_credentials_granted: bool,
     mcp_processes_granted: bool,
     external_paths_granted: bool,
+    hooks_extensions_granted: bool,
 ) -> anyhow::Result<serde_json::Value> {
     let mut value = Figment::new()
         .merge(Toml::file(path))
         .extract::<serde_json::Value>()?;
     reject_project_provider_definitions(&value)?;
+    if !hooks_extensions_granted {
+        remove_project_config_value(&mut value, &["hooks"]);
+    }
     if let Some(provider) = value
         .get_mut("provider")
         .and_then(serde_json::Value::as_object_mut)
@@ -2863,6 +2876,70 @@ model = "project-model"
         assert!(trusted.source_summary.project_config_loaded);
         assert_eq!(trusted.runtime.max_steps, 9);
         assert_eq!(trusted.provider.model, "project-model");
+        clear_config_env();
+    }
+
+    #[test]
+    fn command_hooks_require_digest_bound_trust_and_do_not_follow_rebased_workspaces() {
+        use crate::project_trust::{
+            CAP_HOOKS_EXTENSIONS, CAP_PROJECT_CONFIGURATION, ProjectTrustDecision,
+            capability_digest_map,
+        };
+        let _guard = env_lock();
+        clear_config_env();
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".rove")).unwrap();
+        write_user_config(&tmp, "schema_version = 1\n");
+        let path = tmp.path().join(".rove/config.toml");
+        std::fs::write(
+            &path,
+            "[[hooks.pre_tool]]\ntools = [\"write_file\"]\ncommand = \"echo approved\"\n",
+        )
+        .unwrap();
+        let repository = ProjectTrustRepository::new(tmp.path().join("operator-trust.sqlite"));
+        let digests = capability_digest_map(tmp.path(), None, None);
+        repository
+            .decide(
+                tmp.path(),
+                WorkspaceKind::Folder,
+                ProjectTrustDecision::Grant,
+                BTreeMap::from([(
+                    CAP_PROJECT_CONFIGURATION.to_string(),
+                    digests[CAP_PROJECT_CONFIGURATION].clone(),
+                )]),
+            )
+            .unwrap();
+        let load = || {
+            AppConfig::load_with_project_trust_repository(
+                tmp.path(),
+                AppConfigOverrides::default(),
+                &repository,
+            )
+            .unwrap()
+        };
+        assert!(load().hooks.pre_tool.is_empty());
+        repository
+            .decide(
+                tmp.path(),
+                WorkspaceKind::Folder,
+                ProjectTrustDecision::Grant,
+                BTreeMap::from([(
+                    CAP_HOOKS_EXTENSIONS.to_string(),
+                    digests[CAP_HOOKS_EXTENSIONS].clone(),
+                )]),
+            )
+            .unwrap();
+        assert_eq!(load().hooks.pre_tool.len(), 1);
+        let mut config = load();
+        let other = tempfile::TempDir::new().unwrap();
+        config.rebase_to_workspace(other.path());
+        assert!(config.hooks.pre_tool.is_empty());
+        std::fs::write(
+            &path,
+            "[[hooks.pre_tool]]\ntools = [\"write_file\"]\ncommand = \"echo changed\"\n",
+        )
+        .unwrap();
+        assert!(load().hooks.pre_tool.is_empty());
         clear_config_env();
     }
 

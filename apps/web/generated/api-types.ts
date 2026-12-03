@@ -1759,6 +1759,17 @@ export interface components {
             /** Format: int64 */
             total_tokens: number;
         };
+        /** @description Runtime-owned command hook attribution; never a provider tool-call identity. */
+        CommandHookInvocation: {
+            /** Format: ulid */
+            parent_call_id: string;
+            phase: components["schemas"]["CommandHookPhase"];
+        };
+        /**
+         * @description Position of a command hook relative to its target tool.
+         * @enum {string}
+         */
+        CommandHookPhase: "pre_tool" | "post_tool";
         /**
          * @description Provider-neutral content in an assistant or tool result.
          *
@@ -4780,6 +4791,7 @@ export interface components {
             args: unknown;
             /** Format: ulid */
             call_id: string;
+            hook?: null | components["schemas"]["CommandHookInvocation"];
             name: string;
             tool_use_id?: string | null;
             /** @enum {string} */

@@ -1,3 +1,5 @@
+//! Validated and authorized tool execution through the shared registry.
+
 use crate::hooks::{HookRegistry, PostToolHookContext};
 use crate::runtime_context::runtime_tool_services;
 use rove_core::{
@@ -20,7 +22,7 @@ use tokio::sync::mpsc;
 ///   2. Execute
 ///
 /// M1 pipeline (full):
-///   schema → validate_input → pre-hook → permission → exec → post-hook → diff
+///   schema → validate_input → permission → pre-hook → exec → post-hook → diff
 pub struct Executor<'a> {
     registry: &'a ToolRegistry,
     hooks: HookRegistry,
@@ -70,11 +72,9 @@ impl<'a> Executor<'a> {
             });
         }
 
-        // Step 3: pre-tool hooks
-        self.hooks.run_pre_tool(ctx, name, &args).await?;
-
-        // Step 4: permission boundary
+        // Permission denial must precede hook side effects.
         check_tool_allowed(&schema, services.approval_policy)?;
+        self.hooks.run_pre_tool(ctx, name, &args).await?;
 
         // Step 5: execute. Destructive operations share a workspace write
         // lease so independent agents cannot interleave check-then-write
@@ -219,7 +219,11 @@ fn local_tool_output_sensitivity(content: &str) -> Sensitivity {
     }
 }
 
-fn validate_args(schema: &serde_json::Value, args: &serde_json::Value) -> Result<(), ToolError> {
+/// Validate arguments before any hook or tool side effect.
+pub fn validate_args(
+    schema: &serde_json::Value,
+    args: &serde_json::Value,
+) -> Result<(), ToolError> {
     validate_schema_value(schema, args, JsonPath::root())
 }
 

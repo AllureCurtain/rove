@@ -160,6 +160,7 @@ async fn canonical_session_persists_restarts_and_reprojects_provider_identity_at
         recorder
             .record_event(
                 &StreamEvent::ToolCallStarted {
+                    hook: None,
                     call_id,
                     tool_use_id: Some(wire.to_string()),
                     name: "echo".to_string(),

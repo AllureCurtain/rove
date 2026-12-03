@@ -3632,6 +3632,7 @@ mod tests {
         let (_temp, index, _session_id, _job_id, run_id) = indexed_run();
         let call_id = CallId::new();
         let started = StreamEvent::ToolCallStarted {
+            hook: None,
             call_id,
             tool_use_id: None,
             name: "write_file".to_string(),

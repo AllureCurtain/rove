@@ -1,3 +1,5 @@
+//! Canonical runtime events shared by persistence and every product surface.
+
 use serde::{Deserialize, Serialize};
 
 use crate::agents_leaves::ProcedureReference;
@@ -14,6 +16,22 @@ use crate::types::{
 };
 use rove_core::{CallId, ToolArtifactRef, ToolError, ToolExecutionMetadata, ToolResult};
 use rove_models::{AssistantTurn, ToolCallRef, Usage};
+
+/// Runtime-owned command hook attribution; never a provider tool-call identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct CommandHookInvocation {
+    #[schema(value_type = String, format = "ulid")]
+    pub parent_call_id: CallId,
+    pub phase: CommandHookPhase,
+}
+
+/// Position of a command hook relative to its target tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandHookPhase {
+    PreTool,
+    PostTool,
+}
 
 /// All events emitted by the engine's streaming main loop.
 ///
@@ -169,8 +187,10 @@ pub enum StreamEvent {
         aborted: bool,
     },
 
-    /// A tool call has been requested by the LLM.
+    /// A model tool call or an explicitly attributed runtime hook has started.
     ToolCallStarted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hook: Option<CommandHookInvocation>,
         #[schema(value_type = String, format = "ulid")]
         call_id: CallId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -720,11 +740,13 @@ impl StreamEvent {
                 }
             }
             Self::ToolCallStarted {
+                hook,
                 call_id,
                 tool_use_id,
                 name,
                 ..
             } => Self::ToolCallStarted {
+                hook: hook.clone(),
                 call_id: *call_id,
                 tool_use_id: tool_use_id.clone(),
                 name: name.clone(),
@@ -1119,6 +1141,7 @@ mod tests {
         let call_id = CallId::new();
         let secret = "token=do-not-persist";
         let started = StreamEvent::ToolCallStarted {
+            hook: None,
             call_id,
             tool_use_id: Some("wire-review".to_string()),
             name: "review_submit_findings".to_string(),
@@ -1223,6 +1246,7 @@ mod tests {
         let event = StreamEvent::SubagentEvent {
             parent_call_id,
             event: Box::new(StreamEvent::ToolCallStarted {
+                hook: None,
                 call_id: inner_call_id,
                 tool_use_id: None,
                 name: "fs_read".to_string(),

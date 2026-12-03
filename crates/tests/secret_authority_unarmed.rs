@@ -36,6 +36,7 @@ fn an_unarmed_authority_leaves_written_bytes_untouched() {
         "note": "unregistered-canary-9f31 rides through",
     });
     let event = StreamEvent::ToolCallStarted {
+        hook: None,
         call_id: CallId::new(),
         tool_use_id: None,
         name: "shell".to_string(),

@@ -663,6 +663,7 @@ mod tests {
                 plan_revision: None,
             },
             StreamEvent::ToolCallStarted {
+                hook: None,
                 call_id,
                 tool_use_id: None,
                 name: "echo".to_string(),
@@ -726,6 +727,7 @@ mod tests {
                 content_blocks: Vec::new(),
             },
             StreamEvent::ToolCallStarted {
+                hook: None,
                 call_id,
                 tool_use_id: None,
                 name: "echo".to_string(),
