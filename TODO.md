@@ -8,7 +8,8 @@ Updated: 2026-12-03
   - [x] Reject non-loopback Host authorities and malformed/duplicate Origin headers on loopback API listeners, with negative DNS-rebinding tests (#105, partial).
   - [ ] Finish default local authentication (#105), shell environment/workspace safeguards (#106).
   - [x] Redact recovery snapshots, reject credential-bearing immutable profiles, synchronize durable writes, propagate final persistence failures, and withhold unverifiable API completion (#107).
-  - [ ] Correct exec failure exit codes and add canonical JSONL output (#108); finish the offline Fake fix (#149).
+  - [x] Correct exec failure exit codes and add redacted canonical JSONL output with checked finalization (#108).
+  - [ ] Finish the offline Fake PR (#149; checks passed).
   - [ ] Run CI for stacked PRs and add deterministic browser E2E gates (#115).
   - [ ] Resolve model-selection trust invalidation and historical forks (#113/#114); implement scoped approval rules, MCP schema compatibility, missing tools and durable rollback (#110–#112/#116); verify the existing unplanned strategy (#118).
   - [ ] Complete the experimental memory series with Web procedure review, combined regression validation and measured task-quality/cost fixtures; validate durable collaboration on real tasks when the configured provider is usable.

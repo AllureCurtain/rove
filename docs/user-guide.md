@@ -31,6 +31,12 @@ Notes:
 - To try it without configuring a model, run `rove --model fake`. The offline selection never resolves real provider profiles or their credentials — deterministic local execution needs no keychain or network access, even when real profiles exist.
 - Other modes: `rove repl` is line-by-line interaction, `rove exec "<task>"` is one-shot, `rove sessions` lists resumable sessions.
 
+## Scripted execution
+
+Use `rove exec --json --model fake "hello"` for a keyless machine-readable run. Standard output contains one redacted canonical event per line; diagnostics go to standard error. A completion event is emitted only after recovery state and the final report are saved. An interrupted event stream is not proof of success: always check the process exit code.
+
+Exit codes are `0` for a final result, `1` for execution/provider/persistence/output failure, `2` for invalid command-line arguments, `3` for step or token limits, `124` for the time limit, and `130`/`143` for interrupt/termination signals. Tool failures the agent successfully handles do not independently fail an otherwise successful run.
+
 ## Browser (Web)
 
 Purpose: a graphical interface for managing workspaces, sessions, and settings.

@@ -6,7 +6,8 @@ use clap::Parser;
 use rove_app_bootstrap::AppConfigOverrides;
 use rove_cli::cli::args::{Args, Command};
 use rove_cli::cli::config as cli_config;
-use rove_cli::cli::exec::run_exec_with_cancel;
+use rove_cli::cli::exec;
+use rove_cli::cli::oneshot;
 use rove_cli::cli::provider as cli_provider;
 use rove_cli::cli::repl;
 use rove_cli::cli::review as cli_review;
@@ -16,7 +17,7 @@ use rove_cli::cli::state as cli_state;
 use rove_cli::cli::trust as cli_trust;
 use rove_cli::tui::app as tui_app;
 use rove_cli::tui::providers::TuiInteractionBroker;
-use rove_foundation::types::{RunId, TerminationReason};
+use rove_foundation::types::RunId;
 use rove_state::state::resume::resolve_resume_state;
 use tokio_util::sync::CancellationToken;
 
@@ -97,10 +98,10 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
             let runtime = build_runtime(&args, None).await?;
             return repl::run(runtime, None).await;
         }
-        Some(Command::Exec { message }) => {
+        Some(Command::Exec { message, json }) => {
             let message = join_message(message);
             let runtime = build_runtime(&args, Some(&message)).await?;
-            return run_exec(args, runtime, message).await;
+            return run_exec(args, runtime, message, json).await;
         }
         Some(Command::Review {
             base,
@@ -194,6 +195,7 @@ async fn run_exec(
     args: Args,
     runtime: rove_cli::cli::runtime::CliRuntime,
     message: String,
+    json: bool,
 ) -> anyhow::Result<()> {
     let resume_state = resolve_resume_state(&runtime.state_store, args.resume.as_deref()).await?;
     let assembly = runtime
@@ -216,17 +218,19 @@ async fn run_exec(
 
     let cli_cancel = CancellationToken::new();
     let signal_exit_code = spawn_cli_signal_listener(cli_cancel.clone());
-    let termination = run_exec_with_cancel(
+    let termination = oneshot::run_oneshot_with_output(
         &assembly.engine,
         message,
         run_handle,
         resume_state,
         &runtime.state_store,
         cli_cancel,
+        json,
     )
     .await;
-    if matches!(termination, TerminationReason::Cancelled) {
-        std::process::exit(signal_exit_code.load(Ordering::SeqCst));
+    let code = exec::exit_code(&termination, signal_exit_code.load(Ordering::SeqCst));
+    if code != 0 {
+        std::process::exit(code);
     }
 
     Ok(())

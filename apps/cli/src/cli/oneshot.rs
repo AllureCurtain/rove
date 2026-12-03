@@ -1,3 +1,5 @@
+//! One-shot execution through the shared Engine and event driver.
+
 use tokio_util::sync::CancellationToken;
 
 use crate::cli::render::{
@@ -38,6 +40,27 @@ pub async fn run_oneshot_with_cancel(
     state_store: &StateStore,
     cancel: CancellationToken,
 ) -> TerminationReason {
+    run_oneshot_with_output(
+        engine,
+        message,
+        run,
+        resume_state,
+        state_store,
+        cancel,
+        false,
+    )
+    .await
+}
+
+pub async fn run_oneshot_with_output(
+    engine: &Engine,
+    message: String,
+    run: RunHandle,
+    resume_state: Option<TaskState>,
+    state_store: &StateStore,
+    cancel: CancellationToken,
+    json: bool,
+) -> TerminationReason {
     let req = run.request(message.clone(), Vec::new(), resume_state.clone());
     let trace_writer = run.trace_writer.clone();
     let stream = engine.run_with_cancel(req, Some(trace_writer), cancel);
@@ -56,8 +79,13 @@ pub async fn run_oneshot_with_cancel(
             agent_profile,
         },
         CliRunRenderOptions {
-            mode: CliRunRenderMode::OneShot,
-            ..CliRunRenderOptions::default()
+            mode: if json {
+                CliRunRenderMode::Json
+            } else {
+                CliRunRenderMode::OneShot
+            },
+            print_done_line: !json,
+            print_trailing_newline: !json,
         },
     )
     .await

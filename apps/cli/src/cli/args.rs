@@ -1,3 +1,5 @@
+//! Command-line parsing and shared execution flags.
+
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -87,6 +89,9 @@ pub enum Command {
     Repl,
     /// Run a prompt non-interactively and exit.
     Exec {
+        /// Emit one redacted canonical StreamEvent per stdout line.
+        #[arg(long)]
+        json: bool,
         /// The task or question to give the agent.
         #[arg(value_name = "MESSAGE", num_args = 1.., required = true)]
         message: Vec<String>,
@@ -468,7 +473,7 @@ mod tests {
 
         assert!(args.message().is_none());
         match args.command {
-            Some(Command::Exec { message }) => {
+            Some(Command::Exec { message, .. }) => {
                 assert_eq!(message, vec!["analyze this project".to_string()]);
             }
             other => panic!("expected exec subcommand, got {other:?}"),
@@ -481,7 +486,7 @@ mod tests {
 
         assert!(args.message().is_none());
         match args.command {
-            Some(Command::Exec { message }) => {
+            Some(Command::Exec { message, .. }) => {
                 assert_eq!(message.join(" "), "analyze this project".to_string());
             }
             other => panic!("expected exec subcommand, got {other:?}"),
@@ -510,7 +515,7 @@ mod tests {
         assert_eq!(args.model.as_deref(), Some("fake"));
         assert!(matches!(args.approval, CliApprovalPolicy::Never));
         match args.command {
-            Some(Command::Exec { message }) => assert_eq!(message, vec!["hello".to_string()]),
+            Some(Command::Exec { message, .. }) => assert_eq!(message, vec!["hello".to_string()]),
             other => panic!("expected exec subcommand, got {other:?}"),
         }
     }

@@ -237,6 +237,111 @@ fn exec_message_does_not_wait_for_repl_input() {
     assert!(!stderr.contains("mode       interactive"));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exec_json_emits_only_canonical_events_and_reports_provider_failure() {
+    use rove_foundation::events::StreamEvent;
+    use rove_foundation::types::TerminationReason;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let service = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            axum::Router::new()
+                .fallback(|| async { (axum::http::StatusCode::UNAUTHORIZED, "fixture refusal") }),
+        )
+        .await
+        .unwrap();
+    });
+    for (fail, expected_code, expected_reason) in [
+        (false, 0, TerminationReason::Final),
+        (true, 1, TerminationReason::Error),
+    ] {
+        let workspace = tempfile::TempDir::new().unwrap();
+        let data_root = tempfile::TempDir::new().unwrap();
+        let config_root = tempfile::TempDir::new().unwrap();
+        let provider = if fail { "ollama" } else { "fake" };
+        let endpoint = if fail {
+            format!("http://{address}")
+        } else {
+            String::new()
+        };
+        std::fs::write(config_root.path().join("config.toml"), format!(
+            "schema_version = 1\n[model]\ndefault_profile = 'fixture'\n[provider.profiles.fixture]\nprovider_type = '{provider}'\nbase_url = '{endpoint}'\nmodel = 'fixture'\n"
+        )).unwrap();
+        let output = tokio::task::spawn_blocking(move || {
+            use std::io::BufRead;
+            let layout = WorkspaceStateLayout::resolve(data_root.path(), workspace.path());
+            let mut child = isolated_rove(&config_root)
+                .env(DATA_ROOT_ENV, data_root.path())
+                .env("ROVE_ROUTING_RETRY_MAX_ATTEMPTS", "1")
+                .args([
+                    "exec",
+                    "--json",
+                    "hello",
+                    "--model",
+                    "fixture",
+                    "--approval",
+                    "never",
+                    "-C",
+                ])
+                .arg(workspace.path())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdout = Vec::new();
+            let mut run_id = None;
+            for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
+                let line = line.unwrap();
+                let event: StreamEvent = serde_json::from_str(&line).unwrap();
+                if let StreamEvent::RunStarted { run_id: id, .. } = event {
+                    run_id = Some(id);
+                }
+                if matches!(event, StreamEvent::RunCompleted { .. }) {
+                    let run_dir = layout.runs_dir.join(run_id.unwrap().to_string());
+                    assert!(
+                        run_dir.join("report.json").is_file(),
+                        "completion preceded final report"
+                    );
+                    assert!(
+                        run_dir.join("task_state.json").is_file(),
+                        "completion preceded task snapshot"
+                    );
+                }
+                stdout.extend_from_slice(line.as_bytes());
+                stdout.push(b'\n');
+            }
+            let mut output = child.wait_with_output().unwrap();
+            output.stdout = stdout;
+            output
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(expected_code),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let events: Vec<StreamEvent> = stdout
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("stdout contains only canonical JSONL"))
+            .collect();
+        assert!(matches!(
+            events.first(),
+            Some(StreamEvent::RunStarted { .. })
+        ));
+        let Some(StreamEvent::RunCompleted { reason, .. }) = events.last() else {
+            panic!("missing final event: {stdout}");
+        };
+        assert_eq!(*reason, expected_reason);
+    }
+    service.abort();
+}
+
 #[test]
 fn exec_unquoted_multi_word_message_joins_message() {
     let tmp = tempfile::TempDir::new().unwrap();

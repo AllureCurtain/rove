@@ -75,6 +75,10 @@ API hosts acquire `.rove-api.lock` in the ProductStore directory before recovery
 
 When compiles are slow: use `cargo check -p <crate>` and targeted tests day to day instead of `--workspace`; desktop (Tauri) makes `--workspace` noticeably slower. Use `cargo clean` to reclaim space when `target/` grows large.
 
+## Scripted CLI output
+
+`rove exec --json "<task>"` writes flushed JSONL `StreamEvent` records to stdout, using the same secret redaction as durable trace output. Human diagnostics remain on stderr. Consumers must check the exit status after draining stdout: `0` final, `1` execution/provider/artifact/output failure, `2` clap argument error, `3` step/token budget, `124` wall-time budget, `130` SIGINT and `143` SIGTERM. Only a fully finalized run publishes its terminal JSON record; missing completion requires inspecting saved artifacts before retrying side effects.
+
 ## Test strategy
 
 - Unit tests: `#[cfg(test)]` in each crate's sources, testing per-module invariants.
