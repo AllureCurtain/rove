@@ -25,7 +25,7 @@ use futures::StreamExt;
 use rove_api::{
     ApiState, CreateJobResponse, JobStateResponse, MAX_M1_BROWSER_MIGRATION_BODY_BYTES,
     MAX_PRODUCT_EVENT_PAGE, MAX_PRODUCT_EVENTS_RETAINED, MAX_PRODUCT_TEXT_BYTES, ProductControlId,
-    ProductSessionId, ProductWorkspaceId, WorkspaceActivationState, router, serve_listener,
+    ProductSessionId, ProductWorkspaceId, WorkspaceActivationState, serve_listener,
 };
 use rove_app_bootstrap::state_migration::{
     ConflictPolicy, DEFAULT_MAX_MIGRATION_BYTES, MigrationOptions, run_state_migration,
@@ -51,6 +51,26 @@ use std::sync::{
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
+
+const FIXTURE_API_TOKEN: &str = "rove-contract-fixture-token";
+
+fn router(state: ApiState) -> Router {
+    authenticate_fixture_requests(rove_api::router(state))
+}
+
+fn authenticate_fixture_requests(app: Router) -> Router {
+    app.layer(axum::middleware::from_fn(
+        |mut request: Request<Body>, next: axum::middleware::Next| async move {
+            if !request.headers().contains_key(AUTHORIZATION) {
+                request.headers_mut().insert(
+                    AUTHORIZATION,
+                    format!("Bearer {FIXTURE_API_TOKEN}").parse().unwrap(),
+                );
+            }
+            next.run(request).await
+        },
+    ))
+}
 
 async fn crash_api_runtime<T, F, Fut>(setup: F) -> T
 where
@@ -9041,7 +9061,7 @@ async fn api_rejects_missing_bearer_token_when_configured() {
     let workspace = Workspace::detect(tmp.path()).unwrap();
     let mut config = test_config();
     config.api.token_auth = Some("secret-token".to_string());
-    let app = router(ApiState::new(workspace, config).unwrap());
+    let app = rove_api::router(ApiState::new(workspace, config).unwrap());
 
     let response = app
         .oneshot(
@@ -9183,6 +9203,7 @@ async fn product_provider_selection_is_part_of_trust_and_non_fake_jobs_fail_clos
         user_paths,
     )
     .unwrap();
+    config.api.token_auth = Some(FIXTURE_API_TOKEN.to_owned());
     config.state.state_dir = "api-state".into();
     let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
     let workspace = create_product_workspace(&app, target.path()).await;
@@ -9331,6 +9352,7 @@ async fn operator_store_revocation_cancels_an_active_api_job() {
         UserConfigPaths::from_root(server.path().join("user-config")),
     )
     .unwrap();
+    config.api.token_auth = Some(FIXTURE_API_TOKEN.to_owned());
     config.state.state_dir = "api-state".into();
     let app = router(
         ApiState::with_project_trust_repository(
@@ -9493,7 +9515,8 @@ async fn project_trust_mutation_requires_bearer_and_allowed_origin() {
     config.state.state_dir = "api-state".into();
     config.api.token_auth = Some("trust-token".to_string());
     config.api.cors_origins = vec!["https://allowed.example".to_string()];
-    let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
+    let app =
+        rove_api::router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
     let created = app
         .clone()
         .oneshot(
@@ -9581,7 +9604,7 @@ async fn api_docs_do_not_disable_bearer_token_for_business_routes() {
     let workspace = Workspace::detect(tmp.path()).unwrap();
     let mut config = test_config();
     config.api.token_auth = Some("secret-token".to_string());
-    let app = router(ApiState::new(workspace, config).unwrap());
+    let app = rove_api::router(ApiState::new(workspace, config).unwrap());
 
     let docs = app
         .clone()
@@ -9615,7 +9638,7 @@ async fn api_accepts_matching_bearer_token() {
     let workspace = Workspace::detect(tmp.path()).unwrap();
     let mut config = test_config();
     config.api.token_auth = Some("secret-token".to_string());
-    let app = router(ApiState::new(workspace, config).unwrap());
+    let app = rove_api::router(ApiState::new(workspace, config).unwrap());
 
     let rejected = app
         .clone()
@@ -10517,6 +10540,8 @@ async fn web_console_bundle_serves_statics_health_and_api_prefix() {
         rove_api::router_with_web(ApiState::new(workspace, test_config()).unwrap(), &web_root)
             .unwrap();
 
+    let app = authenticate_fixture_requests(app);
+
     for (uri, status) in [
         ("/", StatusCode::OK),
         ("/w/abc/s/def", StatusCode::OK), // SPA fallback for a page navigation
@@ -10731,7 +10756,7 @@ async fn api_allows_configured_authenticated_cors_preflight() {
     let mut config = test_config();
     config.api.token_auth = Some("desktop-secret".to_string());
     config.api.cors_origins = vec!["tauri://localhost".to_string()];
-    let app = router(ApiState::new(workspace, config).unwrap());
+    let app = rove_api::router(ApiState::new(workspace, config).unwrap());
 
     let response = app
         .oneshot(
@@ -14079,6 +14104,7 @@ async fn restricted_product_workspace_cannot_probe_or_activate_mcp() {
         UserConfigPaths::from_root(server.path().join("user-config")),
     )
     .unwrap();
+    config.api.token_auth = Some(FIXTURE_API_TOKEN.to_owned());
     config.state.state_dir = "api-state".into();
     let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
     let workspace = create_product_workspace(&app, folder.path()).await;
@@ -19979,6 +20005,7 @@ fn unique_env_key(prefix: &str) -> String {
 
 fn test_config() -> AppConfig {
     let mut config = AppConfig::default();
+    config.api.token_auth = Some(FIXTURE_API_TOKEN.to_owned());
     // Default profiles-only config already uses a fake provider.
     config.provider.model = "fake".to_string();
     config.runtime.max_steps = 4;

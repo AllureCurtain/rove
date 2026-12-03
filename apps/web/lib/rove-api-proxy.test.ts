@@ -42,7 +42,7 @@ describe("rove API proxy", () => {
     expect(new Headers(init.headers).has("authorization")).toBe(false);
   });
 
-  it("does not forward browser Origin/Referer to the Rust API", async () => {
+  it("rewrites a validated browser Origin for the Rust API and removes Referer", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
     const request = new Request("http://localhost:3000/api/bench/runs", {
       method: "POST",
@@ -62,9 +62,37 @@ describe("rove API proxy", () => {
     const [url, init] = fetchImpl.mock.calls[0] as [string, RequestInit];
     expect(url).toBe("http://127.0.0.1:8787/bench/runs");
     const headers = new Headers(init.headers);
-    expect(headers.has("origin")).toBe(false);
+    expect(headers.get("origin")).toBe("http://127.0.0.1:8787");
     expect(headers.has("referer")).toBe(false);
     expect(headers.get("content-type")).toBe("application/json");
+  });
+
+  it("rejects rebinding, cross-origin and same-site cross-port requests before using operator credentials", async () => {
+    const fetchImpl = vi.fn();
+    for (const [url, headers] of [
+      ["http://evil.example:3000/api/jobs", {}],
+      ["http://localhost:3000/api/jobs", { host: "evil.example" }],
+      ["http://localhost:3000/api/jobs", { origin: "http://localhost:9999" }],
+      ["http://localhost:3000/api/jobs", { "sec-fetch-site": "same-site" }],
+      ["http://localhost:3000/api/jobs", { "sec-fetch-site": "cross-site" }],
+    ] as Array<[string, Record<string, string>]>) {
+      const response = await proxyRoveApiRequest(new Request(url, { headers }), ["jobs"], { apiToken: "fixture", fetchImpl });
+      expect(response.status).toBe(403);
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("forwards explicit login credentials and HttpOnly session cookies without a configured proxy token", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(new Response(null, {
+      status: 204, headers: { "set-cookie": "rove_session=fixture; Path=/api; HttpOnly; SameSite=Strict" },
+    }));
+    const response = await proxyRoveApiRequest(new Request("http://localhost:3000/api/auth/session", {
+      method: "POST", headers: { authorization: "Bearer fixture", origin: "http://localhost:3000", cookie: "rove_session=previous" },
+    }), ["auth", "session"], { apiToken: "", fetchImpl });
+    const headers = new Headers(fetchImpl.mock.calls[0][1].headers);
+    expect(headers.get("authorization")).toBe("Bearer fixture");
+    expect(headers.get("cookie")).toBe("rove_session=previous");
+    expect(response.headers.get("set-cookie")).toContain("HttpOnly");
   });
 
   it("passes through SSE response bodies and streaming headers", async () => {

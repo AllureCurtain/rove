@@ -1,10 +1,11 @@
+import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
   expect,
-  test,
+  test as base,
   type APIRequestContext,
   type Page,
   type Request,
@@ -24,6 +25,34 @@ import type {
 const realApiEnabled = process.env.ROVE_REAL_API_E2E === "1";
 const advancedWorkbenchEnabled =
   process.env.ROVE_REAL_API_WORKBENCH_SMOKE === "1";
+
+// Login credentials are disposable but must never enter trace artifacts.
+const requestBindings = new WeakMap<APIRequestContext, string>();
+const test = base.extend({
+  request: async ({ playwright, baseURL }, use) => {
+    const binding = randomBytes(32).toString("hex");
+    const request = await playwright.request.newContext({
+      baseURL,
+      extraHTTPHeaders: realApiEnabled && baseURL ? { origin: new URL(baseURL).origin, "x-rove-session-binding": binding } : {},
+    });
+    requestBindings.set(request, binding);
+    try {
+      if (realApiEnabled && process.env.ROVE_E2E_TOKEN_FILE) {
+        const token = (await readFile(process.env.ROVE_E2E_TOKEN_FILE, "utf8")).trim();
+        const login = await request.post("/api/auth/session", { headers: { authorization: `Bearer ${token}` } });
+        expect(login.status()).toBe(204);
+      }
+      await use(request);
+    } finally { await request.dispose(); }
+  },
+});
+test.use({ trace: "off" });
+test.beforeEach(async ({ context, request }) => {
+  if (realApiEnabled && process.env.ROVE_E2E_TOKEN_FILE) {
+    await context.addCookies((await request.storageState()).cookies);
+    await context.addInitScript((binding) => { sessionStorage.setItem("rove.browser-binding.v1", binding); }, requestBindings.get(request)!);
+  }
+});
 
 interface ProductPreferencesSnapshot {
   schema_version: number;

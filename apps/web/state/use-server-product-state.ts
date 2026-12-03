@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { AUTH_REQUIRED_EVENT } from "../platform/browser-auth";
 import { describeError } from "../api/run-controller";
 import {
   cacheServerConfirmedTheme,
@@ -56,7 +57,7 @@ import {
 export type ProductBootState =
   | { status: "loading" }
   | { status: "ready" }
-  | { status: "error"; error: string };
+  | { status: "error"; error: string; authenticationRequired?: boolean };
 
 const EMPTY_CATALOG: ProductCatalog = {
   workspaces: [],
@@ -304,9 +305,19 @@ export function useServerProductState() {
         return;
       }
       setConnection("error");
-      setBootState({ status: "error", error: describeError(error) });
+      setBootState({ status: "error", error: describeError(error), authenticationRequired: error instanceof ProductApiError && error.status === 401 });
     }
   }, [productClient]);
+
+  useEffect(() => {
+    const authenticate = () => {
+      ++bootGenerationRef.current;
+      setConnection("error");
+      setBootState({ status: "error", error: "Authentication required", authenticationRequired: true });
+    };
+    window.addEventListener(AUTH_REQUIRED_EVENT, authenticate);
+    return () => window.removeEventListener(AUTH_REQUIRED_EVENT, authenticate);
+  }, []);
 
   const loadSessionModelConfig = useCallback(
     async (sessionId: string | null) => {

@@ -3,6 +3,21 @@ import { defaultWorkspacePathPlaceholder } from "./path-placeholder";
 import type { CopyDictionary } from "./zh-CN";
 
 const enUS: CopyDictionary = {
+  apiAuth: {
+    required: "Sign-in required",
+    session: "Browser session",
+    signOut: "Sign out",
+    signOutFailed: "Could not sign out. Check the server connection and try again.",
+    title: "Connect to local Rove",
+    description: "Enter the API token to access your workspaces. Rove prints the token file location when it starts.",
+    token: "API token",
+    submit: "Connect",
+    connecting: "Verifying…",
+    invalid: "Could not verify the token. Check the token and server, then try again.",
+    storage: "Sign-in lasts up to 12 hours, or until the server restarts. Your API token is not saved in browser storage.",
+    insecure: "Use a loopback address or HTTPS to connect.",
+  },
+
   desktopProviders: {
     description: "Desktop keeps keys in Windows Credential Manager. Saved provider settings do not contain plain-text keys.",
     defaultSelection: "Using the default model provider settings.",

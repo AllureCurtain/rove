@@ -7,7 +7,7 @@ import {
 import { ProductApiError } from "../product/product-client";
 import {
   desktopTransport,
-  withDesktopAuthorization,
+  withApiAuthorization,
 } from "../platform/desktop-transport";
 import {
   parseCreateProductMcpServerRequest,
@@ -340,7 +340,7 @@ export function createSettingsPlatformClient(
     throw new Error("fetch is required to create a settings platform client");
   }
   const desktop = desktopTransport();
-  const fetchImpl = withDesktopAuthorization(
+  const fetchImpl = withApiAuthorization(
     baseFetch,
     options.apiToken ?? desktop?.token,
   );

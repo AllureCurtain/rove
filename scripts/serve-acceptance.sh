@@ -70,6 +70,8 @@ trap cleanup EXIT
 # Project Trust store, and the user config root that hosts the provider catalog
 # all stay under the scratch directory.
 env \
+    ROVE_API_TOKEN= \
+    ROVE_API_UNSAFE_REMOTE_WITHOUT_AUTH=false \
     ROVE_PROVIDER=fake \
     ROVE_MODEL=fake \
     ROVE_DATA_ROOT="$DATA_ROOT" \
@@ -99,9 +101,10 @@ echo "rove-api serving $WEB_DIST at http://$API_ADDR/"
 # The suite shares one product catalog and trust store; keep the browser
 # fan-out serial so assertions observe exactly one client's mutations.
 ( cd "$WEB_ROOT" && \
+    ROVE_E2E_TOKEN_FILE="$DATA_ROOT/api-token" \
     ROVE_REAL_API_E2E=1 \
     PLAYWRIGHT_BASE_URL="http://$API_ADDR" \
     ROVE_E2E_WORKERS=1 \
-    pnpm exec playwright test tests/e2e/real-api.spec.ts )
+    pnpm exec playwright test tests/e2e/real-api.spec.ts tests/e2e/auth-login.spec.ts )
 
 echo "serve-form acceptance passed: the hosted bundle drove the real API end to end"

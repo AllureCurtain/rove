@@ -1,5 +1,6 @@
 "use client";
 
+import { ApiLogin } from "./ApiLogin";
 import {
   Cross2Icon,
   DoubleArrowRightIcon,
@@ -537,13 +538,14 @@ function ServerProductApp({ draftStore }: {
       .slice(0, HOME_RECENT_SESSION_LIMIT);
   }, [server.catalog]);
 
-  const connectionLabel =
+  const authenticationRequired = server.bootState.status === "error" && server.bootState.authenticationRequired;
+  const connectionLabel = authenticationRequired ? t("apiAuth.required") :
     server.connection === "ok"
       ? t("connection.ok")
       : server.connection === "error"
         ? t("connection.error")
         : t("connection.checking");
-  const connectionTone =
+  const connectionTone = authenticationRequired ? "idle" :
     server.connection === "ok"
       ? "ok"
       : server.connection === "error"
@@ -2672,6 +2674,9 @@ function BootStateView({
   onRetry: () => void;
 }) {
   const { t } = useCopy();
+  if (state.status === "error" && state.authenticationRequired) {
+    return <ApiLogin onAuthenticated={onRetry} />;
+  }
   return (
     <main className="boot-state" role={state.status === "error" ? "alert" : "status"}>
       <h1>

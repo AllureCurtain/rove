@@ -12240,6 +12240,58 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/auth/session": {
+      "delete": {
+        "operationId": "delete_session",
+        "responses": {
+          "204": {
+            "description": "The current browser session was revoked"
+          },
+          "401": {
+            "description": "Invalid authentication"
+          }
+        },
+        "tags": [
+          "Authentication"
+        ]
+      },
+      "post": {
+        "operationId": "create_session",
+        "parameters": [
+          {
+            "description": "Client-generated 32-byte random binding, encoded as 64 hex characters; required with the session cookie on later requests",
+            "in": "header",
+            "name": "X-Rove-Session-Binding",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "A 12-hour HttpOnly browser session was created"
+          },
+          "401": {
+            "description": "Invalid bearer token"
+          },
+          "403": {
+            "description": "Same-origin HTTPS or loopback required"
+          },
+          "429": {
+            "description": "Browser session limit reached"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
     "/bench/runs": {
       "get": {
         "operationId": "list_bench_runs",

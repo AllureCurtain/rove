@@ -3,6 +3,7 @@
 import { CheckIcon, Cross2Icon, Pencil2Icon, TrashIcon } from "@radix-ui/react-icons";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 
+import { BrowserSessionSettings } from "./BrowserSessionSettings";
 import { useCopy } from "../copy/CopyProvider";
 import { LatestWinsGate } from "../lib/latest-wins";
 import { useUiSkin } from "../shell/ui-skin";
@@ -397,6 +398,7 @@ function GeneralSettings({
     <section className="settings-panel" aria-labelledby="general-settings-title">
       <h1 id="general-settings-title">{t("settings.sectionGeneral")}</h1>
       <p className="lede">{t("settings.generalLede")}</p>
+      <BrowserSessionSettings />
       <div className="settings-card">
         <h2>{t("settings.general.theme")}</h2>
         <div className="settings-segmented" role="group" aria-label={t("settings.general.theme")}>

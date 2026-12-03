@@ -31,10 +31,10 @@ Config options are authoritative in the environment layer of `apps/bootstrap/src
 | `ROVE_CONFIG_ROOT` | Location of the user provider catalog, default `~/.rove` |
 | `ROVE_PROJECT_TRUST_STORE` | Project Trust store path |
 | `ROVE_PROVIDER` / `ROVE_MODEL` | Provider and model for this process, e.g. `fake` |
-| `ROVE_API_BIND_ADDR` / `ROVE_API_TOKEN` | API bind address and bearer token; the Web proxy also reads `ROVE_API_TOKEN` |
+| `ROVE_API_BIND_ADDR` / `ROVE_API_TOKEN` | API bind address and optional operator bearer override; without a token the API generates `<data-root>/api-token`. The Web proxy also reads `ROVE_API_TOKEN` |
 | `ROVE_API_CORS_ORIGINS` / `ROVE_API_RATE_LIMIT_PER_MINUTE` | CORS allowlist and per-minute request cap |
-| `ROVE_API_UNSAFE_REMOTE_WITHOUT_AUTH` | Allow binding a non-loopback address without auth; only when the risk is understood |
-| `ROVE_WEB_API_BASE` | Upstream API address for the Web proxy |
+| `ROVE_API_UNSAFE_REMOTE_WITHOUT_AUTH` | Allow binding a non-loopback address without auth; never disables loopback authentication |
+| `ROVE_API_BASE` | Upstream API address for the Web proxy |
 | `ROVE_WEB_DIST` | Web bundle directory for `rove-api` to serve (same effect as `--web-dist`) |
 | `ROVE_MCP_CONFIG` | Explicit MCP catalog file |
 | `ROVE_DISABLE_NATIVE_FOLDER_PICKER` | Disable the native folder picker, for headless environments |
@@ -82,6 +82,8 @@ Timeout, cancellation, dropped futures and normal exit clean up ordinary Unix pr
 | Fix MSVC linker env | In PowerShell, `. scripts/msvc-env.ps1` first, then run cargo (use when cargo reports missing `link.exe` or link failures) |
 
 On macOS, SQLite's no-follow guard rejects the system `/var` temporary-directory alias. For the full test suite, use a canonical temporary directory, for example `TMPDIR=/private/tmp cargo test --workspace`; keep the no-follow protection enabled. The external-commit guard tests exercise this boundary.
+
+For hosted Web or `pnpm dev` without `ROVE_API_TOKEN`, paste the generated private token into the login form. The Next.js proxy must remain loopback-only. Script clients can read the file into their credential header, or set a random process-only `ROVE_API_TOKEN` for their isolated host and clients. Never print credentials or put them in URLs, fixtures or shell command arguments. The integration runners generate an ephemeral process token when none is supplied; hosted acceptance instead tests the generated-token login. `ROVE_E2E_TOKEN_FILE` is a test-only path used by hosted Playwright; auth tests disable trace capture to avoid storing credentials in artifacts.
 
 API hosts acquire `.rove-api.lock` in the ProductStore directory before recovery. Do not remove this file while a host is running: the OS-held file handle, not the file's existence or a PID, determines ownership. Use independent data roots for concurrent instances. Library callers handle the fallible `ApiState` constructor, await `shutdown()`, and drop all state/router clones before reopening. Restart tests must stop the prior runtime; constructing a second state over a live host is now correctly refused.
 

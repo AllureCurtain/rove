@@ -1,3 +1,4 @@
+import { browserSessionBinding } from "../platform/browser-auth";
 import type {
   ApprovalDecision,
   BenchRunDetail,
@@ -19,7 +20,7 @@ import type {
 } from "./rove-types";
 import {
   desktopTransport,
-  withDesktopAuthorization,
+  withApiAuthorization,
 } from "../platform/desktop-transport";
 
 const API_PREFIX = "/api";
@@ -42,7 +43,7 @@ export function apiUrl(path: string): string {
 
 export function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const desktop = desktopTransport();
-  const fetchImpl = withDesktopAuthorization(globalThis.fetch, desktop?.token);
+  const fetchImpl = withApiAuthorization(globalThis.fetch, desktop?.token);
   return init === undefined ? fetchImpl(input) : fetchImpl(input, init);
 }
 
@@ -250,10 +251,21 @@ export type { ProductEvent, ProductEventKind } from "./rove-types";
 
 function openEventStream(url: string): EventSource {
   const desktop = desktopTransport();
-  if (!desktop) {
-    return new EventSource(url);
+  if (desktop) return new AuthorizedEventSource(url, desktop.token) as unknown as EventSource;
+  if (browserSessionBinding()) {
+    return new AuthorizedEventSource(new URL(url, window.location.href).toString(), undefined) as unknown as EventSource;
   }
-  return new AuthorizedEventSource(url, desktop.token) as unknown as EventSource;
+  const stream = new EventSource(url);
+  let checkingAuthentication = false;
+  stream.addEventListener("error", () => {
+    if (checkingAuthentication) return;
+    checkingAuthentication = true;
+    void apiFetch(apiUrl("/product/preferences"))
+      .then((response) => { if (response.status === 401) stream.close(); })
+      .catch(() => {})
+      .finally(() => { checkingAuthentication = false; });
+  });
+  return stream;
 }
 
 // ─── Benchmark API ─────────────────────────────────────────────────────────
@@ -337,7 +349,7 @@ class AuthorizedEventSource extends EventTarget {
 
   constructor(
     private readonly streamUrl: string,
-    private readonly token: string,
+    private readonly token: string | undefined,
   ) {
     super();
     void this.connect();
@@ -355,7 +367,7 @@ class AuthorizedEventSource extends EventTarget {
         if (this.lastEventId) {
           url.searchParams.set("after", this.lastEventId);
         }
-        const response = await withDesktopAuthorization(globalThis.fetch, this.token)(url, {
+        const response = await withApiAuthorization(globalThis.fetch, this.token)(url, {
           headers: { accept: "text/event-stream" },
           cache: "no-store",
           signal: this.controller.signal,
