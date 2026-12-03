@@ -1083,6 +1083,42 @@ fn engine_with_workspace_agent(workspace: Workspace, model: Box<dyn ModelClient>
 }
 
 #[tokio::test]
+async fn credential_in_agent_instructions_refuses_run_before_model_or_tool_execution() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let workspace = Workspace::detect(tmp.path()).unwrap();
+    write_agent_definition_fixture(&workspace.root);
+    let canary = "agent-admission-credential-canary-20261203";
+    std::fs::write(workspace.root.join("agents/ops/instructions.md"), canary).unwrap();
+    assert!(rove_foundation::secrets::registry().register_value(canary));
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let engine = engine_with_workspace_agent(
+        workspace,
+        Box::new(CapturingFakeModelClient::new(
+            vec!["must not be called".to_owned()],
+            captured.clone(),
+        )),
+    );
+    let events = collect_events(&engine, "diagnose rollback").await;
+    assert!(captured.lock().unwrap().is_empty());
+    assert!(events.iter().any(|event| matches!(event,
+        StreamEvent::ModelStatus { status, message }
+        if status == "agent_activation_failed" && message.contains("agent_snapshot_contains_credential")
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        StreamEvent::RunCompleted {
+            reason: TerminationReason::Error,
+            ..
+        }
+    )));
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        StreamEvent::ToolCallStarted { .. } | StreamEvent::AgentProfileActivated { .. }
+    )));
+    assert!(!serde_json::to_string(&events).unwrap().contains(canary));
+}
+
+#[tokio::test]
 async fn agent_profile_identity_is_consistent_across_trace_state_checkpoint_and_report() {
     let tmp = tempfile::TempDir::new().unwrap();
     let workspace = Workspace::detect(tmp.path()).unwrap();

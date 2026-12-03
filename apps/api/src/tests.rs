@@ -720,6 +720,204 @@ async fn test_job_record(temp_dir: &tempfile::TempDir) -> (ApiState, Arc<JobReco
 }
 
 #[tokio::test]
+async fn artifact_failure_closes_live_and_replayed_streams_without_success() {
+    use axum::response::IntoResponse;
+
+    for blocked in ["task_state.json", "report.json", "recovered_trace"] {
+        let temp = tempfile::tempdir().unwrap();
+        let (state, record, _) = test_job_record(&temp).await;
+        let store = state_store_for_record(&record);
+        let run = store
+            .start_run(record.session_id, record.job_id, record.run_id)
+            .unwrap();
+        if blocked == "recovered_trace" {
+            let trace = &run.trace_writer;
+            let original = trace.path().with_extension("before");
+            std::fs::rename(trace.path(), &original).unwrap();
+            std::fs::create_dir(trace.path()).unwrap();
+            assert!(
+                trace
+                    .append_history(&rove_core::history::HistoryItem::Message(
+                        rove_models::Message::assistant("lost history"),
+                    ))
+                    .is_err()
+            );
+            std::fs::remove_dir(trace.path()).unwrap();
+            std::fs::rename(original, trace.path()).unwrap();
+        } else {
+            std::fs::create_dir(run.run_dir.join(blocked)).unwrap();
+        }
+        let engine = build_engine(EngineOptions {
+            model: Box::new(FakeModelClient::new("ready".to_owned())),
+            workspace: &record.workspace,
+            config: &record.config,
+            max_steps: 1,
+            agent_selector: None,
+            approval_policy: ApprovalPolicy::Auto,
+            input_provider: None,
+            approval_provider: None,
+            environment: None,
+            run_model_snapshot: None,
+        })
+        .await
+        .unwrap();
+        let live = job_events(
+            State(state.clone()),
+            Path(record.job_id),
+            Query(JobEventsQuery { after: None }),
+            HeaderMap::new(),
+        )
+        .await
+        .unwrap()
+        .into_response();
+        let reader =
+            tokio::spawn(async move { axum::body::to_bytes(live.into_body(), usize::MAX).await });
+        start_job_supervisor(
+            state.clone(),
+            JobLaunch {
+                record: Arc::clone(&record),
+                engine,
+                run,
+                product_turn: None,
+                startup_events: Vec::new(),
+            },
+        )
+        .await;
+        wait_for_job_completion(&record).await;
+        let body = tokio::time::timeout(Duration::from_secs(5), reader)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            body.is_err(),
+            "failed persistence must interrupt the SSE transport: {blocked}"
+        );
+        assert_eq!(job_state_response(&record).await.status, RunStatus::Error);
+        let (replay, status) = persisted_or_live_events(&state, &record, 0).await.unwrap();
+        assert_eq!(status, RunStatus::Error);
+        assert!(
+            !replay
+                .iter()
+                .any(|stored| matches!(stored.event, StreamEvent::RunCompleted { .. }))
+        );
+        let persisted = persisted_job_state_response(&state, record.job_id)
+            .await
+            .unwrap();
+        assert_eq!(persisted.status, RunStatus::Error);
+        assert!(
+            !persisted
+                .events
+                .iter()
+                .any(|stored| matches!(stored.event, StreamEvent::RunCompleted { .. }))
+        );
+        let terminal_count = store
+            .index
+            .event_records(record.run_id)
+            .unwrap()
+            .iter()
+            .filter(|stored| stored.event_name == "run_completed")
+            .count();
+        assert_eq!(
+            terminal_count, 1,
+            "the engine's terminal fact must remain unique"
+        );
+    }
+}
+
+#[tokio::test]
+async fn repair_cannot_publish_success_from_missing_or_damaged_trace() {
+    for damage in ["missing", "corrupt_record", "missing_record"] {
+        let temp = tempfile::tempdir().unwrap();
+        let (state, record, _) = test_job_record(&temp).await;
+        let store = state_store_for_record(&record);
+        let run = store
+            .start_run(record.session_id, record.job_id, record.run_id)
+            .unwrap();
+        let trace_path = run.trace_writer.path().to_owned();
+        let engine = build_engine(EngineOptions {
+            model: Box::new(FakeModelClient::new("ready".to_owned())),
+            workspace: &record.workspace,
+            config: &record.config,
+            max_steps: 1,
+            agent_selector: None,
+            approval_policy: ApprovalPolicy::Auto,
+            input_provider: None,
+            approval_provider: None,
+            environment: None,
+            run_model_snapshot: None,
+        })
+        .await
+        .unwrap();
+        start_job_supervisor(
+            state.clone(),
+            JobLaunch {
+                record: Arc::clone(&record),
+                engine,
+                run,
+                product_turn: None,
+                startup_events: Vec::new(),
+            },
+        )
+        .await;
+        wait_for_job_completion(&record).await;
+        assert_eq!(job_state_response(&record).await.status, RunStatus::Done);
+        let original = std::fs::read_to_string(&trace_path).unwrap();
+        if damage == "missing" {
+            std::fs::remove_file(&trace_path).unwrap();
+        } else {
+            let mut lines: Vec<_> = original.lines().map(str::to_owned).collect();
+            let at = lines
+                .iter()
+                .position(|line| line.contains("\"type\":\"llm_chunk\""))
+                .unwrap();
+            if damage == "missing_record" {
+                lines.remove(at);
+            } else {
+                lines[at] = "{broken".to_owned();
+            }
+            std::fs::write(&trace_path, lines.join("\n") + "\n").unwrap();
+        }
+        for path in [
+            store.index.path().to_owned(),
+            store.index.path().with_extension("sqlite-wal"),
+            store.index.path().with_extension("sqlite-shm"),
+        ] {
+            match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("{error}"),
+            }
+        }
+        store.repair_index().await.unwrap();
+        let historical = persisted_job_state_response(&state, record.job_id)
+            .await
+            .unwrap();
+        assert_eq!(historical.status, RunStatus::Error, "{damage}");
+        assert!(
+            !historical
+                .events
+                .iter()
+                .any(|event| matches!(event.event, StreamEvent::RunCompleted { .. })),
+            "{damage}"
+        );
+        let runs = list_runs(State(state.clone()), Query(RunsQuery { limit: Some(50) }))
+            .await
+            .unwrap();
+        assert_eq!(runs.0.runs[0].status, RunStatus::Error, "{damage}");
+        std::fs::write(&trace_path, &original).unwrap();
+        store.repair_index().await.unwrap();
+        let restored = persisted_job_state_response(&state, record.job_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            restored.status,
+            RunStatus::Done,
+            "complete evidence must remain repairable"
+        );
+    }
+}
+
+#[tokio::test]
 async fn replay_snapshot_keeps_terminal_status_and_event_consistent() {
     let temp_dir = tempfile::TempDir::new().unwrap();
     let (state, record, _) = test_job_record(&temp_dir).await;

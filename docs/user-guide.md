@@ -120,6 +120,8 @@ At fire time the task's prompt lands in the session exactly like a queued follow
 - Run records, memory, and session data live in the user data directory: `%LOCALAPPDATA%\rove` on Windows; `rove state paths` shows the resolved locations.
 - Data from older versions that sat in the project's `.rove/` can be preview-migrated with `rove state migrate`, then applied with `--apply`.
 
+If a run cannot save its recovery state or report, the terminal reports failure and the browser marks it for attention. An ended event connection alone does not mean the run succeeded. Missing or stale final records appear as partial history; inspect the remaining evidence before retrying an operation that may already have changed files. Known credentials are removed from saved recovery state as well as exports. Agent instructions containing a registered credential must be corrected before a run can start.
+
 ## Current limitations
 
 - Local single user only: no accounts, cloud sync, or billing.

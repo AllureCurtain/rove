@@ -43,6 +43,7 @@ pub struct ReverseJsonlScanner<R> {
     record_reversed: Vec<u8>,
     max_record_bytes: Option<usize>,
     discarding_oversized_record: bool,
+    skipped_oversized_record: bool,
 }
 
 impl<R> ReverseJsonlScanner<R>
@@ -75,6 +76,7 @@ where
             record_reversed: Vec::new(),
             max_record_bytes: None,
             discarding_oversized_record: false,
+            skipped_oversized_record: false,
         })
     }
 
@@ -85,6 +87,11 @@ where
     pub fn with_max_record_bytes(mut self, max_record_bytes: usize) -> Self {
         self.max_record_bytes = Some(max_record_bytes);
         self
+    }
+
+    /// Whether any record exceeded the buffer ceiling during this scan.
+    pub fn has_skipped_oversized_record(&self) -> bool {
+        self.skipped_oversized_record
     }
 
     /// Take the next non-blank record, walking towards the start of the stream.
@@ -162,6 +169,7 @@ where
         {
             self.record_reversed.clear();
             self.discarding_oversized_record = true;
+            self.skipped_oversized_record = true;
             return;
         }
         // Bytes arrive back-to-front, so the buffer is kept reversed and
@@ -277,6 +285,7 @@ mod tests {
         }
         // The oversized middle record is gone; its neighbours are intact.
         assert_eq!(parsed(&seen), vec![3, 1]);
+        assert!(scanner.has_skipped_oversized_record());
     }
 
     #[test]

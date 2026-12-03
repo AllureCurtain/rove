@@ -252,11 +252,12 @@ pub(crate) fn job_state_from_events(
 
 pub(crate) async fn job_state_response(record: &JobRecord) -> JobStateResponse {
     let events = record.events.lock().await.clone();
+    let status = record.status.lock().await.clone();
     job_state_from_events(
         record.job_id,
         record.run_id,
         record.resumed_from_run_id,
-        record.status.lock().await.clone(),
+        status,
         events,
         PendingResponses {
             approvals: pending_approvals_response(record).await,
@@ -281,11 +282,23 @@ pub(crate) async fn persisted_job_state_response(
         .run_id
         .ok_or_else(|| ApiError::not_found("job run not found"))?;
     let events = persisted_events_for_run(&state_store, run_id, 0).await?;
+    let mut status = run_status_from_index(&job.status);
+    if !events
+        .iter()
+        .any(|stored| matches!(&stored.event, StreamEvent::RunCompleted { .. }))
+        && (status == RunStatus::Done
+            || load_persisted_terminal_event(&state_store.index, run_id)
+                .await
+                .map_err(ApiError::internal)?
+                .is_some())
+    {
+        status = RunStatus::Error;
+    }
     Ok(job_state_from_events(
         job.job_id,
         run_id,
         None,
-        run_status_from_index(&job.status),
+        status,
         events,
         PendingResponses::default(),
     ))
@@ -343,7 +356,7 @@ pub(crate) async fn persisted_events_for_run(
         .event_records_async(run_id)
         .await
         .map_err(ApiError::internal)?;
-    records
+    let mut events = records
         .into_iter()
         .filter(|record| record.seq > after)
         .map(|record| {
@@ -354,7 +367,23 @@ pub(crate) async fn persisted_events_for_run(
                 event,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, ApiError>>()?;
+    if let Some(terminal) = events
+        .iter()
+        .find(|stored| matches!(&stored.event, StreamEvent::RunCompleted { .. }))
+    {
+        let run = load_runtime_run_record(&state_store.index, run_id)
+            .await
+            .map_err(ApiError::internal)?;
+        let durable = match run {
+            Some(run) => runtime_run_terminal_is_durable(state_store, &run, &terminal.event).await,
+            None => false,
+        };
+        if !durable {
+            events.retain(|stored| !matches!(&stored.event, StreamEvent::RunCompleted { .. }));
+        }
+    }
+    Ok(events)
 }
 
 pub(crate) async fn append_job_event(record: &JobRecord, event: StreamEvent) -> JobStreamEvent {

@@ -165,7 +165,7 @@ pub(crate) async fn job_events(
     Path(job_id): Path<JobId>,
     Query(query): Query<JobEventsQuery>,
     headers: HeaderMap,
-) -> Result<Sse<impl Stream<Item = Result<Event, std::convert::Infallible>>>, ApiError> {
+) -> Result<Sse<impl Stream<Item = Result<Event, std::io::Error>>>, ApiError> {
     let after = query
         .after
         .or(parse_last_event_id(&headers)?)
@@ -182,12 +182,49 @@ pub(crate) async fn job_events(
 
     let live_rx = record.tx.subscribe();
     let (existing, status) = persisted_or_live_events(&state, &record, after).await?;
-    let stream = replay_and_live_job_event_stream(existing, status, live_rx, after)
-        .filter_map(|event| futures::future::ready(sse_event(event).ok()))
-        .map(Ok)
-        .boxed();
+    let events = replay_and_live_job_event_stream(existing, status, live_rx, after);
+    let stream = live_job_sse_stream(events, record);
 
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+fn live_job_sse_stream(
+    events: futures::stream::BoxStream<'static, JobStreamEvent>,
+    record: Arc<JobRecord>,
+) -> futures::stream::BoxStream<'static, Result<Event, std::io::Error>> {
+    futures::stream::unfold((events, record, false, false), |(mut events, record, mut settled, failed)| async move {
+        if failed {
+            return None;
+        }
+        loop {
+            tokio::select! {
+                biased;
+                event = events.next() => {
+                    match event {
+                        Some(event) => {
+                            if let Ok(frame) = sse_event(event) {
+                                return Some((Ok(frame), (events, record, settled, false)));
+                            }
+                        }
+                        None => {
+                            let published = record.events.lock().await.iter().any(|stored| matches!(&stored.event, StreamEvent::RunCompleted { .. }));
+                            if !published && *record.completion.borrow() {
+                                return Some((Err(std::io::Error::other("run artifacts could not be persisted")), (events, record, settled, true)));
+                            }
+                            return None;
+                        }
+                    }
+                }
+                () = wait_for_job_completion(&record), if !settled => {
+                    settled = true;
+                    let published = record.events.lock().await.iter().any(|stored| matches!(&stored.event, StreamEvent::RunCompleted { .. }));
+                    if !published {
+                        return Some((Err(std::io::Error::other("run artifacts could not be persisted")), (events, record, settled, true)));
+                    }
+                }
+            }
+        }
+    }).boxed()
 }
 
 pub(crate) fn replay_and_live_job_event_stream(
@@ -558,19 +595,37 @@ pub(crate) async fn list_runs(
         .list_run_records_async(query.limit.unwrap_or(50))
         .await
         .map_err(ApiError::internal)?;
-    Ok(Json(ListRunsResponse {
-        runs: records
-            .into_iter()
-            .map(|record| RunSummaryResponse {
-                run_id: record.run_id,
-                session_id: record.session_id,
-                job_id: record.job_id,
-                status: run_status_from_index(&record.status),
-                last_event_seq: record.last_event_seq,
-                has_report: record.report_path.is_some(),
-            })
-            .collect(),
-    }))
+    let mut runs = Vec::with_capacity(records.len());
+    for record in records {
+        let mut status = run_status_from_index(&record.status);
+        let terminal = load_persisted_terminal_event(&state_store.index, record.run_id)
+            .await
+            .map_err(ApiError::internal)?;
+        let incomplete = match terminal {
+            Some(terminal) => {
+                !runtime_run_terminal_is_durable(&state_store, &record, &terminal).await
+            }
+            None => status == RunStatus::Done,
+        };
+        if incomplete {
+            status = RunStatus::Error;
+        }
+        let has_report = match &record.report_path {
+            Some(path) => tokio::fs::metadata(path)
+                .await
+                .is_ok_and(|metadata| metadata.is_file()),
+            None => false,
+        };
+        runs.push(RunSummaryResponse {
+            run_id: record.run_id,
+            session_id: record.session_id,
+            job_id: record.job_id,
+            status,
+            last_event_seq: record.last_event_seq,
+            has_report,
+        });
+    }
+    Ok(Json(ListRunsResponse { runs }))
 }
 
 #[utoipa::path(

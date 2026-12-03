@@ -1,3 +1,5 @@
+//! Benchmark execution through the shared runtime.
+
 use std::path::Path;
 
 use futures::StreamExt;
@@ -423,12 +425,12 @@ async fn run_task_with_cancel_resume(
             }
             _ => {}
         }
-        if matches!(event, StreamEvent::RunCompleted { .. }) {
-            break;
-        }
+    }
+    if tw1.has_failed() {
+        return Err(std::io::Error::other("Run trace could not be persisted"));
     }
     rec1.finalize(&state_store, workspace, engine1.model_id(), &run_dir_1)
-        .await;
+        .await?;
 
     let saved = match state_store.load_task_state(run_id_1).await {
         Ok(state) => state,
@@ -501,13 +503,15 @@ async fn run_task_with_cancel_resume(
             } => {
                 reason = event_reason.clone();
                 output = event_output.clone();
-                break;
             }
             _ => {}
         }
     }
+    if tw2.has_failed() {
+        return Err(std::io::Error::other("Run trace could not be persisted"));
+    }
     rec2.finalize(&state_store, workspace, engine2.model_id(), rd2)
-        .await;
+        .await?;
     total_steps += llm_count;
     total_tc += run1_tc;
     total_tf += run1_tf;
@@ -613,7 +617,8 @@ async fn run_engine_collect_output(
         req.resume_state.as_ref(),
         Some(engine.runtime_identity()),
     );
-    let mut stream = std::pin::pin!(engine.run_with_cancel(req, Some(trace_writer), cancel_token));
+    let mut stream =
+        std::pin::pin!(engine.run_with_cancel(req, Some(trace_writer.clone()), cancel_token));
     recorder.set_runtime_identity(stream.runtime_identity().clone());
     recorder.set_agent_profile(stream.agent_profile().cloned());
     let mut reason = TerminationReason::Error;
@@ -634,14 +639,19 @@ async fn run_engine_collect_output(
             } => {
                 reason = event_reason.clone();
                 output = event_output.clone();
-                break;
             }
             _ => {}
         }
     }
-    recorder
-        .finalize(state_store, engine.workspace(), engine.model_id(), &run_dir)
-        .await;
+    if trace_writer.has_failed()
+        || recorder
+            .finalize(state_store, engine.workspace(), engine.model_id(), &run_dir)
+            .await
+            .is_err()
+    {
+        reason = TerminationReason::Error;
+        output = Some("Run artifacts could not be persisted".to_owned());
+    }
     (reason, output, steps, tool_calls, tool_failures)
 }
 

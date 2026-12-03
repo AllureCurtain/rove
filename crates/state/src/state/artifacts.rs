@@ -670,16 +670,16 @@ impl RunArtifactRecorder {
         workspace: &Workspace,
         model_id: &str,
         run_dir: &Path,
-    ) {
+    ) -> std::io::Result<()> {
         if self.summary.is_none() {
             self.summary = self
                 .final_output
                 .as_ref()
                 .map(|output| truncate_summary(output));
         }
-        self.write_snapshot(state_store).await;
+        self.persist_snapshot(state_store).await?;
         self.write_report(state_store, workspace, model_id, run_dir)
-            .await;
+            .await
     }
 
     fn record_message_delivery(&mut self, id: &str, status: &str, reason: Option<String>) {
@@ -702,6 +702,12 @@ impl RunArtifactRecorder {
     }
 
     async fn write_snapshot(&self, state_store: &StateStore) {
+        if let Err(error) = self.persist_snapshot(state_store).await {
+            tracing::warn!(kind = ?error.kind(), "failed to persist task snapshot");
+        }
+    }
+
+    async fn persist_snapshot(&self, state_store: &StateStore) -> std::io::Result<()> {
         let history = self
             .session
             .messages_for_compatibility_artifact()
@@ -725,9 +731,7 @@ impl RunArtifactRecorder {
             step_ledger: self.step_ledger.clone(),
             execution_lifecycle: self.execution_lifecycle.clone(),
         };
-        if let Err(err) = state_store.write_task_state(&state).await {
-            tracing::warn!("Failed to write task_state.json: {}", err);
-        }
+        state_store.write_task_state(&state).await
     }
 
     async fn refresh_last_event_seq(&mut self, state_store: &StateStore) {
@@ -748,7 +752,7 @@ impl RunArtifactRecorder {
         workspace: &Workspace,
         model_id: &str,
         run_dir: &Path,
-    ) {
+    ) -> std::io::Result<()> {
         let mut report = RunReport::new(
             self.session_id,
             self.job_id,
@@ -790,24 +794,15 @@ impl RunArtifactRecorder {
         report.message_deliveries = self.message_deliveries.clone();
         report.output = self.final_output.clone();
 
-        match write_report(run_dir, &report) {
-            Ok(path) => {
-                if let Err(err) = state_store
-                    .record_report(
-                        self.run_id,
-                        path,
-                        report.status.clone(),
-                        termination_reason_label(&report.termination_reason).to_string(),
-                    )
-                    .await
-                {
-                    tracing::warn!("Failed to index report.json: {}", err);
-                }
-            }
-            Err(err) => {
-                tracing::warn!("Failed to write report.json: {}", err);
-            }
-        }
+        let path = write_report(run_dir, &report)?;
+        state_store
+            .record_report(
+                self.run_id,
+                path,
+                report.status.clone(),
+                termination_reason_label(&report.termination_reason).to_owned(),
+            )
+            .await
     }
 
     fn prompt_checkpoint(&self) -> PromptCheckpoint {
@@ -1098,7 +1093,8 @@ mod tests {
         let run_dir = tmp.path().join("report-run");
         recorder
             .finalize(&state_store, &workspace, "gpt-4.1-mini", &run_dir)
-            .await;
+            .await
+            .unwrap();
         let report_json = tokio::fs::read_to_string(run_dir.join("report.json"))
             .await
             .unwrap();
@@ -1151,7 +1147,8 @@ mod tests {
         let run_dir = tmp.path().join("tool-report-run");
         recorder
             .finalize(&state_store, &workspace, "fake", &run_dir)
-            .await;
+            .await
+            .unwrap();
         let report_json = tokio::fs::read_to_string(run_dir.join("report.json"))
             .await
             .unwrap();

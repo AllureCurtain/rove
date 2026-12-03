@@ -1872,11 +1872,8 @@ async fn product_known_credentials_are_redacted_on_every_structured_emitting_sur
         "the file preview lost its surrounding content: {text}"
     );
 
-    // 10. `task_state.json` as a downloadable system artifact. It is the one
-    //     durable artifact that is deliberately written *raw* — a resumed run
-    //     needs the original values — so the download is its only redaction
-    //     boundary. The raw file is read first: absence of the credential in the
-    //     response only means something if the file really carries it.
+    // Both the durable recovery snapshot and its downloadable copy must be
+    // sanitized; resumability is covered separately with credential-free state.
     let manifest = get_response(&app, &format!("/product/sessions/{session_id}/artifacts")).await;
     assert_eq!(manifest.status(), StatusCode::OK);
     let manifest: serde_json::Value = decode_json(manifest).await;
@@ -1892,8 +1889,8 @@ async fn product_known_credentials_are_redacted_on_every_structured_emitting_sur
 
     let raw_state = std::fs::read_to_string(run_dir.join("task_state.json")).unwrap();
     assert!(
-        raw_state.contains(canary),
-        "the durable snapshot must stay raw for resume: {raw_state}"
+        !raw_state.contains(canary),
+        "the durable snapshot must redact known credentials"
     );
 
     let download = get_response(
@@ -1978,6 +1975,11 @@ async fn product_known_credentials_are_redacted_on_every_structured_emitting_sur
         "keep-file-preview-head authority-file-preview-canary-6e2b90 keep-file-preview-tail\n",
         "the byte transport must stay a byte transport"
     );
+
+    // Reintroduce a legacy snapshot to exercise read-time redaction independently
+    // of the current writer's sanitized bytes.
+    let raw_state = raw_state.replace(rove_foundation::secrets::KNOWN_SECRET_MARKER, canary);
+    std::fs::write(run_dir.join("task_state.json"), &raw_state).unwrap();
 
     // 13. The artifact *content* route is the second serving path for the same
     //     three run-state artifacts, and it takes a caller-chosen `Range`. The
@@ -11676,7 +11678,9 @@ async fn api_lists_completed_runs_after_job_finishes() {
 async fn api_lists_step_limited_tool_runs_as_done_not_interrupted() {
     let tmp = tempfile::TempDir::new().unwrap();
     let workspace = Workspace::detect(tmp.path()).unwrap();
-    let app = router(ApiState::new(workspace, test_config()).unwrap());
+    let mut config = test_config();
+    config.runtime.execution.max_model_turns_per_step = Some(2);
+    let app = router(ApiState::new(workspace, config).unwrap());
 
     let create = app
         .clone()
@@ -13583,6 +13587,7 @@ async fn product_mcp_crud_is_workspace_scoped_secret_free_and_used_by_product_jo
     let folder_a = tempfile::TempDir::new().unwrap();
     let folder_b = tempfile::TempDir::new().unwrap();
     let mut config = test_config();
+    config.runtime.execution.max_model_turns_per_step = Some(2);
     config.state.state_dir = "api-state".into();
     let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
     let workspace_a = create_product_workspace(&app, folder_a.path()).await;
@@ -16528,6 +16533,51 @@ fn insert_durable_event_row(
         )
         .unwrap();
     assert_eq!(advanced, 1, "the fixture run is unknown to the event index");
+    sync_fixture_checkpoint(&connection, &run_id);
+    sync_fixture_trace(&connection, &run_id);
+}
+
+fn sync_fixture_trace(connection: &rusqlite::Connection, run_id: &str) {
+    let path: String = connection
+        .query_row(
+            "SELECT trace_path FROM runs WHERE run_id = ?1",
+            [run_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut statement = connection
+        .prepare("SELECT seq, event_json FROM events WHERE run_id = ?1 ORDER BY seq")
+        .unwrap();
+    let rows = statement
+        .query_map([run_id], |row| {
+            Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?))
+        })
+        .unwrap();
+    let mut lines = String::new();
+    for row in rows {
+        let (seq, event) = row.unwrap();
+        let event: serde_json::Value = serde_json::from_str(&event).unwrap();
+        lines.push_str(
+            &serde_json::json!({"ts": "2026-12-03T00:00:00Z", "seq": seq, "event": event})
+                .to_string(),
+        );
+        lines.push('\n');
+    }
+    std::fs::write(path, lines).unwrap();
+}
+
+fn sync_fixture_checkpoint(connection: &rusqlite::Connection, run_id: &str) {
+    let (path, seq): (String, u64) = connection
+        .query_row(
+            "SELECT task_state_path, last_event_seq FROM runs WHERE run_id = ?1",
+            [run_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let mut state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    state["checkpoint"]["last_event_seq"] = serde_json::json!(seq);
+    std::fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
 }
 
 /// Advance one run's durable high-water mark without indexing a row for it.
@@ -16545,6 +16595,7 @@ fn advance_durable_high_water(index_path: &Path, run_id: RunId, by: u64) {
         )
         .unwrap();
     assert_eq!(advanced, 1, "the fixture run is unknown to the event index");
+    sync_fixture_checkpoint(&connection, &run_id.to_string());
 }
 
 /// The JSON of one existing durable row of `event_name` for a run.
@@ -16594,6 +16645,8 @@ fn replace_run_log(index_path: &Path, run_id: RunId, rows: &[(&str, String)]) {
         )
         .unwrap();
     assert_eq!(updated, 1, "the fixture run is unknown to the event index");
+    sync_fixture_checkpoint(&connection, &run_id);
+    sync_fixture_trace(&connection, &run_id);
 }
 
 /// Rewrite one run's durable log to a single decodable row at `seq` 1.
@@ -17408,6 +17461,59 @@ struct CompactionFixture {
     workspace_id: String,
     session_id: String,
     run_id: Option<RunId>,
+}
+
+#[tokio::test]
+async fn product_transcript_refuses_success_when_terminal_artifacts_are_missing_or_stale() {
+    for damaged in [
+        "task_state.json",
+        "report.json",
+        "checkpoint",
+        "trace.jsonl",
+        "missing_record",
+        "corrupt_record",
+    ] {
+        let fixture = CompactionFixture::start("Terminal durability", Some("hello")).await;
+        let run_id = fixture.run_id.unwrap();
+        if damaged == "checkpoint" {
+            let mut state = fixture.task_state(run_id).await;
+            state.checkpoint.as_mut().unwrap().last_event_seq = Some(1);
+            fixture.store().write_task_state(&state).await.unwrap();
+        } else if damaged.ends_with("record") {
+            let trace = fixture.run_dir(run_id).join("trace.jsonl");
+            let raw = std::fs::read_to_string(&trace).unwrap();
+            let mut lines: Vec<_> = raw.lines().map(str::to_owned).collect();
+            let at = lines
+                .iter()
+                .position(|line| line.contains("\"type\":\"llm_chunk\""))
+                .unwrap();
+            if damaged == "missing_record" {
+                lines.remove(at);
+            } else {
+                lines[at] = "{broken".to_owned();
+            }
+            std::fs::write(trace, lines.join("\n") + "\n").unwrap();
+        } else {
+            std::fs::remove_file(fixture.run_dir(run_id).join(damaged)).unwrap();
+        }
+        let response = get_response(
+            &fixture.app,
+            &format!("/product/sessions/{}/transcript", fixture.session_id),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value = decode_json(response).await;
+        assert_eq!(body["status"], "partial", "{damaged}: {body}");
+        let segment = &body["segments"][0];
+        assert_eq!(segment["run_status"], "error", "{damaged}: {segment}");
+        assert!(
+            !segment["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| event["event"]["type"] == "run_completed")
+        );
+    }
 }
 
 impl CompactionFixture {

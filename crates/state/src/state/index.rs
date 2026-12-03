@@ -2370,7 +2370,8 @@ impl StateIndex {
         status: &str,
         termination_reason: &str,
     ) -> std::io::Result<()> {
-        let conn = self.connect()?;
+        let mut connection = self.connect()?;
+        let conn = connection.transaction().map_err(io_other)?;
         let now = now_rfc3339();
         let run_status = match status {
             "success" => "done",
@@ -2421,7 +2422,7 @@ impl StateIndex {
             params![run_id.to_string(), run_status, now],
         )
         .map_err(io_other)?;
-        Ok(())
+        conn.commit().map_err(io_other)
     }
 
     fn connect(&self) -> std::io::Result<Connection> {
@@ -3437,6 +3438,29 @@ mod tests {
         let job = index.job_record(job_id).unwrap().unwrap();
         assert_eq!(job.run_id, Some(second_run_id));
         assert_eq!(job.message.as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn report_index_failure_rolls_back_all_terminal_projections() {
+        let (temp, index, _, job_id, run_id) = indexed_run();
+        let before = index.job_record(job_id).unwrap().unwrap().status;
+        let connection = index.connect().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TRIGGER fail_job_terminal BEFORE UPDATE OF status ON jobs
+             BEGIN SELECT RAISE(ABORT, 'terminal fault fixture'); END;",
+            )
+            .unwrap();
+        assert!(
+            index
+                .record_report(run_id, &temp.path().join("report.json"), "success", "final")
+                .is_err()
+        );
+        assert!(index.report_record(run_id).unwrap().is_none());
+        let run = index.run_record(run_id).unwrap().unwrap();
+        assert!(run.report_path.is_none());
+        assert_ne!(run.status, "done");
+        assert_eq!(index.job_record(job_id).unwrap().unwrap().status, before);
     }
 
     #[test]
