@@ -18,8 +18,8 @@ test("demo onboarding stays honest and provider errors identify the field", asyn
   await page.getByLabel("API 地址", { exact: true }).fill("https://example.test/v1");
   await page.getByLabel("API 密钥", { exact: true }).fill("fixture-credential");
   await expect(page.getByRole("button", { name: "验证并保存" })).toBeEnabled();
-  await expect(page.getByRole("button", { name: "测试连接", exact: true })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "列出模型", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "真实调用测试", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "获取并选择模型", exact: true })).toBeDisabled();
   await page.getByLabel("API 密钥", { exact: true }).fill("");
 });
 

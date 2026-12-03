@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -475,21 +475,22 @@ test.describe("real API product shell integration", () => {
           .getByText("fake-raw", { exact: true }),
       ).toBeVisible();
 
-      const inputPrompt = "Which release branch should this control test use?";
       const inputTurn = await sendMessage(
         page,
         request,
         sessionId,
         JSON.stringify({
-          tool: "request_input",
-          args: { prompt: inputPrompt },
+          tool: "run_shell",
+          args: { command: `node -e "const fs=require('fs');const tick=setInterval(()=>{if(fs.existsSync('release-controls')){clearInterval(tick);process.stdout.write('ready')}},50)"` },
         }),
         created,
       );
       expectProductSessionRequest(inputTurn, sessionId);
       expectServerOwnedProductMessageRequest(inputTurn);
-      const inputCard = page.locator(".input-plate").filter({ hasText: inputPrompt });
-      await expect(inputCard.getByText(/Input needed|等待输入/u)).toBeVisible();
+      const approval = page.getByRole("alert", { name: "Approvals" });
+      await expect(approval.getByText("run_shell", { exact: true })).toBeVisible();
+      await approval.getByRole("button", { name: "Approve", exact: true }).click();
+      await expect(approval).toHaveCount(0);
 
       const promotedText = "Prioritize the release notes after the input.";
       const promotedTurn = await sendMessage(
@@ -548,18 +549,8 @@ test.describe("real API product shell integration", () => {
       expect((await (await revokeResponse).json()).status).toBe("revoked");
       await expect(revokedMessage).toHaveCount(0);
 
-      await inputCard.getByRole("textbox", { name: inputPrompt }).fill("main");
-      await Promise.all([
-        page.waitForResponse(
-          (response) =>
-            response.request().method() === "POST" &&
-            new URL(response.url()).pathname.includes("/api/jobs/") &&
-            new URL(response.url()).pathname.includes("/inputs/") &&
-            response.ok(),
-        ),
-        inputCard.getByRole("button", { name: "Send" }).click(),
-      ]);
-      await expectTurnCompleted(page, "main");
+      await writeFile(join(workspaceRoot, "release-controls"), "ready");
+      await expectRunCompleted(page);
       await expect
         .poll(async () => (await readMessages(request, sessionId)).find(
           (message) => message.id === promotedTurn.messageId,
@@ -944,6 +935,19 @@ async function sendMessage(
     ? null
     : binding.resumed_from_run_id ?? null;
   pushUnique(created.jobIds, binding.runtime_job_id);
+  if (!activeBefore && (await readPreferences(request)).default_approval_policy === "ask") {
+    const plan = page.getByRole("alert", { name: "Plan awaiting approval" });
+    await expect(plan).toBeVisible();
+    await Promise.all([
+      page.waitForResponse((response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname.startsWith(`/api/jobs/${binding.runtime_job_id}/plan-approvals/`) &&
+        response.ok(),
+      ),
+      plan.getByRole("button", { name: "Approve · ask per tool", exact: true }).click(),
+    ]);
+    await expect(plan).toHaveCount(0);
+  }
   return {
     body: requestBody,
     requestPath,
@@ -1154,11 +1158,6 @@ async function selectFakeRawProfile(
   await expect(page.getByLabel("API base")).toHaveValue("");
   await page.getByLabel("Default model").fill("fake-raw");
 
-  await page.getByRole("button", { name: "Test connection", exact: true }).click();
-  await expect(page.getByText(/Connected.*models available/iu)).toBeVisible();
-  await page.getByRole("button", { name: "List models", exact: true }).click();
-  await expect(page.getByText(/Available models \(\d+\)/u)).toBeVisible();
-
   const profileResponsePromise = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
@@ -1190,6 +1189,16 @@ async function selectFakeRawProfile(
   await expect(
     page.locator(".profile-row").filter({ hasText: "Real API fake raw" }),
   ).toBeVisible();
+  const probeResponse = page.waitForResponse((response) =>
+    response.request().method() === "POST" &&
+    new URL(response.url()).pathname === `/api/product/provider-profiles/${profileId}/test`,
+  );
+  await page.getByRole("button", { name: "Test real completion", exact: true }).click();
+  const probe = await probeResponse;
+  expect(probe.status()).toBe(400);
+  expect((await probe.json()).code).toBe("provider_invalid_request");
+  await page.getByRole("button", { name: "Fetch and select models", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Fetched models", exact: true })).toBeVisible();
   return profileId;
 }
 
@@ -1205,7 +1214,7 @@ async function selectSessionModel(
     .click();
   const dialog = composer.getByRole("dialog", { name: "Session model" });
   await dialog.getByLabel("Session provider profile").selectOption(profileId);
-  await dialog.getByLabel("Session model").fill(model);
+  await dialog.getByRole("textbox", { name: "Session model", exact: true }).fill(model);
   await dialog.getByLabel("Session max steps").fill(String(maxSteps));
   await Promise.all([
     page.waitForResponse(

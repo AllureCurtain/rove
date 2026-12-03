@@ -108,12 +108,15 @@ export function useFollowScroll(): {
   }, [cancelFollow, scrollToBottom]);
 
   const pinToLatest = useCallback(() => {
+    lastGestureAtRef.current = -Infinity;
     pinnedRef.current = true;
     setShowJump(false);
     scrollToBottom();
   }, [scrollToBottom]);
 
   const jumpToLatest = useCallback(() => {
+    // The click requested follow; its layout-induced scroll is not an upward gesture.
+    lastGestureAtRef.current = -Infinity;
     pinnedRef.current = true;
     setShowJump(false);
     // Motion is optional; arrival is not. A reader who asked for reduced motion

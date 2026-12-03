@@ -122,53 +122,29 @@ test("benchmark runner is not exposed in product Settings", async ({ page }) => 
   await expect(page.getByLabel("Benchmark runner")).toHaveCount(0);
 });
 
-test("settings providers can test and list models without raw keys", async ({
-  page,
-}) => {
+test("settings providers can test and list models without raw keys", async ({ page }) => {
   let sawModels = false;
   let sawTest = false;
-  await installMockProductApi(page);
-  await page.route("/api/providers/models", async (route) => {
-    const body = route.request().postDataJSON() as {
-      provider?: { api_key_env?: string; api_base?: string };
-    };
-    sawModels =
-      body.provider?.api_base === "https://gateway.test/v1" &&
-      body.provider.api_key_env === "GATEWAY_API_KEY" &&
-      !JSON.stringify(body).includes("sk-");
+  const api = await installMockProductApi(page);
+  await page.route("/api/product/provider-profiles/*/models", async (route) => {
+    sawModels = route.request().method() === "GET" && route.request().postData() === null;
     await route.fulfill({
       contentType: "application/json",
       body: JSON.stringify({
-        provider: "gateway.test",
-        provider_type: "openai",
-        wire_protocol: "openai_chat",
-        api_base: "https://gateway.test/v1",
-        key_env: "GATEWAY_API_KEY",
-        key_present: true,
-        models: ["relay/model-a", "relay/model-b"],
-        models_count: 2,
+        profile_id: "provider-1",
+        default_model: "relay/model-a",
+        models: ["relay/model-a", "relay/model-b"].map((id) => ({ id })),
       }),
     });
   });
-  await page.route("/api/providers/test", async (route) => {
-    const body = route.request().postDataJSON() as {
-      provider?: { api_key_env?: string; api_base?: string };
-    };
-    sawTest =
-      body.provider?.api_base === "https://gateway.test/v1" &&
-      body.provider.api_key_env === "GATEWAY_API_KEY";
+  await page.route("/api/product/provider-profiles/*/test", async (route) => {
+    const body = route.request().postDataJSON();
+    sawTest = JSON.stringify(body) === JSON.stringify({ model: "relay/model-a" });
     await route.fulfill({
       contentType: "application/json",
       body: JSON.stringify({
-        status: "pass",
-        provider: "gateway.test",
-        provider_type: "openai",
-        api_base: "https://gateway.test/v1",
-        key_env: "GATEWAY_API_KEY",
-        key_present: true,
-        model: "relay/model-a",
-        model_present: true,
-        models_count: 2,
+        profile_id: "provider-1", model: "relay/model-a", basic_completion: true,
+        terminal_event: true, duration_ms: 12, not_tested: ["tools", "vision", "reasoning"],
       }),
     });
   });
@@ -177,20 +153,21 @@ test("settings providers can test and list models without raw keys", async ({
   await page.getByLabel("设置", { exact: true }).click();
   await expect(page).toHaveURL(/\/settings\/providers$/u);
   await expect(page.getByRole("heading", { name: "模型服务" })).toBeVisible();
-
   await page.getByLabel("API 地址").fill("https://gateway.test/v1");
   await page.locator("summary").filter({ hasText: "高级选项" }).click();
   await page.getByLabel("密钥环境变量名").fill("GATEWAY_API_KEY");
   await page.getByLabel("默认模型").fill("relay/model-a");
-  await page.getByRole("button", { name: "列出模型" }).click();
-  await expect(page.getByText("可用模型（2）", { exact: false })).toBeVisible();
-  await page.getByRole("button", { name: "测试连接" }).click();
-  await expect(
-    page.locator(".testline").getByText(/已连接/u),
-  ).toBeVisible();
-
+  await expect(page.getByRole("button", { name: "获取并选择模型" })).toBeDisabled();
+  await page.getByRole("button", { name: "保存更改", exact: true }).click();
+  await page.getByRole("button", { name: "获取并选择模型" }).click();
+  await expect(page.getByRole("checkbox", { name: "选择快捷模型 relay/model-b", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "真实调用测试" }).click();
+  await expect(page.locator(".testline")).toContainText("真实调用成功：relay/model-a");
   await expect.poll(() => sawModels).toBe(true);
   await expect.poll(() => sawTest).toBe(true);
+  expect(api.providerProfiles[0]).toMatchObject({
+    api_base: "https://gateway.test/v1", api_key_env: "GATEWAY_API_KEY",
+  });
 });
 
 async function openWorkspace(page: Page) {

@@ -163,6 +163,12 @@ Before committing:
 
 - Code comments are omitted by default; write one only when the "why" is not obvious. Code, comments, and commit messages are in English.
 
+## Browser regression gate
+
+Pull requests (including stacked branches) run a dedicated Linux browser job using Node 22, pnpm’s frozen lockfile and the Chromium revision pinned by Playwright. `pnpm test:e2e:prod` builds and exercises the real production UI with the deterministic mock backend and two workers. `bash scripts/serve-acceptance.sh` then builds the static bundle, starts an isolated real API with the offline Fake provider and runs the real-API suite serially. Both commands must succeed; optional developer-workbench checks remain explicitly skipped. Failed runs upload Playwright traces and test results for seven days.
+
+Locally, run `cd apps/web && pnpm exec playwright install chromium && pnpm test:e2e:prod`, then run `TMPDIR=/private/tmp bash scripts/serve-acceptance.sh` from the repository root on macOS (Linux can use its normal temporary directory). The hosted suite covers persistent conversation/refresh, tool approval, waiting-input cancellation, queued controls and forks. No real provider key is required.
+
 ## Release
 
 - CI (`.github/workflows/ci.yml`, ubuntu): on PRs and pushes to main, runs Rust fmt/clippy/test plus Web test/typecheck/build; pushes to ordinary branches do not trigger, avoiding double runs per PR. Rust uses `Swatinem/rust-cache` for the registry and `target/`; routine clippy/test exclude `rove-desktop`, which is covered separately by `.github/workflows/desktop.yml` when `apps/desktop`, the root `Cargo.toml`/`Cargo.lock`, or the workflow itself changes (with the WebKit dependency install). The routine job installs `libwayland-dev` + `wayland-protocols` because `rove-api`'s `rfd` dependency builds `wayland-sys` crates through its ashpd backend; full Tauri/WebKit stays desktop-only.
