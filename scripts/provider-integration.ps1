@@ -1059,6 +1059,13 @@ function Write-GateFailureArtifact([hashtable]$Gates, [string]$Message) {
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 Import-DotEnvNoOverride (Join-Path $RepoRoot ".env")
+if (-not $env:ROVE_API_TOKEN) {
+    $tokenBytes = New-Object byte[] 32
+    $tokenRandom = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $tokenRandom.GetBytes($tokenBytes) } finally { $tokenRandom.Dispose() }
+    $env:ROVE_API_TOKEN = [Convert]::ToBase64String($tokenBytes)
+}
+
 
 if (-not $PSBoundParameters.ContainsKey("Provider") -and $env:ROVE_PROVIDER_INTEGRATION_PROVIDER) {
     $Provider = $env:ROVE_PROVIDER_INTEGRATION_PROVIDER

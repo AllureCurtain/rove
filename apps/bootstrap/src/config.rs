@@ -2327,6 +2327,7 @@ fn project_environment_value_allowed(
     capabilities: ProjectEnvironmentCapabilities,
 ) -> bool {
     match name {
+        "ROVE_API_TOKEN" | "ROVE_API_UNSAFE_REMOTE_WITHOUT_AUTH" => false,
         "ROVE_AGENT"
         | "ROVE_WORKSPACE_INSTRUCTIONS"
         | "ROVE_ALLOW_REMEDIATION_PROCEDURES"
@@ -2379,6 +2380,10 @@ fn filtered_project_config(
         .merge(Toml::file(path))
         .extract::<serde_json::Value>()?;
     reject_project_provider_definitions(&value)?;
+    // Project configuration cannot choose or disable host authentication.
+    for field in ["token_auth", "unsafe_remote_without_auth"] {
+        remove_project_config_value(&mut value, &["api", field]);
+    }
     if !hooks_extensions_granted {
         remove_project_config_value(&mut value, &["hooks"]);
     }
@@ -2876,6 +2881,28 @@ model = "project-model"
         assert!(trusted.source_summary.project_config_loaded);
         assert_eq!(trusted.runtime.max_steps, 9);
         assert_eq!(trusted.provider.model, "project-model");
+        clear_config_env();
+    }
+
+    #[test]
+    fn project_configuration_cannot_choose_or_disable_api_authentication() {
+        let _guard = env_lock();
+        clear_config_env();
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".rove")).unwrap();
+        std::fs::write(
+            tmp.path().join(".rove/config.toml"),
+            "[api]\ntoken_auth = \"project-controlled-token\"\nunsafe_remote_without_auth = true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join(".env"),
+            "ROVE_API_TOKEN=workspace-env-token\nROVE_API_UNSAFE_REMOTE_WITHOUT_AUTH=true\n",
+        )
+        .unwrap();
+        let config = AppConfig::load(tmp.path(), trusted_overrides()).unwrap();
+        assert!(config.api.token_auth.is_none());
+        assert!(!config.api.unsafe_remote_without_auth);
         clear_config_env();
     }
 

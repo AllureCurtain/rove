@@ -57,6 +57,8 @@ use rove_state::state::trace::TraceWriter;
 use rove_state::task_state::TaskState;
 use rove_tools::mcp_proxy::McpServerRuntimeSnapshot;
 
+mod auth_session;
+mod auth_token;
 mod benchmark;
 mod collaboration;
 mod debug;
@@ -172,6 +174,7 @@ struct ApiStateInner {
     mcp_health: RwLock<HashMap<PathBuf, Vec<McpServerRuntimeSnapshot>>>,
     model_health: Arc<ModelHealthStore>,
     rate_limit: tokio::sync::Mutex<RateLimitState>,
+    browser_sessions: tokio::sync::Mutex<auth_session::BrowserSessions>,
     bench_runs: Arc<BenchState>,
 }
 
@@ -407,6 +410,10 @@ fn router_composed(state: ApiState) -> Router {
     // the rove-api binary, the embedded desktop server, and tests — shares
     // the fix.
     let (api_router, api) = OpenApiRouter::with_openapi(docs::ApiDoc::openapi())
+        .routes(routes!(
+            auth_session::create_session,
+            auth_session::delete_session
+        ))
         .routes(routes!(list_provider_models))
         .routes(routes!(test_provider))
         .routes(routes!(product::routes::list_product_workspaces))
@@ -614,15 +621,6 @@ pub async fn serve_with_shutdown(
         Some(root) => {
             let app = router_with_web(state.clone(), root)?;
             tracing::info!(web_root = %root.display(), %addr, "serving the web console");
-            if state.inner.config.api.token_auth.is_some() {
-                // The bundle itself is public; the API still demands Bearer.
-                // There is no browser credential hand-off yet, so a served
-                // console under token auth cannot call its own API.
-                tracing::warn!(
-                    "api.token_auth is set: the served web console cannot authenticate; \
-                     serve without a token or use the desktop/next proxy path"
-                );
-            }
             app
         }
         None => router(state.clone()),

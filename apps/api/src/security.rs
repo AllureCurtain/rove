@@ -13,7 +13,11 @@ use axum::http::{HeaderValue, Method, Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
+use futures::StreamExt;
+
 use super::ApiState;
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 
 pub(crate) async fn api_security(
     State(state): State<ApiState>,
@@ -66,15 +70,26 @@ pub(crate) async fn api_security(
         return response;
     }
 
-    if let Some(response) = ensure_bearer_token(&state, &headers, origin.as_deref()) {
-        return response;
-    }
+    let session = match authenticate(&state, &headers, origin.as_deref()).await {
+        Ok(session) => session,
+        Err(response) => return *response,
+    };
 
     if let Some(response) = ensure_rate_limit(&state, origin.as_deref()).await {
         return response;
     }
 
     let mut response = next.run(request).await;
+    if let Some(session) = session {
+        let (parts, body) = response.into_parts();
+        let stream = body.into_data_stream().take_until(async move {
+            tokio::select! {
+                () = session.cancellation.cancelled() => {},
+                () = tokio::time::sleep_until(session.expires.into()) => {},
+            }
+        });
+        response = Response::from_parts(parts, Body::from_stream(stream));
+    }
     if let Some(origin) = origin.as_deref()
         && is_origin_allowed(&state, origin)
     {
@@ -152,22 +167,35 @@ fn disallowed_origin_response(state: &ApiState, origin: &str) -> Option<Response
     Some((StatusCode::FORBIDDEN, "origin not allowed").into_response())
 }
 
-fn ensure_bearer_token(
+pub(crate) fn valid_bearer(state: &ApiState, headers: &axum::http::HeaderMap) -> bool {
+    let Some(expected) = state.inner.config.api.token_auth.as_deref() else {
+        return false;
+    };
+    headers.get_all(AUTHORIZATION).iter().count() == 1
+        && headers
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(parse_bearer_token)
+            .is_some_and(|provided| {
+                bool::from(
+                    Sha256::digest(provided.as_bytes()).ct_eq(&Sha256::digest(expected.as_bytes())),
+                )
+            })
+}
+
+async fn authenticate(
     state: &ApiState,
     headers: &axum::http::HeaderMap,
     origin: Option<&str>,
-) -> Option<Response> {
-    let expected = state.inner.config.api.token_auth.as_deref()?;
-
-    let authorized = headers
-        .get(AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(parse_bearer_token)
-        .is_some_and(|provided| provided == expected);
-    if authorized {
-        return None;
+) -> Result<Option<super::auth_session::SessionLease>, Box<Response>> {
+    if state.inner.config.api.token_auth.is_none() || valid_bearer(state, headers) {
+        return Ok(None);
     }
-
+    if !headers.contains_key(AUTHORIZATION)
+        && let Some(session) = state.inner.browser_sessions.lock().await.authorize(headers)
+    {
+        return Ok(Some(session));
+    }
     let mut response = (
         StatusCode::UNAUTHORIZED,
         [(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"))],
@@ -175,7 +203,7 @@ fn ensure_bearer_token(
     )
         .into_response();
     apply_optional_cors_headers(response.headers_mut(), state, origin);
-    Some(response)
+    Err(Box::new(response))
 }
 
 async fn ensure_rate_limit(state: &ApiState, origin: Option<&str>) -> Option<Response> {
@@ -254,7 +282,7 @@ fn apply_cors_headers(headers: &mut axum::http::HeaderMap, origin: &str) {
 /// An Origin counts as same-origin when its authority matches the Host the
 /// request was addressed to. The scheme is deliberately not compared: this
 /// server only speaks plain HTTP, and a page served from it shares the scheme.
-fn is_same_origin_request(headers: &axum::http::HeaderMap, origin: &str) -> bool {
+pub(crate) fn is_same_origin_request(headers: &axum::http::HeaderMap, origin: &str) -> bool {
     let Some(host) = headers.get(HOST).and_then(|value| value.to_str().ok()) else {
         return false;
     };

@@ -4,7 +4,7 @@ import {
   desktopTransport,
   desktopCredentialEntry,
   providerCredentialEntryAvailable,
-  withDesktopAuthorization,
+  withApiAuthorization,
 } from "./desktop-transport";
 
 describe("desktop transport", () => {
@@ -63,7 +63,7 @@ describe("desktop transport", () => {
 
   it("adds bearer authorization without dropping request headers", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
-    const authorized = withDesktopAuthorization(fetchMock, "desktop-secret");
+    const authorized = withApiAuthorization(fetchMock, "desktop-secret");
     await authorized("http://127.0.0.1:49152/product/runtime", {
       headers: { accept: "application/json" },
     });

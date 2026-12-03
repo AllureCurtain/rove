@@ -6,7 +6,7 @@ Updated: 2026-12-03
 
 - **Reliability and product completion** (2026-12-03, `fix/reliability-foundation`; user-authorized follow-up to the repository audit):
   - [x] Reject non-loopback Host authorities and malformed/duplicate Origin headers on loopback API listeners, with negative DNS-rebinding tests (#105, partial).
-  - [ ] Finish default local authentication (#105).
+  - [x] Default local authentication with private persistent credentials, per-tab Web login/logout, expiring/revocable SSE, workspace authority restrictions and local proxy checks (#105; independent review, local Rust/Web/browser gates passed; Windows credential module cross-compiled, runtime gate pending).
   - [x] Connect trust-gated pre/post command hooks to the shared tool/approval/event path; preserve provider identities through persistence/recovery and inherit Agent authority in delegated runs (#109; independent review and local checks passed).
   - [x] Default shell environment allowlist, native workspace write isolation, bounded per-call timeouts and descendant cleanup (#106; macOS local and Linux CI passed, Windows gate pending).
   - [x] Redact recovery snapshots, reject credential-bearing immutable profiles, synchronize durable writes, propagate final persistence failures, and withhold unverifiable API completion (#107).

@@ -1,6 +1,21 @@
 import { defaultWorkspacePathPlaceholder } from "./path-placeholder";
 
 const zhCN = {
+  apiAuth: {
+    required: "需要登录",
+    session: "浏览器登录",
+    signOut: "退出登录",
+    signOutFailed: "退出失败，请检查服务连接后重试。",
+    title: "连接本机 Rove",
+    description: "输入 API 令牌以访问工作区。令牌文件的位置显示在 Rove 启动信息中。",
+    token: "API 令牌",
+    submit: "连接",
+    connecting: "正在验证…",
+    invalid: "无法验证令牌，请检查令牌和服务状态后重试。",
+    storage: "登录有效期最多 12 小时，服务重启后需重新登录。API 令牌不会保存到浏览器存储。",
+    insecure: "请使用本机地址或 HTTPS 连接。",
+  },
+
   desktopProviders: {
     description: "桌面版将密钥安全保存在 Windows 凭据管理器中，服务配置不包含密钥明文。",
     defaultSelection: "正在使用默认模型服务配置。",

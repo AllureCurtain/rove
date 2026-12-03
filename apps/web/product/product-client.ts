@@ -98,7 +98,7 @@ import {
 import { STREAM_EVENT_CONTRACT_VERSION } from "../lib/rove-types";
 import {
   desktopTransport,
-  withDesktopAuthorization,
+  withApiAuthorization,
 } from "../platform/desktop-transport";
 
 const DEFAULT_API_PREFIX = "/api";
@@ -403,6 +403,8 @@ export interface ProductApiClient {
   onboardProvider(
     request: OnboardProductProviderRequest,
   ): Promise<ProductProviderOnboardingReceipt>;
+  createBrowserSession(binding: string): Promise<void>;
+  deleteBrowserSession(): Promise<void>;
   getPreferences(): Promise<ProductPreferences>;
   updatePreferences(
     request: UpdateProductPreferencesRequest,
@@ -751,7 +753,7 @@ export function createProductApiClient(
     throw new Error("fetch is required to create a product API client");
   }
   const desktop = desktopTransport();
-  const fetchImpl = withDesktopAuthorization(
+  const fetchImpl = withApiAuthorization(
     baseFetch,
     options.apiToken ?? desktop?.token,
   );
@@ -1601,6 +1603,16 @@ export function createProductApiClient(
         productUrl(apiPrefix, "/product/provider-onboarding"),
         jsonRequest("POST", body)
       )
+    },
+
+    async deleteBrowserSession() {
+      const response = await fetchImpl(productUrl(apiPrefix, "/auth/session"), { method: "DELETE" });
+      if (!response.ok && response.status !== 401) throw new ProductApiError(response.status, "logout_failed", "Could not sign out");
+    },
+
+    async createBrowserSession(binding) {
+      const response = await fetchImpl(productUrl(apiPrefix, "/auth/session"), { method: "POST", credentials: "same-origin", headers: { "x-rove-session-binding": binding } });
+      if (!response.ok) throw new ProductApiError(response.status, "authentication_failed", "Authentication failed");
     },
 
     getPreferences() {

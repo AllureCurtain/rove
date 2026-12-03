@@ -81,6 +81,9 @@ New-Item -ItemType Directory -Force -Path $Workspace, $DataRoot | Out-Null
 # environment, so scope the server vars through the current process and
 # restore them in the finally block.
 $scopedEnv = @{
+    ROVE_API_TOKEN = $null
+    ROVE_API_UNSAFE_REMOTE_WITHOUT_AUTH = "false"
+    ROVE_E2E_TOKEN_FILE = (Join-Path $DataRoot "api-token")
     ROVE_PROVIDER = "fake"
     ROVE_MODEL = "fake"
     # Isolate the spawned server from the operator's real state: product data,
@@ -134,7 +137,7 @@ try {
     $env:ROVE_E2E_WORKERS = "1"
     Push-Location $WebRoot
     try {
-        pnpm exec playwright test tests/e2e/real-api.spec.ts
+        pnpm exec playwright test tests/e2e/real-api.spec.ts tests/e2e/auth-login.spec.ts
         if ($LASTEXITCODE -ne 0) {
             throw "real-api e2e failed with exit code $LASTEXITCODE"
         }

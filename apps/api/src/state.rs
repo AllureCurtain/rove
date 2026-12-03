@@ -59,6 +59,30 @@ impl ApiState {
         let ownership = Arc::new(host_ownership::ApiOwnership::acquire(
             &config.product_sqlite_path(),
         )?);
+        let unauthenticated_remote = config.api.unsafe_remote_without_auth
+            && config
+                .api
+                .bind_addr
+                .parse::<SocketAddr>()
+                .is_ok_and(|addr| !addr.ip().is_loopback());
+        if config.api.token_auth.is_none() && !unauthenticated_remote {
+            let token_path = auth_token::token_path(&config.product_sqlite_path())
+                .map_err(ApiOwnershipError::Authentication)?;
+            config.api.token_auth = Some(
+                auth_token::load_or_create(&token_path)
+                    .map_err(ApiOwnershipError::Authentication)?,
+            );
+            tracing::info!(path = %token_path.display(), "API authentication enabled; use the private token file to sign in");
+        }
+        if config.api.token_auth.as_deref().is_some_and(|token| {
+            token.is_empty()
+                || token.len() > 4096
+                || !token.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+        }) {
+            return Err(ApiOwnershipError::Authentication(std::io::Error::other(
+                "invalid API token",
+            )));
+        }
         let supervisors = TaskTracker::new();
         // The API bearer token is a credential this process holds and already
         // compares against a request header. Registering it once at assembly
@@ -151,6 +175,7 @@ impl ApiState {
         let state = Self {
             inner: Arc::new(ApiStateInner {
                 _ownership: ownership,
+                browser_sessions: Mutex::new(auth_session::BrowserSessions::default()),
                 workspace,
                 config,
                 product_store_path,

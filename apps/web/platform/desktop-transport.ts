@@ -1,3 +1,5 @@
+import { authenticationGeneration, browserSessionBinding, requireBrowserAuthentication, isSameOriginApiRequest } from "./browser-auth";
+
 export interface DesktopTransport {
   apiPrefix: string;
   token: string;
@@ -54,17 +56,23 @@ export function desktopTransport(): DesktopTransport | null {
   return { apiPrefix: base.toString().replace(/\/$/, ""), token };
 }
 
-export function withDesktopAuthorization(
+export function withApiAuthorization(
   fetchImpl: typeof globalThis.fetch,
   token: string | undefined,
 ): typeof globalThis.fetch {
-  const bearer = token?.trim();
-  if (!bearer) {
-    return fetchImpl;
-  }
-  return ((input: RequestInfo | URL, init?: RequestInit) => {
-    const headers = new Headers(init?.headers);
-    headers.set("authorization", `Bearer ${bearer}`);
-    return fetchImpl(input, { ...init, headers });
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const browserRequest = token === undefined && isSameOriginApiRequest(input);
+    const generation = authenticationGeneration();
+    const bearer = token?.trim();
+    const headers = new Headers(input instanceof Request ? input.headers : undefined);
+    new Headers(init?.headers).forEach((value, name) => headers.set(name, value));
+    const binding = browserRequest ? browserSessionBinding() : undefined;
+    if (binding) headers.set("x-rove-session-binding", binding);
+    if (bearer) headers.set("authorization", `Bearer ${bearer}`);
+    const response = bearer || browserRequest
+      ? await fetchImpl(input, { ...init, headers, redirect: "error", ...(browserRequest ? { credentials: "same-origin" as const } : {}) })
+      : await (init === undefined ? fetchImpl(input) : fetchImpl(input, init));
+    if (response.status === 401 && browserRequest) requireBrowserAuthentication(generation);
+    return response;
   }) as typeof globalThis.fetch;
 }

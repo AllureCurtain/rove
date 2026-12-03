@@ -1,9 +1,15 @@
+//! Exclusive API host ownership and startup failures.
+
 use std::fs::TryLockError;
 use std::fs::{File, OpenOptions};
 use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApiOwnershipError {
+    #[error(
+        "Rove could not initialize API authentication; check the private api-token file in the product data directory."
+    )]
+    Authentication(#[source] std::io::Error),
     #[error(
         "Another Rove instance is already using this data directory. Close it before starting another instance."
     )]

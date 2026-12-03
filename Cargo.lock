@@ -4335,6 +4335,7 @@ dependencies = [
  "clap",
  "futures",
  "libc",
+ "rand 0.8.7",
  "reqwest",
  "rfd",
  "rove-agents",
@@ -4353,6 +4354,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "subtle",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -4366,6 +4368,7 @@ dependencies = [
  "utoipa",
  "utoipa-axum",
  "utoipa-swagger-ui",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

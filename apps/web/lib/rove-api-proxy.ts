@@ -22,6 +22,18 @@ export async function proxyRoveApiRequest(
   pathSegments: string[],
   options: RoveApiProxyOptions = {},
 ): Promise<Response> {
+  const browserUrl = new URL(request.url);
+  const origin = request.headers.get("origin");
+  const host = request.headers.get("host");
+  const site = request.headers.get("sec-fetch-site");
+  // The development proxy can hold an operator credential, so it is a local
+  // authority boundary before it rewrites browser headers for the API hop.
+  if (!["localhost", "127.0.0.1", "[::1]"].includes(browserUrl.hostname)
+    || (host !== null && host !== browserUrl.host)
+    || (origin !== null && origin !== browserUrl.origin)
+    || (site !== null && site !== "same-origin")) {
+    return new Response("request origin not allowed", { status: 403 });
+  }
   const fetchImpl = options.fetchImpl ?? fetch;
   const upstreamUrl = buildUpstreamUrl(
     request.url,
@@ -32,6 +44,11 @@ export async function proxyRoveApiRequest(
     request.headers,
     options.apiToken ?? process.env.ROVE_API_TOKEN,
   );
+  if (origin !== null) {
+    const upstreamOrigin = new URL(upstreamUrl);
+    upstreamOrigin.protocol = browserUrl.protocol;
+    headers.set("origin", upstreamOrigin.origin);
+  }
   const upstream = await fetchImpl(upstreamUrl, {
     method: request.method,
     headers,
@@ -91,8 +108,6 @@ function proxyRequestHeaders(
   const token = apiToken?.trim();
   if (token) {
     headers.set("authorization", `Bearer ${token}`);
-  } else {
-    headers.delete("authorization");
   }
   return headers;
 }
