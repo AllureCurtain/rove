@@ -15,7 +15,8 @@ Updated: 2026-12-03
   - [ ] Run CI for stacked PRs and add deterministic browser E2E gates (#115).
   - [x] Preserve provider credential trust across session model, reasoning and budget changes while binding grants to destination/authentication authority (#113).
   - [x] Fork a completed historical run after successor turns while verifying the complete canonical source boundary (#114).
-  - [ ] Implement scoped approval rules, MCP schema compatibility, missing tools and durable rollback (#110–#112/#116); verify the existing unplanned strategy (#118).
+  - [x] Verify and document the existing Agent `react` strategy with a deterministic request-count regression (#118).
+  - [ ] Implement scoped approval rules, MCP schema compatibility, missing tools and durable rollback (#110–#112/#116).
   - [ ] Complete the experimental memory series with Web procedure review, combined regression validation and measured task-quality/cost fixtures; validate durable collaboration on real tasks when the configured provider is usable.
   - [ ] Reconcile project documentation and desktop acceptance status; record unavailable OS/certificate gates without claiming they passed.
 

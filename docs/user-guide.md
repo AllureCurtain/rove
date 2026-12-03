@@ -90,6 +90,24 @@ Steps:
 
 The grant binds to the exact directory and the configuration for each capability. Switching a session’s model, reasoning or budget within an already authorized provider profile preserves its credential grant. Updating that profile’s default model or saved model list also preserves the grant. Changing its endpoint, authentication, headers, protocol options or profile identity requires authorization again. Direct edits to workspace `.rove/config.toml` continue to follow project-configuration trust.
 
+## Running without a planner
+
+For a direct model/tool loop, select an authorized workspace Agent whose `agents/direct/agent.toml` contains:
+
+```toml
+schema_version = 1
+id = "direct"
+definition_version = "1.0.0"
+display_name = "Direct"
+
+[execution_defaults]
+strategy = "react"
+```
+
+After reviewing the package, grant its instruction capability with `rove trust grant --capability workspace_instructions`, then run `rove exec --agent workspace:direct --model fake "hello"`. The same selector works in the TUI and REPL. Packages requesting tools must also declare their capabilities; selecting `react` does not grant any tool permission. Use `strategy = "plan_react"` for planned execution. The package is pinned for the run, so editing it changes subsequent runs and requires renewed workspace instruction trust.
+
+`react` skips planner calls. A simple answer without tools takes one model request in the deterministic test; tools, retries or compaction can require more. The one-step `plan_react` fixture takes two requests (plan and answer); finalizer behavior depends on policy and evidence.
+
 ## Execution budgets
 
 Purpose: bound how much work a run and each plan step may do.

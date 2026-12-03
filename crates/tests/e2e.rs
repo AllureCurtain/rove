@@ -1083,6 +1083,69 @@ fn engine_with_workspace_agent(workspace: Workspace, model: Box<dyn ModelClient>
 }
 
 #[tokio::test]
+async fn agent_react_strategy_skips_planning_and_uses_one_model_request() {
+    for (strategy, expected_requests) in [("react", 1), ("plan_react", 2)] {
+        let temp = tempfile::TempDir::new().unwrap();
+        let workspace = Workspace::detect(temp.path()).unwrap();
+        write_agent_definition_fixture(&workspace.root);
+        let manifest = workspace.root.join("agents/ops/agent.toml");
+        let mut source = std::fs::read_to_string(&manifest).unwrap();
+        source.push_str(&format!(
+            "\n[execution_defaults]\nstrategy = \"{strategy}\"\n"
+        ));
+        std::fs::write(manifest, source).unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let responses = if strategy == "react" {
+            vec!["done".to_owned()]
+        } else {
+            vec![
+                r#"{"goal":"answer","steps":[{"id":"1","title":"answer"}]}"#.to_owned(),
+                "done".to_owned(),
+            ]
+        };
+        let engine = Engine::with_workspace(
+            Box::new(CapturingFakeModelClient::new(responses, captured.clone())),
+            ToolRegistry::new(),
+            ContextManager::new("Answer the current question.".to_owned()),
+            EngineConfig::new(4, true),
+            workspace,
+            ApprovalPolicy::Never,
+        )
+        .with_agent_activation(AgentActivationConfig {
+            selector: AgentSelector::parse("workspace:ops").unwrap(),
+            workspace_source_authorized: true,
+            load_workspace_instructions: true,
+            allow_remediation_procedures: false,
+            constraints: OperatorConstraints::unconstrained(),
+            context_tokens: Some(32_000),
+        })
+        .unwrap();
+        let events = collect_events(&engine, "Say hello").await;
+        assert!(
+            matches!(
+                events.last(),
+                Some(StreamEvent::RunCompleted {
+                    reason: TerminationReason::Final,
+                    ..
+                })
+            ),
+            "{strategy}: {events:?}"
+        );
+        assert_eq!(
+            captured.lock().unwrap().len(),
+            expected_requests,
+            "{strategy}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::PlanCreated { .. })),
+            strategy == "plan_react"
+        );
+    }
+}
+
+#[tokio::test]
 async fn credential_in_agent_instructions_refuses_run_before_model_or_tool_execution() {
     let tmp = tempfile::TempDir::new().unwrap();
     let workspace = Workspace::detect(tmp.path()).unwrap();
