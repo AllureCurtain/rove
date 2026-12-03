@@ -10,7 +10,7 @@
 //! Pure presentation/audit events yield no items and never reach a model
 //! request, so the projected history holds model-visible content only.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rove_core::history::HistoryItem;
 use rove_core::{CallId, ToolExecutionMetadata, ToolExecutionStatus};
@@ -33,6 +33,7 @@ struct PendingTool {
 pub(crate) struct HistoryProjector {
     user_message_emitted: bool,
     pending_tools: HashMap<CallId, PendingTool>,
+    pending_hooks: HashSet<CallId>,
     pending_steers: HashMap<String, String>,
     pending_messages: HashMap<String, String>,
 }
@@ -84,11 +85,16 @@ impl HistoryProjector {
                 }
             }
             StreamEvent::ToolCallStarted {
+                hook,
                 call_id,
                 tool_use_id,
                 name,
                 ..
             } => {
+                if hook.is_some() {
+                    self.pending_hooks.insert(*call_id);
+                    return Vec::new();
+                }
                 self.pending_tools.insert(
                     *call_id,
                     PendingTool {
@@ -100,6 +106,9 @@ impl HistoryProjector {
                 Vec::new()
             }
             StreamEvent::ToolCallCompleted { call_id, result } => {
+                if self.pending_hooks.remove(call_id) {
+                    return Vec::new();
+                }
                 let pending = self.pending_tools.remove(call_id);
                 let message = Message::tool_with_status(
                     result.output.clone(),
@@ -120,6 +129,9 @@ impl HistoryProjector {
                 error,
                 metadata,
             } => {
+                if self.pending_hooks.remove(call_id) {
+                    return Vec::new();
+                }
                 let pending = self.pending_tools.remove(call_id);
                 let message = Message::tool_with_status(
                     format!("Error: {error}"),
@@ -221,6 +233,7 @@ mod tests {
             }],
         );
         let tool_started = StreamEvent::ToolCallStarted {
+            hook: None,
             call_id: CallId::new(),
             tool_use_id: Some("call_1".to_string()),
             name: "fs_read".to_string(),
@@ -302,6 +315,7 @@ mod tests {
         assert!(
             projector
                 .project(&StreamEvent::ToolCallStarted {
+                    hook: None,
                     call_id: call,
                     tool_use_id: None,
                     name: "shell".to_string(),
@@ -367,6 +381,7 @@ mod tests {
                 aborted: false,
             }),
             wrapped(StreamEvent::ToolCallStarted {
+                hook: None,
                 call_id: child_call,
                 tool_use_id: None,
                 name: "fs_read".to_string(),

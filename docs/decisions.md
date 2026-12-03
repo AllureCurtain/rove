@@ -2,6 +2,15 @@
 
 New decisions go on top. Do not delete overturned decisions; mark them "superseded" and note which entry replaced them.
 
+## 2026-12-03 Project command hooks use ordinary authorized shell tool turns
+
+- Decision: `.rove/config.toml` may define bounded `hooks.pre_tool` and `hooks.post_tool` command lists matched by exact tool names. Loading requires both `project_configuration` and the independent digest-bound `hooks_extensions` grant. Normal CLI/API assembly installs them; Review assembly stays read-only and disables command hooks. Rebasing a config to a different workspace clears its hooks.
+- Execution: commands become `run_shell` calls through the existing ToolRegistry, Agent capability checks, approval channel, environment policy, sandbox and canonical `StreamEvent` stream. Hook commands do not trigger other command hooks. No model arguments or output are interpolated into shell source. This avoids a second process execution or permission path and introduces no dependencies.
+- Identity: additive `ToolCallStarted.hook` attribution keeps runtime commands separate from native provider call IDs. Checkpoint and trace history exclude hook results; canonical audit events and mutations remain. Delegation carries the immutable parent Agent profile and filters the child registry before exposing tools.
+- Ordering: validate and authorize the original tool before any pre-hook. A failed, rejected, nonzero or timed-out pre-hook blocks the target. Publish a completed target before post-hooks; a failed post-hook records its failure and a warning without hiding the completed effect or retrying it. Hooked batches execute serially and complete post-hooks before the next target.
+- Bounds: at most 32 commands, each with 1–32 exact tool names of at most 128 identifier bytes, command source at most 32768 bytes, optional timeout capped by the operator shell limit. The shared kernel reserves the target plus all matching hooks before dispatch; planned, direct and delegated hosts use the same conservative tool budget. Cancellation and recovery retain normal tool-turn semantics; unknown in-flight effects are not replayed.
+- Scope: this is command-hook support, not dynamic plugin loading. Command stdin and environment do not contain tool arguments/results, and post-hook failure does not retroactively fail a successful target. Operators must renew trust after changing command configuration; referenced script content remains project code under normal tool approval.
+
 ## 2026-11-30 Independent multi-agent tasks reuse Product Sessions and Engine
 
 - Status: implemented and independently reviewed; affected Rust/Web checks and the isolated real-HTTP regression matrix passed. Evidence: `evidence/pilot/2026-11-30-collaboration/VALIDATION.md`.

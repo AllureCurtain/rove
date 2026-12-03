@@ -16,6 +16,7 @@ use futures::stream::{BoxStream, StreamExt};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use rove_agents::AgentRuntimeProfile;
 use rove_core::{
     AgentKernelHost, KernelBeforeModelTurnItem, KernelFinalAction, KernelHook, KernelItem,
     KernelLimits, KernelModelTurnItem, KernelState, KernelTermination, KernelToolAction,
@@ -81,6 +82,7 @@ pub(crate) struct SubRunSpawner {
     /// a dispatched `task` there fails through `DelegateTool`'s absent-spawner
     /// error instead of recursing.
     registry: ToolRegistry,
+    agent_profile: Option<Arc<AgentRuntimeProfile>>,
     services: RuntimeToolServices,
     /// Runtime-tool-context extras the child tool turn mirrors from the parent.
     approval: SubRunApprovalParts,
@@ -116,6 +118,7 @@ impl SubRunSpawner {
         Self {
             model,
             registry,
+            agent_profile: None,
             services,
             approval,
             events,
@@ -124,6 +127,22 @@ impl SubRunSpawner {
             usage_ledger,
             subagents,
         }
+    }
+
+    fn restrict_registry(&self) {
+        if let Some(profile) = &self.agent_profile {
+            self.registry
+                .retain_tools(|descriptor| match descriptor.capability_id.as_deref() {
+                    Some(capability) => profile.effective_capabilities.contains(capability),
+                    None => profile.is_legacy(),
+                });
+        }
+    }
+
+    pub(crate) fn with_agent_profile(mut self, profile: Option<Arc<AgentRuntimeProfile>>) -> Self {
+        self.agent_profile = profile;
+        self.restrict_registry();
+        self
     }
 
     /// The token a stage-3 per-subagent stop can cancel for just this child.
@@ -184,6 +203,7 @@ impl SubRunSpawner {
                 .filter(|schema| schema.name != DELEGATE_TOOL_NAME)
                 .collect(),
             registry: self.registry.clone(),
+            agent_profile: self.agent_profile.clone(),
             services: self.services.clone(),
             approval: self.approval.clone(),
             depth: self.depth,
@@ -296,6 +316,7 @@ struct SubagentKernelHost {
     /// is rebuilt per `tool_turn` call so the stream lifetime stays inside
     /// this host's borrow.
     registry: ToolRegistry,
+    agent_profile: Option<Arc<AgentRuntimeProfile>>,
     services: RuntimeToolServices,
     approval: SubRunApprovalParts,
     /// Depth this child itself is at; its own tool context inherits it so a
@@ -322,7 +343,7 @@ impl SubagentKernelHost {
             hooks: self.approval.hooks.clone(),
             cancel_token,
             tool_artifacts: self.services.tool_artifacts.clone(),
-            agent_profile: None,
+            agent_profile: self.agent_profile.clone(),
             run_mode: self.approval.run_mode,
             // No model on the child's own tool context: even if the child
             // model somehow emits a `task` call (e.g. via the compatibility
@@ -399,6 +420,15 @@ impl AgentKernelHost for SubagentKernelHost {
         _cancel_token: CancellationToken,
     ) -> BoxFuture<'a, KernelHook<(), Self::Event, Self::Stop>> {
         Box::pin(async { KernelHook::continue_with(()) })
+    }
+
+    fn tool_call_cost(&self, action: &KernelToolAction) -> u32 {
+        match action {
+            KernelToolAction::Call(call) => self.approval.hooks.commands().call_cost(&call.name),
+            KernelToolAction::Batch(calls) => calls.iter().fold(0u32, |total, call| {
+                total.saturating_add(self.approval.hooks.commands().call_cost(&call.name))
+            }),
+        }
     }
 
     fn tool_turn<'a>(

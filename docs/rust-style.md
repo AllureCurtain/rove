@@ -67,8 +67,8 @@ These encode a decision rove made, not a Google item restated.
   most the small glue that ties children together. Implementation belongs in
   a leaf module. Existing violations are cleaned when a change already
   touches that directory, never in a repo-wide reflow. Known offenders as of
-  2026-11: `crates/engine/src/review/mod.rs` (now extracted to rove-review), `crates/tools/src/hooks/mod.rs`,
-  `apps/product-store/src/store/mod.rs`.
+  2026-11: `crates/engine/src/review/mod.rs` (now extracted to rove-review), `apps/product-store/src/store/mod.rs`. Hook dispatch was extracted to
+  `crates/tools/src/hooks/registry.rs` on 2026-12-03.
 
 - **Name leaf modules after their primary item.** `index.rs` holds
   `StateIndex`, `boundary.rs` holds `Boundary`/`WorkspaceKind`, etc. A module

@@ -1083,6 +1083,318 @@ fn engine_with_workspace_agent(workspace: Workspace, model: Box<dyn ModelClient>
 }
 
 #[tokio::test]
+async fn command_hooks_reserve_tool_budget_before_any_side_effect() {
+    use rove_foundation::execution::ExecutionPolicy;
+    use rove_tools::hooks::{CommandHook, CommandHookConfig};
+    let temp = tempfile::TempDir::new().unwrap();
+    let workspace = Workspace::detect(temp.path()).unwrap();
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(EchoTool));
+    registry.register(Box::new(ShellTool::new(workspace.root.clone())));
+    let mut policy = ExecutionPolicy::from_max_steps_and_plan_flag(4, false);
+    policy.budgets.max_tool_calls = Some(1);
+    let engine = Engine::with_workspace(
+        Box::new(FakeModelClient::new(vec![
+            r#"{"tool":"echo","args":{"message":"done"}}"#.to_string(),
+        ])),
+        registry,
+        ContextManager::new("test".to_string()),
+        EngineConfig {
+            execution_policy: Some(policy),
+            ..EngineConfig::new(4, false)
+        },
+        workspace,
+        ApprovalPolicy::Auto,
+    )
+    .with_hooks(
+        HookRegistry::default()
+            .with_commands(CommandHookConfig {
+                pre_tool: vec![CommandHook {
+                    tools: vec!["echo".to_string()],
+                    command: "echo forbidden".to_string(),
+                    timeout_ms: None,
+                }],
+                post_tool: vec![],
+            })
+            .unwrap(),
+    );
+    let events = collect_events(&engine, "test").await;
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, StreamEvent::ToolCallStarted { .. }))
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        StreamEvent::RunCompleted {
+            reason: TerminationReason::StepLimit,
+            ..
+        }
+    )));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn command_hooks_keep_native_call_results_and_recovery_history_separate() {
+    use rove_foundation::events::CommandHookPhase;
+    use rove_models::FakeTurn;
+    use rove_tools::hooks::{CommandHook, CommandHookConfig};
+
+    for (batch, pre_failure, post_failure, cancel_post) in [
+        (false, false, false, false),
+        (true, false, false, false),
+        (true, true, false, false),
+        (true, false, true, false),
+        (false, false, false, true),
+    ] {
+        let temp = tempfile::TempDir::new().unwrap();
+        let workspace = Workspace::detect(temp.path()).unwrap();
+        let store = StateStore::new(&workspace.state_dir);
+        let run = store
+            .start_run(SessionId::new(), JobId::new(), RunId::new())
+            .unwrap();
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(EchoTool));
+        registry.register(Box::new(ShellTool::new(workspace.root.clone())));
+        let mut calls = vec![(
+            "echo-1".to_string(),
+            "echo".to_string(),
+            serde_json::json!({"message":"actual-echo"}),
+        )];
+        if batch {
+            calls.push((
+                "shell-1".to_string(),
+                "run_shell".to_string(),
+                serde_json::json!({"command":"printf actual-shell"}),
+            ));
+        }
+        let hook = |command: &str| CommandHook {
+            tools: vec!["echo".to_string()],
+            command: command.to_string(),
+            timeout_ms: Some(5000),
+        };
+        let engine = Engine::with_workspace(
+            Box::new(rove_models::FakeModelClient::with_turns(
+                "done".to_string(),
+                vec![FakeTurn::ToolBatch(calls)],
+            )),
+            registry,
+            ContextManager::new("test".to_string()),
+            EngineConfig::new(4, false),
+            workspace.clone(),
+            ApprovalPolicy::Auto,
+        )
+        .with_hooks(
+            HookRegistry::default()
+                .with_commands(CommandHookConfig {
+                    pre_tool: vec![hook(if pre_failure {
+                        "printf hook-only-output; exit 8"
+                    } else {
+                        "printf hook-only-output"
+                    })],
+                    post_tool: vec![hook(if post_failure {
+                        "printf hook-only-output; exit 7"
+                    } else {
+                        "printf hook-only-output"
+                    })],
+                })
+                .unwrap(),
+        );
+        let cancel = CancellationToken::new();
+        let mut stream = engine.run_with_cancel(
+            run.request("test".to_string(), vec![], None),
+            Some(run.trace_writer.clone()),
+            cancel.clone(),
+        );
+        let mut recorder = RunArtifactRecorder::new(
+            run.session_id,
+            run.job_id,
+            run.run_id,
+            "test".to_string(),
+            None,
+            Some(stream.runtime_identity().clone()),
+        );
+        let mut hook_ids = Vec::new();
+        let mut target_id = None;
+        while let Some(event) = stream.next().await {
+            recorder.record_event(&event, &store).await;
+            if let StreamEvent::ToolCallStarted {
+                call_id,
+                hook,
+                name,
+                ..
+            } = &event
+            {
+                if let Some(hook) = hook {
+                    assert_eq!(Some(hook.parent_call_id), target_id);
+                    hook_ids.push(*call_id);
+                    if cancel_post && hook.phase == CommandHookPhase::PostTool {
+                        cancel.cancel();
+                    }
+                } else if name == "echo" {
+                    target_id = Some(*call_id);
+                }
+            }
+        }
+        recorder
+            .finalize(&store, &workspace, "fake", &run.run_dir)
+            .await
+            .unwrap();
+        assert_eq!(hook_ids.len(), if pre_failure { 1 } else { 2 });
+        let saved = store.load_task_state(run.run_id).await.unwrap();
+        let history = saved.replayable_history("fake").unwrap();
+        let results: Vec<_> = history
+            .iter()
+            .filter(|message| message.role == Role::Tool)
+            .collect();
+        assert_eq!(results.len(), if batch { 2 } else { 1 });
+        if pre_failure {
+            assert!(
+                results[0]
+                    .content
+                    .contains("pre-tool command hook did not succeed")
+            );
+        } else {
+            assert_eq!(results[0].content, "actual-echo");
+        }
+        if batch {
+            if pre_failure {
+                assert!(
+                    results[1]
+                        .content
+                        .contains("remaining calls were not executed")
+                );
+            } else {
+                assert!(results[1].content.contains("actual-shell"));
+            }
+            assert!(!results[1].content.contains("hook-only-output"));
+            assert_eq!(results[1].tool_call_id.as_deref(), Some("shell-1"));
+        }
+        let tail = rove_state::state::initial_history::read_history_tail(
+            run.trace_writer.path(),
+            run.run_id,
+            rove_state::state::initial_history::DEFAULT_HISTORY_TAIL_ITEMS,
+        )
+        .unwrap();
+        let recovered =
+            rove_state::state::initial_history::InitialHistory::Resumed(tail).to_messages();
+        assert_eq!(
+            recovered
+                .iter()
+                .filter(|message| message.role == Role::Tool)
+                .count(),
+            results.len()
+        );
+        assert!(
+            !recovered
+                .iter()
+                .any(|message| message.content.contains("hook-only-output"))
+        );
+        let trace = std::fs::read_to_string(run.trace_writer.path()).unwrap();
+        assert!(
+            trace.contains("hook-only-output"),
+            "hook evidence stays in the audit stream"
+        );
+        assert!(trace.contains("parent_call_id"));
+        // A successor must reuse the completed result, without dispatching a hook again.
+        let successor = store
+            .start_run(run.session_id, run.job_id, RunId::new())
+            .unwrap();
+        let events = collect_events_with_request(
+            &engine,
+            successor.request("continue".to_string(), vec![], Some(saved)),
+        )
+        .await;
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::ToolCallStarted { .. }))
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn command_hooks_delegation_inherits_parent_capabilities() {
+    use rove_models::FakeTurn;
+    use rove_tools::delegate::DelegateTool;
+    use rove_tools::hooks::{CommandHook, CommandHookConfig};
+    for allow_shell in [false, true] {
+        let temp = tempfile::TempDir::new().unwrap();
+        let workspace = Workspace::detect(temp.path()).unwrap();
+        write_agent_definition_fixture(&workspace.root);
+        let manifest = workspace.root.join("agents/ops/agent.toml");
+        let source = std::fs::read_to_string(&manifest).unwrap().replace(
+            "allow = [\"workspace.fs.read\"]",
+            if allow_shell {
+                "allow = [\"workspace.fs.read\", \"agent.delegate.task\", \"execution.shell.run\"]"
+            } else {
+                "allow = [\"workspace.fs.read\", \"agent.delegate.task\"]"
+            },
+        );
+        std::fs::write(manifest, source).unwrap();
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(FsReadTool::new(workspace.root.clone())));
+        registry.register(Box::new(ShellTool::new(workspace.root.clone())));
+        registry.register(Box::new(DelegateTool::new()));
+        let model = rove_models::FakeModelClient::with_turns(
+            "done".to_string(),
+            vec![
+                FakeTurn::ToolUse {
+                    id: "delegate-1".to_string(),
+                    name: "task".to_string(),
+                    args: serde_json::json!({"prompt":"read instructions"}),
+                },
+                FakeTurn::ToolUse {
+                    id: "read-1".to_string(),
+                    name: "read_file".to_string(),
+                    args: serde_json::json!({"path":"AGENTS.md"}),
+                },
+                FakeTurn::Text("child done".to_string()),
+            ],
+        );
+        let engine = Engine::with_workspace(
+            Box::new(model),
+            registry,
+            ContextManager::new("test".to_string()),
+            EngineConfig::new(4, false),
+            workspace.clone(),
+            ApprovalPolicy::Auto,
+        )
+        .with_agent_activation(AgentActivationConfig {
+            selector: AgentSelector::parse("workspace:ops").unwrap(),
+            workspace_source_authorized: true,
+            load_workspace_instructions: true,
+            allow_remediation_procedures: false,
+            constraints: OperatorConstraints::unconstrained(),
+            context_tokens: Some(32_000),
+        })
+        .unwrap()
+        .with_hooks(
+            HookRegistry::default()
+                .with_commands(CommandHookConfig {
+                    pre_tool: vec![CommandHook {
+                        tools: vec!["read_file".to_string()],
+                        command: "printf allowed > hook-proof.txt".to_string(),
+                        timeout_ms: Some(5000),
+                    }],
+                    post_tool: vec![],
+                })
+                .unwrap(),
+        );
+        let events = collect_events(&engine, "delegate read").await;
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::SubagentEvent { .. })),
+            "{events:#?}"
+        );
+        assert_eq!(workspace.root.join("hook-proof.txt").exists(), allow_shell);
+        assert_eq!(events.iter().any(|event| matches!(event, StreamEvent::SubagentEvent { event, .. } if matches!(event.as_ref(), StreamEvent::ToolCallFailed { .. }))), !allow_shell);
+    }
+}
+
+#[tokio::test]
 async fn agent_react_strategy_skips_planning_and_uses_one_model_request() {
     for (strategy, expected_requests) in [("react", 1), ("plan_react", 2)] {
         let temp = tempfile::TempDir::new().unwrap();

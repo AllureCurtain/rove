@@ -445,6 +445,7 @@ mod tests {
                 delta: "subagent answer".into(),
             },
             StreamEvent::ToolCallStarted {
+                hook: None,
                 call_id: CallId::new(),
                 tool_use_id: None,
                 name: "read_file".into(),

@@ -61,6 +61,7 @@ export interface ToolCallView {
   /** Stable run-qualified identity used by the ordered transcript projection. */
   timelineId?: string;
   name: string;
+  hook?: Extract<StreamEvent, { type: "tool_call_started" }>["hook"];
   status: "running" | "waiting" | "done" | "error";
   details: string;
   args?: unknown;
@@ -1237,6 +1238,7 @@ function applyStreamEvent(
           id: event.call_id,
           timelineId,
           name: event.name,
+          hook: event.hook,
           status: "running",
           details: formatValue(event.args),
           args: event.args,

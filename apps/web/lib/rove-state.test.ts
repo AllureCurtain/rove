@@ -38,6 +38,20 @@ function planRevision(overrides: Partial<PlanRevision> = {}): PlanRevision {
 }
 
 describe("workbenchReducer", () => {
+  it("preserves command hook attribution through completion and replay", () => {
+    const hook = { parent_call_id: "target-1", phase: "pre_tool" as const };
+    const events: StreamEvent[] = [
+      { type: "tool_call_started", call_id: "target-1", name: "echo", args: {} },
+      { type: "tool_call_started", call_id: "hook-1", name: "run_shell", args: {}, hook },
+      { type: "tool_call_completed", call_id: "hook-1", result: { call_id: "hook-1", output: "hook output", mutations: [] } },
+      { type: "tool_call_completed", call_id: "target-1", result: { call_id: "target-1", output: "target output", mutations: [] } },
+    ];
+    const state = events.reduce((state, event) => workbenchReducer(state, { type: "stream_event", event }), createWorkbenchState());
+    expect(state.tools.find((tool) => tool.id === "hook-1")).toMatchObject({ hook, output: "hook output", status: "done" });
+    expect(state.tools.find((tool) => tool.id === "target-1")).toMatchObject({ output: "target output", status: "done" });
+    expect(state.tools.find((tool) => tool.id === "target-1")?.hook).toBeUndefined();
+  });
+
   describe("runtime final output", () => {
     const output = "Goal: inspect\noutcome: success\nEvidence: tool_call:1";
     const record: FinalizationRecord = {

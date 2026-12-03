@@ -1560,6 +1560,7 @@ mod tests {
                 aborted: false,
             },
             StreamEvent::ToolCallStarted {
+                hook: None,
                 call_id,
                 tool_use_id: None,
                 name: "read_file".to_string(),
@@ -2353,6 +2354,7 @@ mod tests {
                 delta: "<think>CANARY_HIDDEN_REASONING</think>visible answer".to_string(),
             },
             StreamEvent::ToolCallStarted {
+                hook: None,
                 call_id,
                 tool_use_id: None,
                 name: "read_file".to_string(),

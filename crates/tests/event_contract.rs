@@ -362,3 +362,27 @@ fn mutation_versions_are_additive_in_the_canonical_completed_event() {
         serde_json::from_value(encoded.clone()).unwrap();
     assert_eq!(serde_json::to_value(decoded).unwrap(), encoded);
 }
+
+#[test]
+fn command_hook_attribution_is_additive_and_round_trips() {
+    use rove_foundation::events::{CommandHookInvocation, CommandHookPhase, StreamEvent};
+    let legacy = serde_json::json!({
+        "type": "tool_call_started", "call_id": rove_core::CallId::new(),
+        "name": "echo", "args": {"message": "hello"}
+    });
+    let mut event: StreamEvent = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&event).unwrap(), legacy);
+    if let StreamEvent::ToolCallStarted { hook, .. } = &mut event {
+        *hook = Some(CommandHookInvocation {
+            parent_call_id: rove_core::CallId::new(),
+            phase: CommandHookPhase::PreTool,
+        });
+    }
+    let encoded = serde_json::to_value(&event).unwrap();
+    let decoded: StreamEvent = serde_json::from_value(encoded.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), encoded);
+    assert_eq!(
+        serde_json::to_value(event.redacted_for_review_persistence()).unwrap()["hook"],
+        encoded["hook"]
+    );
+}
