@@ -1,12 +1,13 @@
+//! Product workspace trust bound to executable configuration and credential authority.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, State};
 use rove_app_bootstrap::{
-    ModelSelection, ProjectActivationState, ProjectTrustDecision, ProjectTrustRepository,
-    ProviderCatalog, ProviderProfileId, capability_digest_map,
-    provider_capability_selector_for_workspace,
+    ProjectActivationState, ProjectTrustDecision, ProjectTrustRepository, ProviderCatalog,
+    ProviderProfileId, capability_digest_map, provider_capability_selector_for_workspace,
 };
 use rove_foundation::root::{Workspace, WorkspaceKind};
 
@@ -253,32 +254,19 @@ pub(crate) async fn product_provider_capability_selector(
         let selector = if let Some(profile_id) = &model_config.profile_id {
             let catalog_profile_id = ProviderProfileId::new(profile_id.to_string())
                 .map_err(super::provider_catalog::catalog_error)?;
-            let selection = ModelSelection {
-                profile_id: catalog_profile_id,
-                model: model_config.model.clone(),
-                reasoning: model_config.reasoning.as_str().to_string(),
-                revision: catalog.revision().to_string(),
-            };
-            match catalog.snapshot(&selection, root) {
-                Ok(snapshot) => format!(
-                    "profile={};identity={}",
-                    snapshot.profile_id, snapshot.safe_config_digest
-                ),
+            match catalog.credential_authority_digest(&catalog_profile_id) {
+                Ok(digest) => format!("profile={profile_id};identity={digest}"),
                 Err(_) => {
                     let profile = store.get_provider_profile(profile_id).await?;
                     format!(
-                        "profile={};type={};identity=unavailable;model={}",
+                        "profile={};type={};identity=unavailable",
                         profile.id,
                         product_provider_type_name(profile.provider_type),
-                        model_config.model.trim(),
                     )
                 }
             }
         } else {
-            format!(
-                "profile=none;type=fake;endpoint=;credential_env=;model={}",
-                model_config.model.trim()
-            )
+            continue;
         };
         selectors.insert(selector);
     }

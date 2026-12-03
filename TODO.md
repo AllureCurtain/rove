@@ -12,7 +12,8 @@ Updated: 2026-12-03
   - [x] Correct exec failure exit codes and add redacted canonical JSONL output with checked finalization (#108).
   - [ ] Finish the offline Fake PR (#149; checks passed).
   - [ ] Run CI for stacked PRs and add deterministic browser E2E gates (#115).
-  - [ ] Resolve model-selection trust invalidation and historical forks (#113/#114); implement scoped approval rules, MCP schema compatibility, missing tools and durable rollback (#110–#112/#116); verify the existing unplanned strategy (#118).
+  - [x] Preserve provider credential trust across session model, reasoning and budget changes while binding grants to destination/authentication authority (#113).
+  - [ ] Resolve historical forks (#114); implement scoped approval rules, MCP schema compatibility, missing tools and durable rollback (#110–#112/#116); verify the existing unplanned strategy (#118).
   - [ ] Complete the experimental memory series with Web procedure review, combined regression validation and measured task-quality/cost fixtures; validate durable collaboration on real tasks when the configured provider is usable.
   - [ ] Reconcile project documentation and desktop acceptance status; record unavailable OS/certificate gates without claiming they passed.
 

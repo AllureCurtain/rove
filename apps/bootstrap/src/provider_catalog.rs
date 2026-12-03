@@ -963,6 +963,28 @@ impl ProviderCatalog {
         })
     }
 
+    /// Credential authority excludes per-turn model, reasoning and token budgets.
+    pub fn credential_authority_digest(
+        &self,
+        id: &ProviderProfileId,
+    ) -> Result<String, ProviderCatalogError> {
+        let profile = self.profile_config(id)?;
+        let mut protocol_options = profile.protocol_options.clone();
+        if let Some(options) = protocol_options.as_object_mut() {
+            options.remove("rove_selected_models");
+        }
+        let authority = serde_json::json!({
+            "id": id, "provider_type": profile.provider_type,
+            "base_url": profile.base_url.trim().trim_end_matches('/'),
+            "auth": profile.auth, "headers": profile.headers,
+            "protocol_options": protocol_options,
+        });
+        let bytes = serde_json::to_vec(&authority).map_err(|_| {
+            ProviderCatalogError::Invalid("provider authority cannot be encoded".to_owned())
+        })?;
+        Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
+    }
+
     pub fn resolve(
         &self,
         selection: &ModelSelection,
@@ -1145,6 +1167,39 @@ mod tests {
                 .resolve(&selection, Path::new("."))
                 .unwrap()
                 .safe_config_digest,
+            digest
+        );
+    }
+
+    #[test]
+    fn credential_authority_ignores_models_but_tracks_destinations() {
+        let mut document = UserConfigDocument::from_toml(
+            "schema_version = 1\n[model]\ndefault_profile = 'local'\n[provider.profiles.local]\nprovider_type = 'ollama'\nbase_url = 'http://localhost:11434'\nmodel = 'llama3'",
+        ).unwrap();
+        let id = ProviderProfileId::new("local").unwrap();
+        let digest = ProviderCatalog::from_document(document.clone())
+            .unwrap()
+            .credential_authority_digest(&id)
+            .unwrap();
+        document.provider.profiles.get_mut("local").unwrap().model = "another-model".to_owned();
+        assert_eq!(
+            ProviderCatalog::from_document(document.clone())
+                .unwrap()
+                .credential_authority_digest(&id)
+                .unwrap(),
+            digest
+        );
+        document
+            .provider
+            .profiles
+            .get_mut("local")
+            .unwrap()
+            .base_url = "https://different.example/v1".to_owned();
+        assert_ne!(
+            ProviderCatalog::from_document(document)
+                .unwrap()
+                .credential_authority_digest(&id)
+                .unwrap(),
             digest
         );
     }

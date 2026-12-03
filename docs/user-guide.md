@@ -88,7 +88,7 @@ Steps:
 1. By default, none of these take effect.
 2. Run `rove trust` in the terminal, or use the Project Trust settings in Web to grant capabilities item by item.
 
-Note: the grant binds to the exact directory and a config digest; any config change requires re-confirmation.
+The grant binds to the exact directory and the configuration for each capability. Switching a session’s model, reasoning or budget within an already authorized provider profile preserves its credential grant. Updating that profile’s default model or saved model list also preserves the grant. Changing its endpoint, authentication, headers, protocol options or profile identity requires authorization again. Direct edits to workspace `.rove/config.toml` continue to follow project-configuration trust.
 
 ## Execution budgets
 
