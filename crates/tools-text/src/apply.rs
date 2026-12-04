@@ -72,6 +72,8 @@ pub enum ApplyError {
     OverlappingHunks { path: String, hunk: usize },
     #[error("`{path}` is not valid UTF-8 text")]
     NotText { path: String },
+    #[error("`{path}` mixes LF and CRLF line endings; use an exact edit to preserve its bytes")]
+    MixedLineEndings { path: String },
     #[error("patch touches `{path}` more than once")]
     DuplicatePath { path: String },
 }
@@ -99,6 +101,7 @@ impl ApplyError {
             | Self::AmbiguousContext { path, .. }
             | Self::OverlappingHunks { path, .. }
             | Self::NotText { path }
+            | Self::MixedLineEndings { path }
             | Self::DuplicatePath { path } => path,
         }
     }
@@ -182,6 +185,13 @@ fn apply_hunks(
     before: &str,
     hunks: &[Hunk],
 ) -> Result<(String, Vec<String>), ApplyError> {
+    let total = before.bytes().filter(|byte| *byte == b'\n').count();
+    let crlf = before.matches("\r\n").count();
+    if crlf != 0 && crlf != total {
+        return Err(ApplyError::MixedLineEndings {
+            path: path.to_string(),
+        });
+    }
     let style = EndingStyle::detect(before);
     let mut lines: Vec<String> = split_lines(before);
     let mut warnings = Vec::new();
@@ -195,15 +205,42 @@ fn apply_hunks(
         let expected = hunk.expected_lines();
         let view: Vec<&str> = lines.iter().map(String::as_str).collect();
 
+        // A heading must actually and uniquely exist; it cannot waive the
+        // context ambiguity check or allow a fallback before the heading.
+        let search_start = match hunk.heading.as_deref() {
+            Some(heading) => {
+                let occurrences = count_matches(&view, &[heading]);
+                if occurrences != 1 {
+                    return Err(if occurrences == 0 {
+                        ApplyError::ContextNotFound {
+                            path: path.to_string(),
+                            hunk: hunk_number,
+                        }
+                    } else {
+                        ApplyError::AmbiguousContext {
+                            path: path.to_string(),
+                            hunk: hunk_number,
+                            occurrences,
+                        }
+                    });
+                }
+                locate_context(&view, &[heading], 0)
+                    .expect("a unique heading was counted")
+                    .start
+                    + 1
+            }
+            None => 0,
+        };
+        let search_view = &view[search_start..];
         if !expected.is_empty() {
-            let occurrences = count_matches(&view, &expected);
+            let occurrences = count_matches(search_view, &expected);
             if occurrences == 0 {
                 return Err(ApplyError::ContextNotFound {
                     path: path.to_string(),
                     hunk: hunk_number,
                 });
             }
-            if occurrences > 1 && hunk.heading.is_none() {
+            if occurrences > 1 {
                 return Err(ApplyError::AmbiguousContext {
                     path: path.to_string(),
                     hunk: hunk_number,
@@ -212,21 +249,12 @@ fn apply_hunks(
             }
         }
 
-        // A heading narrows the search window: start looking after it.
-        let search_hint = match hunk.heading.as_deref() {
-            Some(heading) => locate_context(&view, &[heading], cursor)
-                .map(|found| found.start + 1)
-                .unwrap_or(cursor),
-            None => cursor,
-        };
-
-        let found = locate_context(&view, &expected, search_hint).ok_or_else(|| {
-            ApplyError::ContextNotFound {
+        let found = locate_context(search_view, &expected, cursor.saturating_sub(search_start))
+            .ok_or_else(|| ApplyError::ContextNotFound {
                 path: path.to_string(),
                 hunk: hunk_number,
-            }
-        })?;
-        let start = found.start;
+            })?;
+        let start = search_start + found.start;
         let end = start + found.length;
 
         if claimed
@@ -300,8 +328,7 @@ enum EndingStyle {
 }
 
 impl EndingStyle {
-    /// CRLF only when the file uses it consistently; a mixed file is treated as
-    /// LF so an edit does not spread CRLF into LF-only regions.
+    /// Called only after mixed line endings have been refused.
     fn detect(content: &str) -> Self {
         let total = content.matches('\n').count();
         if total == 0 {
@@ -318,7 +345,7 @@ impl EndingStyle {
         };
         let mut out = lines.join(terminator);
         // Preserve whether the file ended with a newline.
-        if original.ends_with('\n') && !out.is_empty() {
+        if original.ends_with('\n') && !lines.is_empty() {
             out.push_str(terminator);
         }
         out
@@ -331,19 +358,112 @@ fn split_lines(content: &str) -> Vec<String> {
     if content.is_empty() {
         return Vec::new();
     }
-    let mut lines: Vec<String> = content
-        .split('\n')
-        .map(|line| line.trim_end_matches('\r').to_string())
-        .collect();
-    if content.ends_with('\n') {
-        lines.pop();
-    }
-    lines
+    content
+        .split_inclusive('\n')
+        .map(|line| {
+            match line.strip_suffix('\n') {
+                Some(line) => line.strip_suffix('\r').unwrap_or(line),
+                None => line,
+            }
+            .to_string()
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_longer_than_source_returns_error_including_empty_files() {
+        for source in ["", "x\n"] {
+            let patch = update(
+                "a",
+                Hunk {
+                    removed: vec!["x".into(), "missing".into()],
+                    added: vec!["y".into()],
+                    ..Hunk::default()
+                },
+            );
+            assert!(matches!(
+                apply_patch(&files(&[("a", source)]), &patch),
+                Err(ApplyError::ContextNotFound { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn headings_cannot_hide_missing_or_ambiguous_context() {
+        for (source, heading) in [
+            ("dup\nmid\ndup\n", "absent"),
+            ("section\ndup\nsection\ndup\n", "section"),
+            ("section\ndup\nmid\ndup\n", "section"),
+            ("dup\nsection\nother\n", "section"),
+        ] {
+            let patch = update(
+                "a",
+                Hunk {
+                    heading: Some(heading.into()),
+                    removed: vec!["dup".into()],
+                    added: vec!["changed".into()],
+                    ..Hunk::default()
+                },
+            );
+            assert!(
+                apply_patch(&files(&[("a", source)]), &patch).is_err(),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn parsed_hunks_keep_interleaved_context_in_its_original_position() {
+        let patch = crate::parse_patch(
+            "*** Begin Patch\n*** Update File: a\n@@\n a\n-b\n+B\n c\n-d\n+D\n*** End Patch",
+        )
+        .unwrap();
+        let outcome = apply_patch(&files(&[("a", "a\nb\nc\nd\n")]), &patch).unwrap();
+        assert_eq!(outcome.changes[0].after.as_deref(), Some("a\nB\nc\nD\n"));
+        assert!(apply_patch(&files(&[("a", "a\nb\nd\nc\n")]), &patch).is_err());
+    }
+
+    #[test]
+    fn a_single_empty_line_is_preserved_on_create_and_update() {
+        let create =
+            crate::parse_patch("*** Begin Patch\n*** Add File: a\n+\n*** End Patch").unwrap();
+        assert_eq!(
+            apply_patch(&BTreeMap::new(), &create).unwrap().changes[0]
+                .after
+                .as_deref(),
+            Some("\n")
+        );
+        let update =
+            crate::parse_patch("*** Begin Patch\n*** Update File: a\n@@\n-x\n+\n*** End Patch")
+                .unwrap();
+        for (before, after) in [("x\n", "\n"), ("x\r\n", "\r\n")] {
+            assert_eq!(
+                apply_patch(&files(&[("a", before)]), &update)
+                    .unwrap()
+                    .changes[0]
+                    .after
+                    .as_deref(),
+                Some(after)
+            );
+        }
+    }
+
+    #[test]
+    fn carriage_returns_beyond_the_terminator_remain_file_content() {
+        let patch = crate::parse_patch(
+            "*** Begin Patch\r\n*** Update File: a\r\n@@\r\n-x\r\r\n+y\r\r\n*** End Patch\r\n",
+        )
+        .unwrap();
+        let outcome = apply_patch(&files(&[("a", "left\r\r\nx\r\r\n")]), &patch).unwrap();
+        assert_eq!(
+            outcome.changes[0].after.as_deref(),
+            Some("left\r\r\ny\r\r\n")
+        );
+    }
 
     fn files(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
         entries
@@ -395,7 +515,7 @@ mod tests {
     }
 
     #[test]
-    fn an_lf_file_stays_lf_and_a_mixed_file_normalizes_to_lf() {
+    fn an_lf_file_stays_lf_and_a_mixed_file_is_refused() {
         let patch = update(
             "a.txt",
             Hunk {
@@ -407,8 +527,8 @@ mod tests {
         let lf = apply_patch(&files(&[("a.txt", "one\ntwo\n")]), &patch).unwrap();
         assert_eq!(lf.changes[0].after.as_deref().unwrap(), "one\nTWO\n");
 
-        let mixed = apply_patch(&files(&[("a.txt", "one\r\ntwo\n")]), &patch).unwrap();
-        assert_eq!(mixed.changes[0].after.as_deref().unwrap(), "one\nTWO\n");
+        let mixed = apply_patch(&files(&[("a.txt", "one\r\ntwo\n")]), &patch);
+        assert!(matches!(mixed, Err(ApplyError::MixedLineEndings { .. })));
     }
 
     #[test]

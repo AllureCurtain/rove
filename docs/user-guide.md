@@ -177,6 +177,14 @@ Provider model lists separate inventory, saved configuration, and real completio
 
 After a session is idle, you can fork any of its fully completed turns, including an earlier turn followed by later messages. The child inherits history only through the chosen turn; later parent turns remain with the parent. The source must still have its complete trace, recovery snapshot and report. Missing or inconsistent source records produce `product_fork_source_invalid` instead of creating a child from incomplete history.
 
+## Multi-file patches
+
+The `apply_patch` tool can create, update, move and delete UTF-8 workspace files in one request. It uses the same approval and Agent capability controls as other writes. Before changing an existing file, the agent must read its complete current contents with explicit `read_file` ranges and supply their observation IDs and versions. A stale, missing, ambiguous or conflicting input rejects the entire patch before writing.
+
+Patches use `*** Begin Patch`, `*** Add File: path`, `*** Update File: path` with `@@` hunks, optional `*** Move to: path`, `*** Delete File: path`, and `*** End Patch`. A request is limited to 32 operations, 256 KiB patch text and 1 MiB per file; larger changes can be split after fresh reads. New destinations cannot overwrite existing paths. Hard-linked files are refused on Unix and Windows. Updates to files mixing LF and CRLF are refused before writing; use an exact edit when preserving those mixed bytes is required.
+
+Each completed write records its diff and byte versions. An I/O failure or cancellation after writing starts can leave partial changes: inspect the reported completed and stopped paths before retrying. A host interruption uses the normal conservative recovery path. This tool does not provide an all-or-nothing filesystem transaction or persistent workspace rollback.
+
 ## Project command hooks
 
 Trusted projects can run commands before or after selected tools. Add this to `.rove/config.toml`:

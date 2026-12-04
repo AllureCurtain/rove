@@ -1298,7 +1298,7 @@ fn localized_bytes_diff(path: &str, before: Option<&[u8]>, after: Option<&[u8]>)
 // Diff line rendering and UTF-8-safe truncation now live in `rove-tools-text`
 // which is where they are testable without a workspace.
 
-fn version_bytes(bytes: &[u8]) -> String {
+pub(crate) fn version_bytes(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
 
     format!("sha256:{:x}", Sha256::digest(bytes))
@@ -1448,7 +1448,9 @@ fn readable_services<'a>(ctx: &'a ToolContext<'_>) -> Result<&'a RuntimeToolServ
     Ok(services)
 }
 
-fn writable_services<'a>(ctx: &'a ToolContext<'_>) -> Result<&'a RuntimeToolServices, ToolError> {
+pub(crate) fn writable_services<'a>(
+    ctx: &'a ToolContext<'_>,
+) -> Result<&'a RuntimeToolServices, ToolError> {
     let services = readable_services(ctx)?;
     if !services.environment.capabilities().filesystem_write {
         return Err(capability_unavailable("filesystem_write"));

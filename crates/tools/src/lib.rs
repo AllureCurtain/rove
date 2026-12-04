@@ -2,6 +2,7 @@
 //!
 //! Extracted from the runtime crate (the historic `runtime/src/tools/` tree).
 
+pub mod apply_patch;
 pub mod coding;
 pub mod collaboration;
 pub mod delegate;
@@ -14,6 +15,7 @@ pub mod mcp;
 pub mod mcp_config;
 pub mod mcp_proxy;
 pub mod memory;
+mod patch_preflight;
 pub mod repository;
 pub mod request_input;
 pub mod review;
