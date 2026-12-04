@@ -55,6 +55,8 @@ Ordered by priority.
 
 ## Recently completed
 
+- 2026-12-04 Web proxy authority: accept normal 127.0.0.1 and IPv6 loopback browser hosts when Next normalizes the internal URL to localhost. Validate Host syntax/port and bind Origin to that actual authority; reject malformed, rebinding and forwarded-header attempts.
+
 - 2026-12-03 Offline Fake follow-up: corrected the Rust formatting failure in PR #149; `cargo fmt --all --check` passes. The pushed commit triggers the full existing CI gates.
 
 - 2026-12-01 Fake offline determinism (branch `fix/fake-offline-determinism`): an explicit `--model fake` (or config-selected offline model) no longer resolves real provider profiles when the catalog lacks a fake-typed profile — it selects the programmatic offline client instead. Previously a keyring-backed active profile made fake runs block inside the macOS keychain approval UI during assembly (the `tui_launch_*` test hangs), violating the no-network-deterministic rule. Mechanism verified end to end: the previously hanging pair passes in 0.63 s with the real keyring-backed user config present and never touches the keychain.

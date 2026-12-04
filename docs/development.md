@@ -233,3 +233,8 @@ For restart recovery, run `restart-prepare`, kill and restart the API process, t
 ## Command hook regression
 
 Project command hooks are exercised by `cargo test -p rove-engine command_hooks --lib`, `cargo test -p rove-app-bootstrap command_hooks --lib`, and `cargo test -p rove-integration-tests --test it command_hooks`. The native process fixture requires the platform shell sandbox (Seatbelt on macOS, bubblewrap on Linux); it does not bypass a sandbox that cannot start. Use canonical `TMPDIR=/private/tmp` on macOS. Commands, approval refusal, pre/post ordering, failure, timeout, cancellation, configuration trust, per-kernel tool budget reservation, native batch identity, trace/checkpoint recovery and delegated Agent permissions are covered without provider credentials. Parent/child aggregate budget enforcement remains a separate follow-up.
+
+
+## Next.js loopback proxy validation
+
+The development/production Next server may normalize its internal request URL to `localhost` even when the browser opens `127.0.0.1` or `[::1]`. The proxy validates the original Host as an exact loopback authority on the same listening port, then compares Origin to that authority. Forwarded headers cannot supply this authority. `pnpm exec vitest run lib/rove-api-proxy.test.ts` covers aliases, malformed authorities and same-site cross-origin requests. Real browser acceptance must use the actual Next host in addition to direct Request fixtures.

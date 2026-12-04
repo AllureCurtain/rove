@@ -28,9 +28,9 @@ export async function proxyRoveApiRequest(
   const site = request.headers.get("sec-fetch-site");
   // The development proxy can hold an operator credential, so it is a local
   // authority boundary before it rewrites browser headers for the API hop.
-  if (!["localhost", "127.0.0.1", "[::1]"].includes(browserUrl.hostname)
-    || (host !== null && host !== browserUrl.host)
-    || (origin !== null && origin !== browserUrl.origin)
+  const browserOrigin = loopbackBrowserOrigin(browserUrl, host);
+  if (browserOrigin === null
+    || (origin !== null && origin !== browserOrigin)
     || (site !== null && site !== "same-origin")) {
     return new Response("request origin not allowed", { status: 403 });
   }
@@ -62,6 +62,19 @@ export async function proxyRoveApiRequest(
     statusText: upstream.statusText,
     headers: proxyResponseHeaders(upstream.headers),
   });
+}
+
+function loopbackBrowserOrigin(serverUrl: URL, host: string | null): string | null {
+  // Next can normalize request.url to localhost even when the browser uses
+  // 127.0.0.1 or [::1]. Validate the actual Host independently; forwarded
+  // headers never supply browser authority.
+  if (serverUrl.protocol !== "http:" && serverUrl.protocol !== "https:") return null;
+  const authority = host ?? serverUrl.host;
+  const match = /^(localhost|127\.0\.0\.1|\[::1\])(?::([1-9][0-9]{0,4}))?$/.exec(authority);
+  if (!match || (match[2] !== undefined && Number(match[2]) > 65535)) return null;
+  const actual = new URL(`${serverUrl.protocol}//${authority}`);
+  if (actual.port !== serverUrl.port) return null;
+  return actual.origin;
 }
 
 function buildUpstreamUrl(

@@ -82,6 +82,38 @@ describe("rove API proxy", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it.each(["localhost", "127.0.0.1", "[::1]"])("accepts the actual %s browser authority after Next URL normalization", async (hostname) => {
+    const fetchImpl = vi.fn().mockResolvedValue(new Response("{}"));
+    const response = await proxyRoveApiRequest(new Request("http://localhost:3000/api/jobs", {
+      headers: { host: `${hostname}:3000`, origin: `http://${hostname}:3000`, "sec-fetch-site": "same-origin", "x-forwarded-host": "untrusted.example" },
+    }), ["jobs"], { apiToken: "fixture", fetchImpl });
+    expect(response.status).toBe(200);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    "localhost:3000,evil.example", "user@localhost:3000", "localhost:3000/path",
+    "localhost:3000#evil", "localhost:3000?evil", "localhost:65536",
+    "localhost:03000", "127.1:3000", "2130706433:3000", "localhost.:3000",
+    "localhost:9999", "[::ffff:127.0.0.1]:3000",
+  ])("rejects malformed or mismatched Host %s", async (host) => {
+    const fetchImpl = vi.fn();
+    const response = await proxyRoveApiRequest(new Request("http://localhost:3000/api/jobs", {
+      headers: { host, "x-forwarded-host": "localhost:3000" },
+    }), ["jobs"], { apiToken: "fixture", fetchImpl });
+    expect(response.status).toBe(403);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("binds Origin to the actual Host, not Next's normalized URL", async () => {
+    const fetchImpl = vi.fn();
+    const response = await proxyRoveApiRequest(new Request("http://localhost:3000/api/jobs", {
+      headers: { host: "127.0.0.1:3000", origin: "http://localhost:3000", "sec-fetch-site": "same-origin" },
+    }), ["jobs"], { apiToken: "fixture", fetchImpl });
+    expect(response.status).toBe(403);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("forwards explicit login credentials and HttpOnly session cookies without a configured proxy token", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(new Response(null, {
       status: 204, headers: { "set-cookie": "rove_session=fixture; Path=/api; HttpOnly; SameSite=Strict" },
