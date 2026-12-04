@@ -207,6 +207,8 @@ With `ask`, each hook command needs its own shell approval. `never` prevents hoo
 
 Completed-turn transcript refreshes retain the current session's message attachments while the server message ledger reloads, so an open image preview stays open. Switching sessions shows only the new session's attachments; retained inactive panes remain hidden and inert.
 
+On narrow screens, selecting a session from the deliberately opened workspace drawer moves focus to the conversation title after the drawer closes. A pointer hover preview closes without pulling focus into the title.
+
 When loading older history, the transcript applies its last reading-position correction even if a busy browser frame arrives late. A new scroll or pointer gesture still takes control immediately.
 
 ## MCP schema compatibility
