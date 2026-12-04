@@ -1409,6 +1409,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/product/workspaces/{workspace_id}/approval-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/approval-rules/{rule_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["revoke"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/product/workspaces/{workspace_id}/files": {
         parameters: {
             query?: never;
@@ -1675,6 +1707,21 @@ export interface components {
             /** @description Required client key, 1..=114 bytes. The retry path reserves the shared message-key prefix. */
             idempotency_key?: string | null;
         };
+        ApprovalRule: {
+            active?: boolean;
+            command_prefix?: string | null;
+            id: string;
+            scope: components["schemas"]["ApprovalRuleScope"];
+            session_id?: string | null;
+            tool: string;
+        };
+        ApprovalRuleChoice: {
+            /** @description None grants this tool; Some grants only a literal shell argv prefix. */
+            command_prefix?: string | null;
+            scope: components["schemas"]["ApprovalRuleScope"];
+        };
+        /** @enum {string} */
+        ApprovalRuleScope: "session" | "project";
         /**
          * @description Opaque durable artifact identity.
          *
@@ -2511,6 +2558,7 @@ export interface components {
             call_id: string;
             name: string;
             reason: string;
+            supports_rules?: boolean;
         };
         PendingInputResponse: {
             /** Format: ulid */
@@ -5028,6 +5076,7 @@ export interface components {
         SubmitApprovalRequest: {
             /** @example approve */
             decision: string;
+            rule?: null | components["schemas"]["ApprovalRuleChoice"];
         };
         SubmitInputRequest: {
             answer: string;
@@ -11556,6 +11605,81 @@ export interface operations {
             };
             /** @description ProductStore is unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalRule"][];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    revoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": boolean;
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

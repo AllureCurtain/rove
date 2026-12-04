@@ -1,5 +1,6 @@
 //! First-party config loading and product assembly for Rove apps.
 
+pub mod approval_rules;
 pub mod assembly;
 pub mod config;
 pub mod factory;

@@ -1297,6 +1297,8 @@ async fn submit_approval_conflicts_when_responder_was_dropped() {
     let (state, record, index) = test_job_record(&temp_dir).await;
     let call_id = CallId::new();
     let request = ToolApprovalRequest {
+        session_id: None,
+        rule_grant: None,
         call_id,
         name: "write_file".to_string(),
         args: serde_json::json!({"path": "result.txt"}),
@@ -1324,6 +1326,7 @@ async fn submit_approval_conflicts_when_responder_was_dropped() {
         State(state),
         Path((record.job_id, call_id)),
         Ok(Json(SubmitApprovalRequest {
+            rule: None,
             decision: ApprovalDecision::Approve,
         })),
     )
@@ -1331,6 +1334,80 @@ async fn submit_approval_conflicts_when_responder_was_dropped() {
     .unwrap_err();
 
     assert_eq!(error.status, StatusCode::CONFLICT);
+    assert_eq!(
+        index.pending_approval_status(call_id).unwrap().as_deref(),
+        Some("cancelled")
+    );
+}
+
+#[tokio::test]
+async fn scoped_approval_does_not_persist_when_cancelled_during_sqlite_decision() {
+    use rove_app_bootstrap::approval_rules::{ApprovalRuleStore, RuleApprovalProvider};
+    use rove_foundation::approval_rules::{ApprovalRuleChoice, ApprovalRuleScope};
+    let temp = tempfile::tempdir().unwrap();
+    let operator = tempfile::tempdir().unwrap();
+    let (state, record, index) = test_job_record(&temp).await;
+    let mut config = record.config.clone();
+    config.user_state_roots = Some(rove_app_bootstrap::UserStateRoots::from_root(
+        operator.path().to_path_buf(),
+    ));
+    let store = ApprovalRuleStore::for_config(&config).unwrap().unwrap();
+    let provider = RuleApprovalProvider {
+        store: store.clone(),
+        inner: Arc::new(ApiApprovalProvider {
+            record: record.clone(),
+            index: index.clone(),
+        }),
+    };
+    let call_id = CallId::new();
+    let pending = provider
+        .begin_approval(ToolApprovalRequest {
+            session_id: Some(record.session_id),
+            rule_grant: None,
+            call_id,
+            name: "write_file".into(),
+            args: serde_json::json!({"path":"result.txt"}),
+            reason: "test".into(),
+        })
+        .await
+        .unwrap();
+    let connection = rusqlite::Connection::open(index.path()).unwrap();
+    connection.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let job_id = record.job_id;
+    let task = tokio::spawn(async move {
+        submit_approval(
+            State(state),
+            Path((job_id, call_id)),
+            Ok(Json(SubmitApprovalRequest {
+                decision: ApprovalDecision::Approve,
+                rule: Some(ApprovalRuleChoice {
+                    scope: ApprovalRuleScope::Project,
+                    command_prefix: None,
+                }),
+            })),
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while record.pending_approvals.lock().await.contains_key(&call_id) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!task.is_finished(), "decision must be blocked by SQLite");
+    assert!(
+        store.list().unwrap().is_empty(),
+        "staged rule must not persist"
+    );
+    record.cancel_token.cancel();
+    drop(pending);
+    drop(connection);
+    assert_eq!(
+        task.await.unwrap().unwrap_err().status,
+        StatusCode::CONFLICT
+    );
+    assert!(store.list().unwrap().is_empty());
     assert_eq!(
         index.pending_approval_status(call_id).unwrap().as_deref(),
         Some("cancelled")
@@ -1576,6 +1653,8 @@ async fn api_approval_registration_cancellation_marks_late_sqlite_insert_cancell
     let handle = tokio::spawn(async move {
         provider
             .begin_approval(ToolApprovalRequest {
+                session_id: None,
+                rule_grant: None,
                 call_id,
                 name: "write_file".to_string(),
                 args: serde_json::json!({"path": "blocked.txt"}),
@@ -1622,6 +1701,8 @@ async fn api_interaction_registration_fails_closed_when_initial_sqlite_insert_fa
         index: short_timeout_index.clone(),
     }
     .begin_approval(ToolApprovalRequest {
+        session_id: None,
+        rule_grant: None,
         call_id,
         name: "write_file".to_string(),
         args: serde_json::json!({"path": "blocked.txt"}),

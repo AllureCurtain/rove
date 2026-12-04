@@ -44,6 +44,7 @@ import { MemorySettings } from "./MemorySettings";
 import { ScheduledTasksSettings } from "./ScheduledTasksSettings";
 import { UsageSettings } from "./UsageSettings";
 import { MCPSettings } from "./MCPSettings";
+import { ApprovalRulesSettings } from "./ApprovalRulesSettings";
 import { ProjectTrustSettings } from "./ProjectTrustSettings";
 import { ProviderTrustPrompt } from "./ProviderTrustPrompt";
 import {
@@ -666,6 +667,7 @@ function ToolsSettings({
         </div>
       ) : null}
 
+      <ApprovalRulesSettings key={workspaceId ?? "none"} workspaceId={workspaceId} />
       <MCPSettings client={client} workspaceId={workspaceId} />
     </section>
   );

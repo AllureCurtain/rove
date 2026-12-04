@@ -520,6 +520,8 @@ fn router_composed(state: ApiState) -> Router {
         .routes(routes!(product::mcp::update_product_mcp_server))
         .routes(routes!(product::mcp::delete_product_mcp_server))
         .routes(routes!(product::mcp::probe_product_mcp_server))
+        .routes(routes!(product::approval_rules::list))
+        .routes(routes!(product::approval_rules::revoke))
         .routes(routes!(product::trust::get_project_trust))
         .routes(routes!(product::trust::decide_project_trust))
         .routes(routes!(product::platform::get_product_runtime_info))

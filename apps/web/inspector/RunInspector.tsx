@@ -1,4 +1,6 @@
 "use client";
+import type { ApprovalRuleChoice } from "../lib/rove-types";
+
 
 import {
   ActivityLogIcon,
@@ -151,7 +153,7 @@ export function RunInspector({
   initialTabs?: WorkPanelTabsState;
   approvalBusy?: string | null;
   approvalError?: string | null;
-  onApproval?: (tool: ToolCallView, decision: "approve" | "reject") => void;
+  onApproval?: (tool: ToolCallView, decision: "approve" | "reject", rule?: ApprovalRuleChoice) => void;
   /**
    * Stop one delegated child under its parent `task` call id (issue #31). The
    * subagents tab's running rows surface it; absent, they stay read-only.

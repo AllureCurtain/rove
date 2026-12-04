@@ -1,3 +1,5 @@
+
+import type { ApprovalRuleChoice } from "../lib/rove-types";
 import type { CreateJobRequest, JobStateResponse, PlanStepComment } from "../lib/rove-types";
 import {
   cancelJob,
@@ -67,7 +69,7 @@ export interface RunController {
   }>;
   attach(jobId: string, expectedRunId?: string | null): Promise<JobStateResponse>;
   cancel(jobId: string): Promise<void>;
-  approve(jobId: string, callId: string, decision: "approve" | "reject", expectedRunId?: string): Promise<void>;
+  approve(jobId: string, callId: string, decision: "approve" | "reject", expectedRunId?: string, rule?: ApprovalRuleChoice): Promise<void>;
   approvePlan(jobId: string, approvalId: string, mode: string, expectedRunId?: string, review?: PlanReviewSubmission): Promise<void>;
   answer(jobId: string, inputId: string, answer: string): Promise<void>;
   /** Stop one delegated child under a parent `task` call id. */
@@ -198,6 +200,18 @@ export function createRunController(
       seq: parseEventSeq(message.lastEventId),
     });
     options.onStreamEvent?.(payload);
+    if ((payload.type === "tool_call_approval_needed" ||
+        (payload.type === "subagent_event" && payload.event.type === "tool_call_approval_needed")) && binding) {
+      // The canonical event describes the request; the live snapshot alone
+      // owns interface capabilities such as operator rule availability.
+      void fetchJobState(binding.jobId).then((state) => {
+        if (isCurrent(expectedGeneration) && !terminal) syncSnapshot(state);
+      }).catch((error: unknown) => {
+        if (isCurrent(expectedGeneration) && !terminal) {
+          dispatch({ type: "set_error", error: describeError(error) });
+        }
+      });
+    }
     if (payload.type === "run_completed") {
       terminal = true;
       closeStream();
@@ -270,7 +284,7 @@ export function createRunController(
       syncSnapshot(jobState);
     },
 
-    async approve(jobId, callId, decision, expectedRunId) {
+    async approve(jobId, callId, decision, expectedRunId, rule) {
       const expectedGeneration = generation;
       assertCurrent(expectedGeneration);
       if (!binding || binding.jobId !== jobId || !binding.runId ||
@@ -281,7 +295,7 @@ export function createRunController(
       if (approvalRequests.has(key)) return;
       approvalRequests.add(key);
       try {
-        const jobState = await approvalDeadline(submitApproval(jobId, callId, decision));
+        const jobState = await approvalDeadline(submitApproval(jobId, callId, decision, rule));
         assertCurrent(expectedGeneration);
         // The POST response is a snapshot, not evidence that this window's
         // decision executed the tool. Do not dispatch an optimistic decision.

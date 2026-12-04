@@ -1,4 +1,6 @@
 "use client";
+import type { ApprovalRuleChoice } from "../lib/rove-types";
+
 
 import {
   CheckIcon,
@@ -184,7 +186,7 @@ export function Transcript({
   onLoadOlderHistory?: () => void | Promise<void>;
   onRetryRestore: () => void;
   onStartNewSession: () => void;
-  onApproval: (tool: ToolCallView, decision: "approve" | "reject") => void;
+  onApproval: (tool: ToolCallView, decision: "approve" | "reject", rule?: ApprovalRuleChoice) => void;
   onApprovalDetail?: (tool: ToolCallView, trigger: HTMLElement) => void;
   approvalError?: string | null;
   /** Resend the prompt of the last turn as a new message (no truncation). */
@@ -1361,7 +1363,7 @@ function ActivityGroup({
   open: boolean;
   onToggle: (activityId: string, head: HTMLElement, open: boolean) => void;
   approvalBusy: string | null;
-  onApproval: (tool: ToolCallView, decision: "approve" | "reject") => void;
+  onApproval: (tool: ToolCallView, decision: "approve" | "reject", rule?: ApprovalRuleChoice) => void;
   onApprovalDetail?: (tool: ToolCallView, trigger: HTMLElement) => void;
   onOpenFile?: (reference: FileReference) => void;
   subagents: SubagentView[];
@@ -1755,10 +1757,18 @@ export function ApprovalCard({
 }: {
   tool: ToolCallView;
   busy: boolean;
-  onApproval: (tool: ToolCallView, decision: "approve" | "reject") => void;
+  onApproval: (tool: ToolCallView, decision: "approve" | "reject", rule?: ApprovalRuleChoice) => void;
   onDetail?: (tool: ToolCallView, trigger: HTMLElement) => void;
 }) {
   const { t } = useCopy();
+  const [scope, setScope] = useState<"once" | "session" | "project">("once");
+  const [prefix, setPrefix] = useState("");
+  const [prefixOnly, setPrefixOnly] = useState(false);
+  useEffect(() => { setScope("once"); setPrefix(""); setPrefixOnly(false); }, [tool.id, tool.pendingApproval?.supports_rules]);
+  const rule: ApprovalRuleChoice | undefined = !tool.pendingApproval?.supports_rules || scope === "once" ? undefined : {
+    scope, ...(prefixOnly ? { command_prefix: prefix } : {}),
+  };
+
 
   return (
     <article
@@ -1772,7 +1782,7 @@ export function ApprovalCard({
         <span><strong>{t("inspector.statusWaitingApproval")}</strong><small>{tool.name}</small></span>
       </div>
       <p>{tool.reason ?? tool.details}</p>
-      <p>{t("inspector.approvalScope")}</p>
+      <p>{rule ? "允许规则仍受当前安全策略和工作区边界限制。" : t("inspector.approvalScope")}</p>
       {busy ? <p role="status">{t("inspector.approvalSubmitting")}</p> : null}
       {onDetail ? <button type="button" className="secondary"
         onClick={(event) => onDetail(tool, event.currentTarget)}>
@@ -1781,11 +1791,26 @@ export function ApprovalCard({
       {tool.args !== undefined || tool.pendingApproval ? (
         <pre tabIndex={0}>{formatValue(tool.args ?? tool.pendingApproval?.args)}</pre>
       ) : null}
+      {tool.pendingApproval?.supports_rules ? <>
+      <label className="field">
+        <span>允许范围</span>
+        <select aria-label="允许范围" disabled={busy} value={scope} onChange={(event) => setScope(event.target.value as typeof scope)}>
+          <option value="once">仅本次</option>
+          <option value="session">本会话允许此工具</option>
+          <option value="project">本项目允许此工具</option>
+        </select>
+      </label>
+      {scope !== "once" && tool.name === "run_shell" ? <>
+        <label className="settings-checkbox"><input type="checkbox" checked={prefixOnly} disabled={busy} onChange={(event) => setPrefixOnly(event.target.checked)} />仅允许命令前缀</label>
+        {prefixOnly ? <label className="field"><span>命令前缀</span><input aria-label="命令前缀" value={prefix} maxLength={512} disabled={busy} onChange={(event) => setPrefix(event.target.value)} placeholder="例如 cargo test" /></label> : null}
+      </> : null}
+      {scope !== "once" ? <p>后续匹配的调用将自动获批。可在设置 → 工具中查看和撤销。</p> : null}
+      </> : null}
       <div className="field-actions">
         <button
           type="button"
-          disabled={busy || !tool.pendingApproval}
-          onClick={() => onApproval(tool, "approve")}
+          disabled={busy || !tool.pendingApproval || (rule !== undefined && prefixOnly && !prefix.trim())}
+          onClick={() => onApproval(tool, "approve", rule)}
         >
           <CheckIcon />
           {t("chat.approve")}

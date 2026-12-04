@@ -1,6 +1,8 @@
 import { browserSessionBinding } from "../platform/browser-auth";
 import type {
   ApprovalDecision,
+  ApprovalRuleChoice,
+  ApprovalRule,
   BenchRunDetail,
   BenchTaskResult,
   CreateJobRequest,
@@ -158,6 +160,7 @@ export async function submitApproval(
   jobId: string,
   callId: string,
   decision: ApprovalDecision,
+  rule?: ApprovalRuleChoice,
 ): Promise<JobStateResponse> {
   const response = await apiFetch(
     apiUrl(`/jobs/${encodeURIComponent(jobId)}/approvals/${encodeURIComponent(callId)}`),
@@ -166,7 +169,7 @@ export async function submitApproval(
       headers: {
         "content-type": "application/json",
       },
-      body: JSON.stringify({ decision }),
+      body: JSON.stringify({ decision, ...(rule ? { rule } : {}) }),
     },
   );
   return parseJson<JobStateResponse>(response);
@@ -463,4 +466,11 @@ class AuthorizedEventSource extends EventTarget {
       }
     }
   }
+}
+
+export async function listApprovalRules(workspaceId: string, signal?: AbortSignal): Promise<ApprovalRule[]> {
+  return parseJson<ApprovalRule[]>(await apiFetch(apiUrl(`/product/workspaces/${encodeURIComponent(workspaceId)}/approval-rules`), { signal }));
+}
+export async function revokeApprovalRule(workspaceId: string, ruleId: string): Promise<boolean> {
+  return parseJson<boolean>(await apiFetch(apiUrl(`/product/workspaces/${encodeURIComponent(workspaceId)}/approval-rules/${encodeURIComponent(ruleId)}`), { method: "DELETE" }));
 }

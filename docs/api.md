@@ -84,3 +84,10 @@ Clients should branch on `code` and never parse the `error` text.
 ## Completion and persistence failure
 
 A live `run_completed` is published only after terminal artifacts are verified and the product claim is settled. If persistence fails, the SSE transport fails without publishing completion, `/jobs/{id}/state` reports `error`, and product sessions require attention. Reconnecting must query state; EOF alone is not success. Historical replay also withholds a terminal whose checkpoint/report cannot be verified. Product transcripts preserve available events and sequence numbers, mark the segment `error`, and report `runtime_state_unavailable` with partial history. Raw report/artifact endpoints still return available evidence; their contents alone do not prove a complete run.
+
+
+### Scoped approval rules
+
+`POST /jobs/{job_id}/approvals/{call_id}` accepts optional `rule: { scope: "session" | "project", command_prefix?: string }` only with `decision: "approve"` and a live rule-capable request. `pending_approvals[].supports_rules` indicates availability; live Web events reconcile the authoritative job snapshot before offering it. Unsupported/stale requests or invalid choices do not create grants; acceptance still awaits shared runtime resolution and canonical events.
+
+`GET /product/workspaces/{workspace_id}/approval-rules` lists active/inactive operator rules; `DELETE /product/workspaces/{workspace_id}/approval-rules/{rule_id}` returns whether that workspace's rule was removed. Both use the same bearer authentication and server-owned workspace resolution as other product routes. There is no standalone create-rule endpoint.

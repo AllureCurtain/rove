@@ -12,6 +12,7 @@
 //! the engine and the tool layer dispatch through it.
 
 pub mod agents_leaves;
+pub mod approval_rules;
 pub mod boundary;
 pub mod capability;
 pub mod compaction_facts;

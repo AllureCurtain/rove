@@ -42,13 +42,23 @@ pub(crate) fn render_modal(
 
     match modal {
         InteractionModalView::Approval {
-            name, args, reason, ..
+            name,
+            args,
+            reason,
+            supports_rules,
+            ..
         } => render_approval(
             frame,
             area,
             name,
             args,
-            reason,
+            &if *supports_rules {
+                format!(
+                    "{reason}\nF6: allow tool in session; F7: allow tool in project. Ctrl+F6/F7: current command prefix."
+                )
+            } else {
+                reason.clone()
+            },
             interaction_key_mode,
             approval_confirmation,
         ),

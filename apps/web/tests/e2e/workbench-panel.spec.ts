@@ -232,3 +232,16 @@ test("opening a file does not discard pending pagination or leave loading stuck"
   await page.getByRole("tab", { name: "first.txt", exact: true }).click();
   await expect(viewer.getByText("selected file content", { exact: true })).toBeVisible();
 });
+
+
+for (const scope of ["session", "project"] as const) {
+  test(`live approval forwards explicit ${scope} permission`, async ({ page }) => {
+    const { inline } = await pendingRun(page);
+    await expect(inline.getByRole("combobox", { name: "允许范围" })).toHaveValue("once");
+    await inline.getByRole("combobox", { name: "允许范围" }).selectOption(scope);
+    const request = page.waitForRequest((request) => request.url().includes("/approvals/") && request.method() === "POST");
+    await inline.getByRole("button", { name: "批准", exact: true }).click();
+    expect((await request).postDataJSON()).toEqual({ decision: "approve", rule: { scope } });
+    await expect(inline).toHaveCount(0);
+  });
+}

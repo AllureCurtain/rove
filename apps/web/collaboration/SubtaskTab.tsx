@@ -1,4 +1,6 @@
 "use client";
+import type { ApprovalRuleChoice } from "../lib/rove-types";
+
 
 import {
   ArrowDownIcon,
@@ -806,12 +808,12 @@ function JobInteractions({
     return null;
   }
 
-  async function decide(tool: ToolCallView, decision: "approve" | "reject") {
+  async function decide(tool: ToolCallView, decision: "approve" | "reject", rule?: ApprovalRuleChoice) {
     if (!jobId || !tool.pendingApproval || busy) return;
     setBusy(tool.id);
     onError(null);
     try {
-      const next = await submitApproval(jobId, tool.id, decision);
+      const next = await submitApproval(jobId, tool.id, decision, rule);
       setJob(next);
       onMutated();
     } catch (caught) {
@@ -881,7 +883,7 @@ function JobInteractions({
             key={pending.call_id}
             tool={tool}
             busy={busy === pending.call_id}
-            onApproval={(selected, decision) => void decide(selected, decision)}
+            onApproval={(selected, decision, rule) => void decide(selected, decision, rule)}
           />
         );
       })}

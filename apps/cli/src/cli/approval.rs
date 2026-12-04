@@ -40,16 +40,77 @@ fn prompt_for_approval<R: BufRead, W: Write>(
         request.name, request.reason
     )?;
     writeln!(writer, "  args: {}", request.args)?;
-    write!(writer, "approve? (y/N): ")?;
+    if request.rule_grant.is_some() {
+        writeln!(
+            writer,
+            "s: allow this tool for this session; p: allow this tool for this project"
+        )?;
+        if request.name == "run_shell" {
+            writeln!(
+                writer,
+                "sc / pc: allow a literal command prefix for this session / project"
+            )?;
+        }
+    }
+    write!(writer, "approve? (y/N/s/p/sc/pc): ")?;
     writer.flush()?;
 
     let mut input = String::new();
     reader.read_line(&mut input)?;
+    if matches!(input.trim(), "s" | "p" | "sc" | "pc") {
+        let Some(grant) = &request.rule_grant else {
+            return Ok(ApprovalDecision::Reject);
+        };
+        let scope = if input.trim().starts_with('s') {
+            rove_foundation::approval_rules::ApprovalRuleScope::Session
+        } else {
+            rove_foundation::approval_rules::ApprovalRuleScope::Project
+        };
+        let command_prefix = if input.trim().ends_with('c') {
+            write!(writer, "literal command prefix: ")?;
+            writer.flush()?;
+            let mut prefix = String::new();
+            reader.read_line(&mut prefix)?;
+            Some(prefix.trim().to_owned())
+        } else {
+            None
+        };
+        match grant.grant(&rove_foundation::approval_rules::ApprovalRuleChoice {
+            scope,
+            command_prefix,
+        }) {
+            Ok(_) => return Ok(ApprovalDecision::Approve),
+            Err(error) => {
+                writeln!(writer, "{error}")?;
+                return Ok(ApprovalDecision::Reject);
+            }
+        }
+    }
     if matches!(input.trim(), "y" | "Y" | "yes" | "YES" | "Yes") {
         Ok(ApprovalDecision::Approve)
     } else {
         Ok(ApprovalDecision::Reject)
     }
+}
+
+/// Rules are created only from a pending approval; this command only inspects or revokes.
+pub fn manage_rules(
+    cwd: Option<String>,
+    command: crate::cli::args::ApprovalRulesCommand,
+) -> anyhow::Result<()> {
+    let cwd = cwd
+        .map(std::path::PathBuf::from)
+        .unwrap_or(std::env::current_dir()?);
+    let config = rove_app_bootstrap::AppConfig::load(&cwd, Default::default())?;
+    let store = rove_app_bootstrap::approval_rules::ApprovalRuleStore::for_config(&config)?
+        .ok_or_else(|| anyhow::anyhow!("operator approval rule storage unavailable"))?;
+    match command {
+        crate::cli::args::ApprovalRulesCommand::List => {
+            println!("{}", serde_json::to_string_pretty(&store.list()?)?)
+        }
+        crate::cli::args::ApprovalRulesCommand::Revoke { id } => println!("{}", store.revoke(&id)?),
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -62,6 +123,8 @@ mod tests {
 
     fn request() -> ToolApprovalRequest {
         ToolApprovalRequest {
+            session_id: None,
+            rule_grant: None,
             call_id: CallId::new(),
             name: "write_file".to_string(),
             args: serde_json::json!({"path":"approved.txt"}),

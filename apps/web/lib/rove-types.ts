@@ -781,3 +781,6 @@ function wireBytes(value: string): number {
   return new TextEncoder().encode(value).length;
 }
 
+
+export type ApprovalRuleChoice = Schema<"ApprovalRuleChoice">;
+export type ApprovalRule = Schema<"ApprovalRule">;

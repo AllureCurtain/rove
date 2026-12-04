@@ -190,9 +190,16 @@ impl InteractionController {
     fn activate(
         &mut self,
         request: TuiInteractionRequest,
-        view: InteractionModalView,
+        mut view: InteractionModalView,
         state: &mut TuiState,
     ) {
+        if let (
+            TuiInteractionRequest::Approval { request, .. },
+            InteractionModalView::Approval { supports_rules, .. },
+        ) = (&request, &mut view)
+        {
+            *supports_rules = request.rule_grant.is_some();
+        }
         if state.modal.is_some() || request.responder_is_closed() {
             return;
         }
@@ -211,6 +218,7 @@ impl InteractionController {
                 reason,
             } => self.offer_view(
                 InteractionModalView::Approval {
+                    supports_rules: false,
                     call_id: *call_id,
                     name: name.clone(),
                     args: args.clone(),
@@ -237,10 +245,9 @@ impl InteractionController {
 
     fn resolve(&mut self, action: &TerminalAction) {
         let matches = self.active_armed
-            && self
-                .active_request
-                .as_ref()
-                .is_some_and(|request| action_matches_request(action, request));
+            && self.active_request.as_ref().is_some_and(|request| {
+                !request.responder_is_closed() && action_matches_request(action, request)
+            });
         if !matches {
             return;
         }
@@ -252,6 +259,42 @@ impl InteractionController {
         self.active_armed = false;
         self.modal_drawn = false;
         match (request, action) {
+            (
+                TuiInteractionRequest::Approval {
+                    request,
+                    respond_to,
+                },
+                TerminalAction::AllowScopedTool {
+                    scope,
+                    command_prefix,
+                    ..
+                },
+            ) => {
+                let choice = rove_foundation::approval_rules::ApprovalRuleChoice {
+                    scope: *scope,
+                    command_prefix: if *command_prefix {
+                        request
+                            .args
+                            .get("command")
+                            .and_then(|value| value.as_str())
+                            .map(str::to_owned)
+                    } else {
+                        None
+                    },
+                };
+                let valid = !*command_prefix
+                    || (request.name == "run_shell" && choice.command_prefix.is_some());
+                let allowed = valid
+                    && request
+                        .rule_grant
+                        .as_ref()
+                        .is_some_and(|grant| grant.grant(&choice).is_ok());
+                let _ = respond_to.send(if allowed {
+                    ApprovalDecision::Approve
+                } else {
+                    ApprovalDecision::Reject
+                });
+            }
             (
                 TuiInteractionRequest::Approval { respond_to, .. },
                 TerminalAction::ApproveTool { .. },
@@ -391,7 +434,9 @@ fn interaction_kind(request: &TuiInteractionRequest) -> InteractionModalKind {
 fn action_matches_request(action: &TerminalAction, request: &TuiInteractionRequest) -> bool {
     match (action, request) {
         (
-            TerminalAction::ApproveTool { call_id } | TerminalAction::RejectTool { call_id },
+            TerminalAction::ApproveTool { call_id }
+            | TerminalAction::RejectTool { call_id }
+            | TerminalAction::AllowScopedTool { call_id, .. },
             TuiInteractionRequest::Approval { request, .. },
         ) => *call_id == request.call_id,
         (
@@ -1908,7 +1953,8 @@ async fn apply_active_effects(
                 }
             }
             TuiEffect::Dispatch(
-                action @ (TerminalAction::ApproveTool { .. }
+                action @ (TerminalAction::AllowScopedTool { .. }
+                | TerminalAction::ApproveTool { .. }
                 | TerminalAction::RejectTool { .. }
                 | TerminalAction::SubmitInput { .. }),
             ) => {
@@ -2148,6 +2194,7 @@ fn is_interaction_decision(action: &TuiAction) -> bool {
     matches!(
         action,
         TuiAction::PrepareApproval { .. }
+            | TuiAction::AllowScopedInteraction { .. }
             | TuiAction::ApproveInteraction { .. }
             | TuiAction::RejectInteraction { .. }
             | TuiAction::SubmitInteraction { .. }
@@ -2611,6 +2658,8 @@ mod tests {
         (
             TerminalInteractionRequest::Approval {
                 request: ToolApprovalRequest {
+                    session_id: None,
+                    rule_grant: None,
                     call_id,
                     name: "write_file".to_string(),
                     args: serde_json::json!({"path":"out.txt"}),
@@ -2639,6 +2688,7 @@ mod tests {
 
     fn approval_view(call_id: CallId) -> InteractionModalView {
         InteractionModalView::Approval {
+            supports_rules: false,
             call_id,
             name: "write_file".to_string(),
             args: serde_json::json!({"path":"out.txt"}),
@@ -2720,6 +2770,42 @@ mod tests {
         assert!(checkpoint.last_event_seq.is_none());
         assert_eq!(checkpoint.preserved_tail, history);
         assert_eq!(checkpoint.summary.as_deref(), Some("checkpoint summary"));
+    }
+
+    #[test]
+    fn cancelled_armed_modal_cannot_stage_scoped_approval() {
+        #[derive(Debug)]
+        struct CountGrant(std::sync::atomic::AtomicUsize);
+        impl rove_foundation::approval_rules::ApprovalRuleGrant for CountGrant {
+            fn grant(
+                &self,
+                _: &rove_foundation::approval_rules::ApprovalRuleChoice,
+            ) -> Result<String, rove_core::ToolError> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok("receipt".into())
+            }
+        }
+        let grant = Arc::new(CountGrant(std::sync::atomic::AtomicUsize::new(0)));
+        let call_id = CallId::new();
+        let (mut request, response) = approval_request(call_id);
+        if let TerminalInteractionRequest::Approval { request, .. } = &mut request {
+            request.rule_grant = Some(grant.clone());
+        }
+        let mut state = TuiState {
+            run_lifecycle: RunLifecycle::Running,
+            ..Default::default()
+        };
+        let mut controller = InteractionController::default();
+        controller.offer_request(request, &mut state);
+        controller.offer_view(approval_view(call_id), &mut state);
+        arm_controller(&mut controller);
+        drop(response);
+        controller.resolve(&TerminalAction::AllowScopedTool {
+            call_id,
+            scope: rove_foundation::approval_rules::ApprovalRuleScope::Project,
+            command_prefix: false,
+        });
+        assert_eq!(grant.0.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -2880,6 +2966,8 @@ mod tests {
         let pending = providers
             .approval_provider
             .begin_approval(ToolApprovalRequest {
+                session_id: None,
+                rule_grant: None,
                 call_id: CallId::new(),
                 name: "write_file".to_string(),
                 args: serde_json::json!({"path":"old.txt"}),
@@ -3016,6 +3104,8 @@ mod tests {
         let pending = providers
             .approval_provider
             .begin_approval(ToolApprovalRequest {
+                session_id: None,
+                rule_grant: None,
                 call_id,
                 name: "write_file".to_string(),
                 args: serde_json::json!({"path":"approved.txt"}),
@@ -3156,6 +3246,8 @@ mod tests {
         let pending = providers
             .approval_provider
             .begin_approval(ToolApprovalRequest {
+                session_id: None,
+                rule_grant: None,
                 call_id,
                 name: "write_file".to_string(),
                 args: serde_json::json!({"path":"approved.txt"}),
@@ -3466,6 +3558,8 @@ mod tests {
         let approval = providers
             .approval_provider
             .begin_approval(ToolApprovalRequest {
+                session_id: None,
+                rule_grant: None,
                 call_id: approval_id,
                 name: "write_file".to_string(),
                 args: serde_json::json!({"path":"blocked.txt"}),
@@ -3608,6 +3702,8 @@ mod tests {
         let stale_approval = interaction_providers
             .approval_provider
             .begin_approval(ToolApprovalRequest {
+                session_id: None,
+                rule_grant: None,
                 call_id: CallId::new(),
                 name: "write_file".to_string(),
                 args: serde_json::json!({"path":"stale.txt"}),
@@ -3712,6 +3808,8 @@ mod tests {
         let pending_approval = interaction_providers
             .approval_provider
             .begin_approval(ToolApprovalRequest {
+                session_id: None,
+                rule_grant: None,
                 call_id,
                 name: "write_file".to_string(),
                 args: serde_json::json!({"path":"cancelled.txt"}),
@@ -4020,6 +4118,8 @@ mod tests {
         let pending = providers
             .approval_provider
             .begin_approval(ToolApprovalRequest {
+                session_id: None,
+                rule_grant: None,
                 call_id: CallId::new(),
                 name: "write_file".to_string(),
                 args: serde_json::json!({"path":"must-not-exist.txt"}),

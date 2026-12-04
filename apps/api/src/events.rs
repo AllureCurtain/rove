@@ -408,6 +408,7 @@ pub(crate) async fn pending_approvals_response(record: &JobRecord) -> Vec<Pendin
         .await
         .values()
         .map(|pending| PendingApprovalResponse {
+            supports_rules: pending.request.rule_grant.is_some(),
             call_id: pending.request.call_id,
             name: pending.request.name.clone(),
             args: pending.request.args.clone(),
