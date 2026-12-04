@@ -77,6 +77,16 @@ pub(crate) fn workspace_target_paths(action: &ToolAction) -> Vec<String> {
     const MAX_TARGET_PATHS: usize = 64;
     let mut paths = Vec::new();
     for call in action.calls() {
+        if call.name == "apply_patch"
+            && let Some(patch) = call.args.get("patch").and_then(serde_json::Value::as_str)
+        {
+            for path in rove_tools::apply_patch::target_paths(patch) {
+                push_target_path(&mut paths, &path);
+                if paths.len() >= MAX_TARGET_PATHS {
+                    break;
+                }
+            }
+        }
         let fields: &[&str] = match call.name.as_str() {
             "read_file" | "write_file" | "edit_file" | "delete_path" | "list_directory"
             | "glob_paths" | "search_code" => &["path"],
@@ -1640,6 +1650,20 @@ mod tests {
         assert_eq!(
             workspace_target_paths(&action),
             vec!["apps/web/new.ts", "apps/web/old.ts"]
+        );
+    }
+
+    #[test]
+    fn patch_targets_include_new_files_and_move_destinations() {
+        let action = ToolAction::Call(ToolCallAction {
+            call_id: CallId::new(),
+            tool_use_id: None,
+            name: "apply_patch".into(),
+            args: serde_json::json!({"patch": "*** Begin Patch\n*** Add File: docs/new.md\n+note\n*** Update File: src/old.rs\n*** Move to: src/new.rs\n@@\n-old\n+new\n*** End Patch", "observations": []}),
+        });
+        assert_eq!(
+            workspace_target_paths(&action),
+            vec!["docs/new.md", "src/new.rs", "src/old.rs"]
         );
     }
 

@@ -133,6 +133,13 @@ pub struct VersionedFile {
 #[async_trait]
 pub trait WorkspaceFileSystem: Send + Sync {
     fn root(&self) -> &Path;
+    /// Preflight a mutation without creating files or directories. Adapters
+    /// must explicitly support this before a multi-file patch can dispatch.
+    async fn validate_write_path(&self, _raw_path: &str) -> Result<(), EnvironmentError> {
+        Err(EnvironmentError::CapabilityUnavailable(
+            "write_path_preflight",
+        ))
+    }
     async fn read_utf8(&self, raw_path: &str) -> Result<String, EnvironmentError>;
     async fn write_utf8(
         &self,
@@ -544,6 +551,60 @@ pub struct LocalFileSystem {
 impl WorkspaceFileSystem for LocalFileSystem {
     fn root(&self) -> &Path {
         &self.root
+    }
+
+    async fn validate_write_path(&self, raw_path: &str) -> Result<(), EnvironmentError> {
+        if self.read_only {
+            return Err(EnvironmentError::CapabilityUnavailable("filesystem_write"));
+        }
+        let path = resolve_workspace_write_path(&self.root, raw_path)
+            .map_err(|error| EnvironmentError::InvalidPath(error.to_string()))?;
+        match tokio::fs::symlink_metadata(&path).await {
+            #[cfg(unix)]
+            Ok(metadata)
+                if metadata.is_file() && std::os::unix::fs::MetadataExt::nlink(&metadata) > 1 =>
+            {
+                return Err(EnvironmentError::InvalidPath(
+                    "multi-file mutations refuse hard-linked files".into(),
+                ));
+            }
+            Ok(metadata) if !metadata.is_file() && !metadata.is_dir() => {
+                return Err(EnvironmentError::InvalidPath(
+                    "mutation target is not a regular file or directory".into(),
+                ));
+            }
+            #[cfg(windows)]
+            Ok(metadata) if metadata.is_file() => {
+                let file = std::fs::File::open(&path)
+                    .map_err(|error| EnvironmentError::Host(error.to_string()))?;
+                let information = winapi_util::file::information(&file)
+                    .map_err(|error| EnvironmentError::Host(error.to_string()))?;
+                if information.number_of_links() != 1 {
+                    return Err(EnvironmentError::InvalidPath(
+                        "multi-file mutations refuse hard-linked files".into(),
+                    ));
+                }
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(EnvironmentError::Host(error.to_string())),
+        }
+        let mut parent = path.parent();
+        while let Some(path) = parent {
+            match tokio::fs::metadata(path).await {
+                Ok(metadata) if metadata.is_dir() => return Ok(()),
+                Ok(_) => {
+                    return Err(EnvironmentError::Conflict(
+                        "parent is not a directory".into(),
+                    ));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    parent = path.parent()
+                }
+                Err(error) => return Err(EnvironmentError::Host(error.to_string())),
+            }
+        }
+        Err(EnvironmentError::Boundary)
     }
 
     async fn read_utf8(&self, raw_path: &str) -> Result<String, EnvironmentError> {
@@ -1059,6 +1120,21 @@ impl InMemoryFileSystem {
 impl WorkspaceFileSystem for InMemoryFileSystem {
     fn root(&self) -> &Path {
         &self.root
+    }
+
+    async fn validate_write_path(&self, raw_path: &str) -> Result<(), EnvironmentError> {
+        let normalized = Self::normalize(raw_path)?;
+        let files = self.files.read().await;
+        let mut parent = Path::new(&normalized).parent();
+        while let Some(path) = parent {
+            if files.contains_key(&path.to_string_lossy().replace('\\', "/")) {
+                return Err(EnvironmentError::Conflict(
+                    "parent is not a directory".into(),
+                ));
+            }
+            parent = path.parent();
+        }
+        Ok(())
     }
 
     async fn read_utf8(&self, raw_path: &str) -> Result<String, EnvironmentError> {

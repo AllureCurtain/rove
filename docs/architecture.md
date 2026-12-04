@@ -130,6 +130,8 @@ Recovery: API construction first takes exclusive OS file ownership of the Produc
 
 ## Memory and context
 
+Multi-file `apply_patch` reuses the pure `rove-tools-text` parser/apply kernel and the existing ToolRegistry/Executor/Engine path. Runtime file observations, environment write-path preflight and the shared workspace write lease bound its authority. It validates the whole request before mutations, then returns canonical mutation evidence with explicit incomplete outcomes if execution stops. It adds no second event stream or persistent snapshot format.
+
 - Three layers: working memory (in-process messages), session memory (`memory/sessions/<session_id>.md`), and persistent memory (`MEMORY.md` + `topics/*.md`, managed by `save_memory`/`read_memory`/`reindex_memory`, which reject suspected secrets and ephemeral content).
 - Recall is CJK-aware lexical scoring (smoothed IDF + field weights + confidence + recency boost), capped by `memory.recall_limit`. There is no vector RAG; workspace retrieval goes through tools.
 - Prompt order: system → persistent memory → session memory → compaction summary → recent history → current user message. A native tool call and its result are selected as one unit.

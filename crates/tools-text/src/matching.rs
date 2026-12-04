@@ -89,6 +89,9 @@ pub(crate) fn count_matches(haystack: &[&str], needle: &[&str]) -> usize {
     if needle.is_empty() {
         return 1;
     }
+    if needle.len() > haystack.len() {
+        return 0;
+    }
     for confidence in [
         MatchConfidence::Exact,
         MatchConfidence::TrailingWhitespace,

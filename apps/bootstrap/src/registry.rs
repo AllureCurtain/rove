@@ -8,6 +8,7 @@ use rove_review::{
     ReviewGlobPathsTool, ReviewListDirectoryTool, ReviewReadFileTool, ReviewRepositoryMapTool,
     ReviewSearchCodeTool, ReviewSubmissionStore, ReviewSubmitFindingsTool, ReviewTargetDiffTool,
 };
+use rove_tools::apply_patch::ApplyPatchTool;
 use rove_tools::coding::{
     DeletePathTool, EditFileTool, GlobPathsTool, ListDirectoryTool, MovePathTool,
     WorkspaceCheckpointTool, WorkspaceDiffTool, WorkspaceRewindTool,
@@ -51,6 +52,7 @@ pub fn tool_registry_with_shell_policy(
     registry.register(Box::new(FsReadTool::new(workspace.root.clone())));
     registry.register(Box::new(FsWriteTool::new(workspace.root.clone())));
     registry.register(Box::new(EditFileTool::new()));
+    registry.register(Box::new(ApplyPatchTool));
     registry.register(Box::new(DeletePathTool::new()));
     registry.register(Box::new(MovePathTool::new()));
     registry.register(Box::new(ListDirectoryTool::new()));

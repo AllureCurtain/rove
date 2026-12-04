@@ -139,6 +139,10 @@ pub enum PatchParseError {
     UpdateWithoutHunks { path: String },
     #[error("patch declares no file operations")]
     Empty,
+    #[error("line {line}: content follows the end of the patch")]
+    TrailingContent { line: usize },
+    #[error("line {line}: update declares more than one move destination")]
+    DuplicateMove { line: usize },
 }
 
 /// Parse a heredoc patch into a [`Patch`].
@@ -148,8 +152,8 @@ pub enum PatchParseError {
 /// own trailing whitespace.
 pub fn parse_patch(input: &str) -> Result<Patch, PatchParseError> {
     let raw_lines: Vec<&str> = input
-        .lines()
-        .map(|line| line.trim_end_matches('\r'))
+        .split_terminator('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
         .collect();
     let mut cursor = 0;
     while cursor < raw_lines.len() && raw_lines[cursor].trim().is_empty() {
@@ -175,6 +179,14 @@ pub fn parse_patch(input: &str) -> Result<Patch, PatchParseError> {
     }
     if !saw_end {
         return Err(PatchParseError::MissingEnd);
+    }
+    if let Some(offset) = raw_lines[cursor..]
+        .iter()
+        .position(|line| !line.trim().is_empty())
+    {
+        return Err(PatchParseError::TrailingContent {
+            line: cursor + offset + 1,
+        });
     }
     parser.finish()
 }
@@ -235,6 +247,9 @@ impl Parser {
             let target = require_path(rest, line_number, MOVE)?;
             return match self.section.as_mut() {
                 Some(Section::Update { move_to, .. }) => {
+                    if move_to.is_some() {
+                        return Err(PatchParseError::DuplicateMove { line: line_number });
+                    }
                     *move_to = Some(target);
                     Ok(())
                 }
@@ -306,6 +321,10 @@ impl Parser {
         }
 
         let hunk = current.get_or_insert_with(Hunk::default);
+        if line.starts_with(['+', '-']) && !hunk.context_after.is_empty() {
+            hunk.removed.extend(hunk.context_after.iter().cloned());
+            hunk.added.append(&mut hunk.context_after);
+        }
         match line.chars().next() {
             Some('+') => {
                 hunk.added.push(line[1..].to_string());
@@ -348,7 +367,7 @@ impl Parser {
             None => Ok(()),
             Some(Section::Add { path, lines }) => {
                 let mut content = lines.join("\n");
-                if !content.is_empty() {
+                if !lines.is_empty() {
                     content.push('\n');
                 }
                 self.operations.push(FileOperation::Add { path, content });
@@ -405,6 +424,20 @@ fn require_path(raw: &str, line: usize, directive: &str) -> Result<String, Patch
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trailing_operations_and_duplicate_destinations_are_not_ignored() {
+        assert!(matches!(
+            parse_patch("*** Begin Patch\n*** Delete File: a\n*** End Patch\n*** Delete File: b"),
+            Err(PatchParseError::TrailingContent { .. })
+        ));
+        assert!(matches!(
+            parse_patch(
+                "*** Begin Patch\n*** Update File: a\n*** Move to: b\n*** Move to: c\n@@\n-x\n+y\n*** End Patch"
+            ),
+            Err(PatchParseError::DuplicateMove { .. })
+        ));
+    }
 
     #[test]
     fn a_full_patch_parses_all_three_operation_kinds() {

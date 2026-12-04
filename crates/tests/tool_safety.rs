@@ -81,6 +81,63 @@ struct NestedFixtureTool {
     calls: Arc<AtomicUsize>,
 }
 
+#[tokio::test]
+async fn apply_patch_records_shared_runtime_mutations_and_obeys_never_policy() {
+    for (policy, expected_mutations) in [(ApprovalPolicy::Auto, 2), (ApprovalPolicy::Never, 0)] {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = Workspace::detect(temp.path()).unwrap();
+        let store = StateStore::new(&workspace.state_dir);
+        let run_id = RunId::new();
+        let run = store
+            .start_run(
+                SessionId::new(),
+                rove_foundation::types::JobId::new(),
+                run_id,
+            )
+            .unwrap();
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(rove_tools::apply_patch::ApplyPatchTool));
+        let call = serde_json::json!({"tool":"apply_patch", "args": {
+            "patch":"*** Begin Patch\n*** Add File: one.txt\n+one\n*** Add File: two.txt\n+two\n*** End Patch",
+            "observations":[]
+        }}).to_string();
+        let engine = Engine::with_workspace(
+            Box::new(FakeModelClient::new(vec![call, "done".into()])),
+            registry,
+            ContextManager::new("test".into()),
+            EngineConfig::new(5, false),
+            workspace.clone(),
+            policy,
+        );
+        run_oneshot(&engine, "write two files".into(), run, None, &store).await;
+        let report: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(
+                workspace
+                    .state_dir
+                    .join("runs")
+                    .join(run_id.to_string())
+                    .join("report.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let mutations = report["tool_mutations"].as_array().unwrap();
+        assert_eq!(mutations.len(), expected_mutations);
+        assert_eq!(
+            workspace.root.join("one.txt").exists(),
+            expected_mutations > 0
+        );
+        for mutation in mutations {
+            assert!(
+                mutation["after_version"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("sha256:")
+            );
+        }
+    }
+}
+
 #[async_trait]
 impl Tool for NestedFixtureTool {
     fn schema(&self) -> ToolDescriptor {
