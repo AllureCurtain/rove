@@ -13,6 +13,7 @@ import type { CSSProperties } from "react";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -254,6 +255,7 @@ function ServerProductApp({ draftStore }: {
   const navCollapsed = nav.collapsed;
   // Focus target for the narrow-screen "select session, close rail" flow.
   const sessionTitleRef = useRef<HTMLHeadingElement>(null);
+  const focusSessionTitleAfterCloseRef = useRef(false);
   const panelRef = useRef(panel);
   // Shortcut overrides are a local preference; the listener reads them through
   // a ref so editing a binding never re-installs the global key handler.
@@ -263,6 +265,17 @@ function ServerProductApp({ draftStore }: {
   const inspectorCollapsed = panel.collapsed;
   const [mobileLayout, setMobileLayout] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  useLayoutEffect(() => {
+    if (workspaceOpen || !focusSessionTitleAfterCloseRef.current) {
+      return;
+    }
+    focusSessionTitleAfterCloseRef.current = false;
+    const heading = sessionTitleRef.current;
+    // A scheduled frame can precede React's commit that removes main's inert.
+    if (heading?.isConnected && !heading.closest("[inert]")) {
+      heading.focus();
+    }
+  }, [workspaceOpen]);
   // Narrow screen: a pointer at the left edge peeks the rail without turning it
   // into a modal dialog.
   const [workspacePeek, setWorkspacePeek] = useState(false);
@@ -2015,6 +2028,10 @@ function ServerProductApp({ draftStore }: {
             onOpenWorkspace={(path, kind) => void handleOpenWorkspace(path, kind)}
             onSelectWorkspace={routing.navigateWorkspace}
             onSelectSession={(workspaceId, sessionId) => {
+              focusSessionTitleAfterCloseRef.current =
+                shouldFocusSessionHeadingAfterSelection({
+                  deliberate: workspaceOpen,
+                });
               routing.navigateSession(workspaceId, sessionId);
               // Narrow screen: the rail closes on selection. Only a deliberate
               // open moves focus to the session title in the conversation header
@@ -2022,15 +2039,6 @@ function ServerProductApp({ draftStore }: {
               cancelPeekClose();
               setWorkspacePeek(false);
               setWorkspaceOpen(false);
-              if (
-                shouldFocusSessionHeadingAfterSelection({
-                  deliberate: workspaceOpen,
-                })
-              ) {
-                window.requestAnimationFrame(() =>
-                  sessionTitleRef.current?.focus(),
-                );
-              }
             }}
             onNewSession={(workspaceId) => void handleNewSession(workspaceId)}
             onTogglePin={(workspaceId) =>

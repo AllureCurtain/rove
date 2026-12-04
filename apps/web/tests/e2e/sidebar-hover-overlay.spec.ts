@@ -98,31 +98,52 @@ test("the left edge summons the rail without taking focus", async ({ page }) => 
   await expect(rail).toHaveAttribute("data-open", "false");
 });
 
-test("a peek closes on selection without moving focus; the button still moves it", async ({
-  page,
-}) => {
-  await openSession(page);
-  const rail = drawer(page);
-  const heading = page.getByRole("heading", { level: 1 });
+for (const slowBrowser of [false, true]) {
+  test(`a peek closes on selection without moving focus; the button still moves it${slowBrowser ? " on a busy browser" : ""}`, async ({
+    page,
+  }) => {
+    if (slowBrowser) {
+      const browser = await page.context().newCDPSession(page);
+      await browser.send("Emulation.setCPUThrottlingRate", { rate: 6 });
+    }
+    await page.addInitScript(() => {
+      const headingFocusAttempts: boolean[] = [];
+      (window as unknown as { headingFocusAttempts: boolean[] }).headingFocusAttempts = headingFocusAttempts;
+      const focus = HTMLElement.prototype.focus;
+      HTMLElement.prototype.focus = function (options) {
+        if (this.matches(".ct-title")) {
+          headingFocusAttempts.push(this.closest("[inert]") !== null);
+        }
+        focus.call(this, options);
+      };
+    });
+    await openSession(page);
+    const rail = drawer(page);
+    const heading = page.getByRole("heading", { level: 1 });
 
-  // Pointer path: select a session from a peek.
-  await page.locator(".sidebar-hover-zone").hover();
-  await expect(rail).toHaveAttribute("data-peek", "true");
-  await rail.locator(".session-item").first().click();
-  await expect(rail).toHaveAttribute("data-open", "false");
-  await expect(
-    heading,
-    "a pointer-driven peek must not pull focus into the conversation heading",
-  ).not.toBeFocused();
+    // Pointer path: select a session from a peek.
+    await page.locator(".sidebar-hover-zone").hover();
+    await expect(rail).toHaveAttribute("data-peek", "true");
+    await rail.locator(".session-item").first().click();
+    await expect(rail).toHaveAttribute("data-open", "false");
+    await expect(
+      heading,
+      "a pointer-driven peek must not pull focus into the conversation heading",
+    ).not.toBeFocused();
 
-  // Deliberate path: the header button opens the modal drawer, which does.
-  await page.getByRole("button", { name: "展开工作区" }).click();
-  await expect(rail).toHaveAttribute("role", "dialog");
-  await expect(rail).not.toHaveAttribute("data-peek", "true");
-  await rail.locator(".session-item").first().click();
-  await expect(rail).toHaveAttribute("data-open", "false");
-  await expect(heading).toBeFocused();
-});
+    // Deliberate path: the header button opens the modal drawer, which does.
+    await page.getByRole("button", { name: "展开工作区" }).click();
+    await expect(rail).toHaveAttribute("role", "dialog");
+    await expect(rail).not.toHaveAttribute("data-peek", "true");
+    await rail.locator(".session-item").first().click();
+    await expect(rail).toHaveAttribute("data-open", "false");
+    await expect(heading).toBeFocused();
+    expect(
+      await page.evaluate(() => (window as unknown as { headingFocusAttempts: boolean[] }).headingFocusAttempts),
+      "only the deliberate selection focuses the title, after its main pane is interactive",
+    ).toEqual([false]);
+  });
+}
 
 test("the summon strip does not exist on a wide screen", async ({ page }) => {
   await openSession(page, { width: 1440, height: 900 });
