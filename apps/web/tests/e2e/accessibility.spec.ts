@@ -91,6 +91,7 @@ async function expectNoViolations(
   surface: string,
   options: { tabStrip?: boolean } = {},
 ) {
+  await expect(page, `${surface}: route metadata is ready`).toHaveTitle(/\S/u);
   const results = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
   const undocumented: unknown[] = [];
   let accepted = 0;

@@ -614,7 +614,6 @@ export function Transcript({
         if (
           !transcript ||
           !anchor.element.isConnected ||
-          performance.now() > until ||
           lastGestureAt() > anchor.armedAt
         ) {
           return;
@@ -630,7 +629,11 @@ export function Transcript({
           transcript.scrollTo({ top: transcript.scrollTop + delta, behavior: "instant" });
           recordScrollPosition(transcript.scrollTop);
         }
-        settleFrameRef.current = requestAnimationFrame(settle);
+        // A busy frame may arrive after the deadline. Apply its final
+        // correction before ending convergence; user gestures still win.
+        if (performance.now() < until) {
+          settleFrameRef.current = requestAnimationFrame(settle);
+        }
       };
       settleFrameRef.current = requestAnimationFrame(settle);
     },

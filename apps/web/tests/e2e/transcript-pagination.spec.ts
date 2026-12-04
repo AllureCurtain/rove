@@ -341,8 +341,12 @@ async function anchorOffset(
   }, ordinal);
 }
 
-for (const takeOver of [false, true]) {
-  test(`history prepend ${takeOver ? "yields to a new gesture" : "keeps the reading position"} when row sizes offset each other`, async ({ page }) => {
+for (const { takeOver, stalled } of [
+  { takeOver: false, stalled: false },
+  { takeOver: true, stalled: false },
+  { takeOver: false, stalled: true },
+]) {
+  test(`history prepend ${takeOver ? "yields to a new gesture" : "keeps the reading position"} when row sizes offset each other${stalled ? " across a stalled final frame" : ""}`, async ({ page }) => {
     const { scroller } = await openLongSession(page);
     await page.addStyleTag({ content: ".transcript-item { content-visibility: visible !important; }" });
     await scroller.locator("[data-run-ordinal]").last().evaluate((node) => {
@@ -358,7 +362,7 @@ for (const takeOver of [false, true]) {
     });
     // Schedule inside the page so cross-process polling cannot spend the
     // bounded correction window before the delayed layout even happens.
-    await scroller.evaluate((node, { anchorOrdinal, gesture }) => {
+    await scroller.evaluate((node, { anchorOrdinal, gesture, stall }) => {
       const first = node.querySelector<HTMLElement>("[data-run-ordinal]");
       const initialOrdinal = Number(first?.dataset.runOrdinal);
       const observer = new MutationObserver(() => {
@@ -377,6 +381,10 @@ for (const takeOver of [false, true]) {
             runs[runs.length - 1].style.paddingBottom = "0px";
             node.setAttribute("data-layout-delay", String(performance.now() - mountedAt));
             node.setAttribute("data-layout-fixture", node.scrollHeight === height ? "applied" : "height-changed");
+            if (stall) {
+              const resumeAt = performance.now() + 350;
+              while (performance.now() < resumeAt) { /* Simulate a busy browser frame. */ }
+            }
           };
           if (gesture) {
             node.addEventListener("pointerdown", () => queueMicrotask(applyLayout), { once: true });
@@ -387,7 +395,7 @@ for (const takeOver of [false, true]) {
         }));
       });
       observer.observe(node, { childList: true, subtree: true });
-    }, { anchorOrdinal: ordinal!, gesture: takeOver });
+    }, { anchorOrdinal: ordinal!, gesture: takeOver, stall: stalled });
     await olderHistoryStep(page);
     if (takeOver) {
       await expect(scroller).toHaveAttribute("data-layout-fixture", "ready");
