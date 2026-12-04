@@ -110,6 +110,11 @@ pub(crate) struct SubRunSpawner {
     /// into while it runs, so an embedding's per-subagent stop can find and
     /// cancel exactly this child without touching the parent run.
     subagents: SubagentRegistry,
+    /// The parent run's memory scope visibility. A delegate shares the
+    /// parent's session and resolved agent profile, so bindings mean the
+    /// same inside it; scoping memory to a sub-run's own identity would be
+    /// meaningless since sub-runs have no session of their own.
+    memory_visibility: rove_state::memory::durable::ScopeVisibility,
 }
 
 impl SubRunSpawner {
@@ -125,6 +130,7 @@ impl SubRunSpawner {
         usage_ledger: Arc<std::sync::Mutex<SubUsageLedger>>,
         tool_budget: rove_core::SharedToolBudget,
         subagents: SubagentRegistry,
+        memory_visibility: rove_state::memory::durable::ScopeVisibility,
     ) -> Self {
         Self {
             model,
@@ -138,6 +144,7 @@ impl SubRunSpawner {
             usage_ledger,
             tool_budget,
             subagents,
+            memory_visibility,
         }
     }
 
@@ -221,6 +228,18 @@ impl SubRunSpawner {
             depth: self.depth,
             subagents: self.subagents.clone(),
             tool_budget: self.tool_budget.clone(),
+            memory_visibility: self.memory_visibility.clone(),
+            // A child reads the same workspace memory through its tools, so a
+            // deletion or revocation mid-child applies to it exactly like the
+            // parent. The query is the child's own prompt — it never received
+            // the parent's automatic recall.
+            memory_guard: crate::context::memory_invalidation::ActiveMemoryGuard::new(
+                self.services.memory_paths.durable_dir.clone(),
+                &request.prompt,
+                self.services.memory_paths.recall_limit,
+                self.memory_visibility.clone(),
+                self.services.memory_paths.user_durable_dir.clone(),
+            ),
         };
         let state = KernelState::new(vec![
             Message::system(subagent_system_prompt(&self.services)),
@@ -366,6 +385,11 @@ struct SubagentKernelHost {
     /// though a child can never reach the spawn path.
     subagents: SubagentRegistry,
     tool_budget: rove_core::SharedToolBudget,
+    /// Per-child invalidation state: children are short and bounded, but a
+    /// deleted topic must leave their next prompt all the same.
+    memory_guard: crate::context::memory_invalidation::ActiveMemoryGuard,
+    /// Inherited parent visibility for the child's memory tools.
+    memory_visibility: rove_state::memory::durable::ScopeVisibility,
 }
 
 impl SubagentKernelHost {
@@ -384,6 +408,8 @@ impl SubagentKernelHost {
             cancel_token,
             tool_artifacts: self.services.tool_artifacts.clone(),
             agent_profile: self.agent_profile.clone(),
+            session_evidence: None,
+            memory_visibility: self.memory_visibility.clone(),
             run_mode: self.approval.run_mode,
             // No model on the child's own tool context: even if the child
             // model somehow emits a `task` call (e.g. via the compatibility
@@ -410,10 +436,25 @@ impl AgentKernelHost for SubagentKernelHost {
         _cancel_token: CancellationToken,
     ) -> BoxStream<'a, KernelBeforeModelTurnItem<Self::Event, Self::Stop>> {
         // The child history already carries its system guidance plus every
-        // prior turn; there is no prompt assembly, so `Ready` is just the
-        // current history verbatim.
+        // prior turn; there is no working-memory assembly to repair, but the
+        // same invalidation projection applies to memory tool results quoted
+        // into the child's history.
         Box::pin(stream! {
-            yield KernelBeforeModelTurnItem::Ready(state.history.clone());
+            let application = crate::context::memory_invalidation::project_memory_invalidation(
+                &mut self.memory_guard,
+                &[&state.history],
+            );
+            if application.repaired {
+                yield KernelBeforeModelTurnItem::Event(StreamEvent::ModelStatus {
+                    status: "memory_invalidation".to_string(),
+                    message: crate::run_loop::memory_invalidation_message(&application.report),
+                });
+            }
+            let history = match application.projected_histories.into_iter().next().flatten() {
+                Some(projected) => projected,
+                None => state.history.clone(),
+            };
+            yield KernelBeforeModelTurnItem::Ready(history);
         })
     }
 
@@ -611,6 +652,7 @@ mod tests {
             Arc::clone(&ledger),
             rove_core::SharedToolBudget::default(),
             subagents.clone(),
+            Default::default(),
         );
         (spawner, ledger, subagents)
     }

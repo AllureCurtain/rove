@@ -1,3 +1,5 @@
+//! Shared product-memory lifecycle and recoverable Markdown publication.
+
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
@@ -7,8 +9,11 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::SystemTime;
 
 use chrono::Utc;
+use rove_foundation::types::CallId;
 
+use super::admission::{MemorySourceKind, MemoryStatus};
 use super::durable::{MemoryScope, MemoryType, parse_frontmatter, strip_frontmatter};
+use super::store::{self, MemoryStore};
 
 pub const PRODUCT_MEMORY_CONTENT_LIMIT_BYTES: usize = 64 * 1_024;
 
@@ -17,6 +22,9 @@ const MAX_MEMORY_TOPICS: usize = 200;
 const MAX_TOPIC_METADATA_BYTES: usize = 8 * 1_024;
 const MAX_TOPIC_SLUG_BYTES: usize = 80;
 const MAX_RECOVERY_DIRECTORY_ENTRIES: usize = 256;
+const MAX_TOPIC_DIRECTORY_ENTRIES: usize = 4_096;
+const MAX_TOPIC_RECOVERY_DIRECTORY_ENTRIES: usize =
+    MAX_TOPIC_DIRECTORY_ENTRIES + 3 * MAX_RECOVERY_CANDIDATES;
 const MAX_RECOVERY_CANDIDATES: usize = 8;
 const TEMP_NAME_ATTEMPTS: usize = 16;
 const REPLACEMENT_MARKER: &[u8] = b"rove-memory-index-replacement-v1\n";
@@ -49,17 +57,36 @@ pub struct ManagedMemoryTopicInfo {
     pub memory_type: MemoryType,
     pub scope: MemoryScope,
     pub confidence: f32,
+    pub status: MemoryStatus,
+    pub source_kind: MemorySourceKind,
+    pub source_ref: Option<String>,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
     pub description: String,
     pub source: ManagedMemorySource,
     pub metadata_truncated: bool,
+    /// Supersession claim and verdict: `supersedes` is what the write asked
+    /// to replace, `superseded_by` is the confirmed successor the store
+    /// recorded. Display-only — writes never read these back.
+    pub supersedes: Option<String>,
+    pub superseded_by: Option<String>,
+    /// Valid-time bounds in canonical RFC3339 UTC; `None` means unbounded.
+    pub valid_from: Option<String>,
+    pub valid_until: Option<String>,
+    /// Machine-authored explanation of the current status, when the system
+    /// itself changed it (derivation cascade).
+    pub status_note: Option<String>,
+    /// Session identity binding for session-scoped topics.
+    pub scope_session: Option<String>,
+    /// Agent-selector binding for agent-scoped topics.
+    pub scope_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManagedMemorySource {
     ProductSettings,
     LlmTool,
+    Extraction,
     Other,
     Unknown,
 }
@@ -73,6 +100,65 @@ pub struct ManagedMemoryTopicWrite {
     pub confidence: f32,
     pub description: String,
     pub content: String,
+    /// Slug of the fact this write supersedes, when the writer claims one.
+    /// Candidate proposals only record the claim; the supersession applies
+    /// when an operator confirmation writes the record as confirmed.
+    pub supersedes: Option<String>,
+    /// Valid-time interval bounds in canonical RFC3339 UTC form
+    /// (microseconds, `Z` suffix). Absent means the fact is not time-bounded.
+    pub valid_from: Option<String>,
+    pub valid_until: Option<String>,
+    /// Scope bindings. Runtime surfaces bind them from run identity — model
+    /// tool arguments never carry them; operator writes may set them
+    /// deliberately. `None` with the matching scope leaves the record
+    /// fail-closed invisible on model-facing recall.
+    pub scope_session: Option<String>,
+    pub scope_agent: Option<String>,
+}
+
+/// Normalize a user-supplied topic name into the slug the memory tools store
+/// it under. This is the single definition of the mapping: `save_memory` uses
+/// it when writing, and the active-context invalidation projection uses it to
+/// link a `read_memory` tool call's arguments back to the slug whose liveness
+/// it must check. Returns `None` for input the tools reject as unsafe.
+///
+/// Unicode-aware like the tool implementation: any alphanumeric Unicode
+/// character is kept (lowercased per character); spaces, hyphens and
+/// underscores collapse to single dashes; everything else rejects the name.
+pub fn normalize_memory_topic_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("..")
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+    {
+        return None;
+    }
+    let mut slug = String::new();
+    let mut pending_dash = false;
+    for ch in trimmed.chars() {
+        if ch.is_alphanumeric() {
+            if pending_dash && !slug.is_empty() {
+                slug.push('-');
+            }
+            for lower_ch in ch.to_lowercase() {
+                if lower_ch.is_alphanumeric() {
+                    slug.push(lower_ch);
+                }
+            }
+            pending_dash = false;
+        } else if matches!(ch, ' ' | '-' | '_') {
+            if !slug.is_empty() {
+                pending_dash = true;
+            }
+        } else {
+            return None;
+        }
+    }
+    if slug.is_empty() || slug.len() > MAX_TOPIC_SLUG_BYTES {
+        return None;
+    }
+    Some(slug)
 }
 
 pub fn is_valid_memory_topic_slug(slug: &str) -> bool {
@@ -91,21 +177,51 @@ pub fn read_memory_topic_for_product_sync(
     slug: &str,
 ) -> std::io::Result<Option<ManagedMemoryTopicContent>> {
     let _guard = management_guard()?;
+    if store::sqlite_memory_enabled(memory_dir)? {
+        return Ok(MemoryStore::open(memory_dir)?.read(slug)?.map(|record| {
+            ManagedMemoryTopicContent {
+                content: record.content,
+                truncated: false,
+            }
+        }));
+    }
     recover_interrupted_index_replacement(memory_dir)?;
+    recover_interrupted_topic_replacements(memory_dir)?;
     if !is_valid_memory_topic_slug(slug) {
         return Err(invalid_input("invalid memory topic slug"));
     }
     let Some(topic_path) = checked_topic_file(memory_dir, slug)? else {
         return Ok(None);
     };
-    read_topic_body_with_limit(&topic_path, PRODUCT_MEMORY_CONTENT_LIMIT_BYTES).map(Some)
+    let document = read_utf8_with_limit(&topic_path, MAX_TOPIC_DOCUMENT_BYTES)?;
+    if document.truncated {
+        return Err(invalid_data("memory topic exceeds its supported size"));
+    }
+    let frontmatter = parse_frontmatter(&document.content);
+    if memory_status(&frontmatter) == MemoryStatus::Tombstone {
+        return Ok(None);
+    }
+    let body = product_topic_body(&document.content)?;
+    let body_truncated = body.len() > PRODUCT_MEMORY_CONTENT_LIMIT_BYTES;
+    Ok(Some(ManagedMemoryTopicContent {
+        content: truncate_utf8(body, PRODUCT_MEMORY_CONTENT_LIMIT_BYTES).to_string(),
+        truncated: body_truncated,
+    }))
 }
 
 pub fn list_memory_topics_for_product_sync(
     memory_dir: &Path,
 ) -> std::io::Result<Vec<ManagedMemoryTopicInfo>> {
     let _guard = management_guard()?;
+    if store::sqlite_memory_enabled(memory_dir)? {
+        return Ok(MemoryStore::open(memory_dir)?
+            .list()?
+            .iter()
+            .map(|record| record.topic_info())
+            .collect());
+    }
     recover_interrupted_index_replacement(memory_dir)?;
+    recover_interrupted_topic_replacements(memory_dir)?;
     list_memory_topics_unlocked(memory_dir)
 }
 
@@ -114,7 +230,16 @@ pub fn delete_memory_topic_for_product_sync(
     slug: &str,
 ) -> std::io::Result<MemoryTopicDeleteOutcome> {
     let _guard = management_guard()?;
+    if store::sqlite_memory_enabled(memory_dir)? {
+        let mut store = MemoryStore::open(memory_dir)?;
+        let topic_deleted = store.delete(slug)?;
+        return Ok(MemoryTopicDeleteOutcome {
+            topic_deleted,
+            index_entry_removed: topic_deleted && store.status()?.pending_views == 0,
+        });
+    }
     recover_interrupted_index_replacement(memory_dir)?;
+    recover_interrupted_topic_replacements(memory_dir)?;
     if !is_valid_memory_topic_slug(slug) {
         return Err(invalid_input("invalid memory topic slug"));
     }
@@ -122,8 +247,23 @@ pub fn delete_memory_topic_for_product_sync(
     let index_replacement = prepare_index_replacement(memory_dir, slug)?;
 
     let topic_deleted = if let Some(topic_path) = topic_path {
-        fs::remove_file(topic_path)?;
-        true
+        let generation = IndexGeneration::from_metadata(&fs::metadata(&topic_path)?);
+        let prefix = read_utf8_with_limit(&topic_path, MAX_TOPIC_METADATA_BYTES).ok();
+        let already_deleted = prefix.as_ref().is_some_and(|prefix| {
+            memory_status(&parse_frontmatter(&prefix.content)) == MemoryStatus::Tombstone
+        });
+        if already_deleted {
+            false
+        } else {
+            let tombstone = render_tombstone_document();
+            persist_topic_document_checked(
+                memory_dir,
+                slug,
+                tombstone.as_bytes(),
+                TopicOriginal::Generation(generation),
+            )?;
+            true
+        }
     } else {
         false
     };
@@ -174,6 +314,15 @@ fn write_memory_topic_for_product_sync(
 ) -> std::io::Result<ManagedMemoryTopicInfo> {
     validate_memory_topic_write(&topic)?;
     let _guard = management_guard()?;
+    if store::sqlite_memory_enabled(memory_dir)? {
+        return Ok(MemoryStore::open(memory_dir)?
+            .write_user(
+                topic,
+                mode == MemoryTopicWriteMode::Create,
+                expected_updated_at,
+            )?
+            .topic_info());
+    }
     ensure_memory_layout(memory_dir)?;
     recover_interrupted_index_replacement(memory_dir)?;
     recover_interrupted_topic_replacements(memory_dir)?;
@@ -181,7 +330,9 @@ fn write_memory_topic_for_product_sync(
     let existing = load_existing_topic(memory_dir, &topic.slug)?;
     match (mode, existing.as_ref()) {
         (MemoryTopicWriteMode::Create, Some(existing)) => {
-            if !existing_matches_write(existing, &topic) {
+            if memory_status(&existing.frontmatter) != MemoryStatus::Confirmed
+                || !existing_matches_write(existing, &topic)
+            {
                 return Err(std::io::Error::new(
                     ErrorKind::AlreadyExists,
                     "memory topic already exists",
@@ -195,8 +346,17 @@ fn write_memory_topic_for_product_sync(
             ));
         }
         (MemoryTopicWriteMode::Update, Some(existing)) => {
+            if memory_status(&existing.frontmatter) == MemoryStatus::Tombstone {
+                return Err(std::io::Error::new(
+                    ErrorKind::NotFound,
+                    "memory topic does not exist",
+                ));
+            }
             let actual = existing.frontmatter.get("updated_at").map(String::as_str);
-            if actual != expected_updated_at && !existing_matches_write(existing, &topic) {
+            if actual != expected_updated_at
+                && (memory_status(&existing.frontmatter) != MemoryStatus::Confirmed
+                    || !existing_matches_write(existing, &topic))
+            {
                 return Err(permission_denied(
                     "memory topic changed since it was loaded",
                 ));
@@ -211,7 +371,10 @@ fn write_memory_topic_for_product_sync(
         .as_ref()
         .and_then(|existing| existing.frontmatter.get("created_at").cloned())
         .unwrap_or_else(|| now.clone());
-    let document = render_topic_document(&topic, &created_at, &now);
+    let source_ref = existing
+        .as_ref()
+        .and_then(|existing| memory_source_ref(&existing.frontmatter));
+    let document = render_topic_document(&topic, &created_at, &now, source_ref.as_deref());
 
     let document_already_matches = existing
         .as_ref()
@@ -234,7 +397,18 @@ fn write_memory_topic_for_product_sync(
         .ok_or_else(|| invalid_data("memory topic was not indexed after write"))
 }
 
-fn validate_memory_topic_write(topic: &ManagedMemoryTopicWrite) -> std::io::Result<()> {
+pub(crate) fn validate_memory_topic_write(topic: &ManagedMemoryTopicWrite) -> std::io::Result<()> {
+    if [
+        &topic.slug,
+        &topic.title,
+        &topic.description,
+        &topic.content,
+    ]
+    .iter()
+    .any(|value| super::admission::contains_sensitive_text(value))
+    {
+        return Err(invalid_input("memory topic contains sensitive content"));
+    }
     if !is_valid_memory_topic_slug(&topic.slug) {
         return Err(invalid_input("invalid memory topic slug"));
     }
@@ -252,8 +426,80 @@ fn validate_memory_topic_write(topic: &ManagedMemoryTopicWrite) -> std::io::Resu
     if !topic.confidence.is_finite() || !(0.0..=1.0).contains(&topic.confidence) {
         return Err(invalid_input("invalid memory topic confidence"));
     }
-    if topic.content.len() > PRODUCT_MEMORY_CONTENT_LIMIT_BYTES || topic.content.contains('\0') {
+    // Whitespace-only content is rejected on every write path, matching the
+    // model-proposal contract: besides being a useless memory, the normalized
+    // exclusion hash of such content would otherwise collide with the empty
+    // string and permanently block unrelated whitespace-only writes after one
+    // deletion.
+    if topic.content.len() > PRODUCT_MEMORY_CONTENT_LIMIT_BYTES
+        || topic.content.contains('\0')
+        || topic.content.trim().is_empty()
+    {
         return Err(invalid_input("invalid memory topic content"));
+    }
+    // Valid-time bounds must arrive already canonicalized: SQL filters
+    // compare them lexicographically, which only matches temporal order in
+    // the fixed-width UTC microsecond form.
+    for bound in [&topic.valid_from, &topic.valid_until]
+        .into_iter()
+        .flatten()
+    {
+        if super::record::canonical_valid_time(bound).as_deref() != Some(bound.as_str()) {
+            return Err(invalid_input(
+                "memory valid-time bounds must be canonical RFC3339 UTC timestamps",
+            ));
+        }
+    }
+    if let (Some(from), Some(until)) = (&topic.valid_from, &topic.valid_until)
+        && from >= until
+    {
+        return Err(invalid_input(
+            "memory valid-time interval is empty or inverted",
+        ));
+    }
+    if let Some(supersedes) = &topic.supersedes
+        && (!is_valid_memory_topic_slug(supersedes) || *supersedes == topic.slug)
+    {
+        return Err(invalid_input("invalid memory supersession target"));
+    }
+    // A bound scope with no binding is born invisible: fail-closed recall
+    // hides it from every session forever, so writing it that way is never
+    // what any surface means. Refuse it outright — the model write path
+    // already derives bindings from runtime identity, and operator surfaces
+    // must supply the binding deliberately. Empty bindings are nonsense
+    // identities and equally refused.
+    if topic.scope == MemoryScope::Session
+        && topic
+            .scope_session
+            .as_deref()
+            .is_none_or(|binding| binding.trim().is_empty())
+    {
+        return Err(invalid_input(
+            "a session-scoped memory requires its session binding",
+        ));
+    }
+    if topic.scope == MemoryScope::Agent
+        && topic
+            .scope_agent
+            .as_deref()
+            .is_none_or(|binding| binding.trim().is_empty())
+    {
+        return Err(invalid_input(
+            "an agent-scoped memory requires its agent binding",
+        ));
+    }
+    // Bindings render into single-line frontmatter: control characters or
+    // line breaks would corrupt the document.
+    for binding in [&topic.scope_session, &topic.scope_agent]
+        .into_iter()
+        .flatten()
+    {
+        if binding
+            .chars()
+            .any(|character| character.is_control() || matches!(character, '\r' | '\n'))
+        {
+            return Err(invalid_input("invalid memory scope binding"));
+        }
     }
     Ok(())
 }
@@ -310,6 +556,13 @@ fn load_existing_topic(
         return Err(invalid_data("memory topic exceeds its supported size"));
     }
     let frontmatter = parse_frontmatter(&document.content);
+    if memory_status(&frontmatter) == MemoryStatus::Tombstone {
+        return Ok(Some(ExistingMemoryTopic {
+            document: document.content,
+            frontmatter,
+            body: String::new(),
+        }));
+    }
     let body = product_topic_body(&document.content)?.to_string();
     Ok(Some(ExistingMemoryTopic {
         document: document.content,
@@ -318,7 +571,20 @@ fn load_existing_topic(
     }))
 }
 
+fn memory_status(frontmatter: &BTreeMap<String, String>) -> MemoryStatus {
+    match frontmatter.get("status") {
+        Some(value) => MemoryStatus::parse(value).unwrap_or(MemoryStatus::Disputed),
+        None => MemoryStatus::Confirmed,
+    }
+}
+
 fn existing_matches_write(existing: &ExistingMemoryTopic, topic: &ManagedMemoryTopicWrite) -> bool {
+    let frontmatter_time = |key: &str| {
+        existing
+            .frontmatter
+            .get(key)
+            .and_then(|value| super::record::canonical_valid_time(value))
+    };
     existing.frontmatter.get("title") == Some(&topic.title)
         && existing
             .frontmatter
@@ -340,15 +606,61 @@ fn existing_matches_write(existing: &ExistingMemoryTopic, topic: &ManagedMemoryT
             .unwrap_or_default()
             == topic.description
         && existing.body == topic.content
+        // Temporal fields participate in the equality check: a write that
+        // only edits a valid-time bound or the supersession claim must not
+        // collapse into a silent no-op — losing the claim is exactly the
+        // legacy degradation this comparison exists to prevent.
+        && existing
+            .frontmatter
+            .get("supersedes")
+            .filter(|slug| is_valid_memory_topic_slug(slug))
+            == topic.supersedes.as_ref()
+        && frontmatter_time("valid_from") == topic.valid_from
+        && frontmatter_time("valid_until") == topic.valid_until
+        // Scope bindings participate exactly like the temporal claims: a
+        // binding-only write — the operator's remediation for an unbound,
+        // fail-closed-invisible record — must never collapse into a silent
+        // no-op that leaves the record invisible forever.
+        && existing.frontmatter.get("scope_session") == topic.scope_session.as_ref()
+        && existing.frontmatter.get("scope_agent") == topic.scope_agent.as_ref()
 }
 
 fn render_topic_document(
     topic: &ManagedMemoryTopicWrite,
     created_at: &str,
     updated_at: &str,
+    source_ref: Option<&str>,
 ) -> String {
+    let provenance = source_ref
+        .map(|value| format!("source_ref: {value}\n"))
+        .unwrap_or_default();
+    let supersedes = topic
+        .supersedes
+        .as_ref()
+        .map(|value| format!("supersedes: {value}\n"))
+        .unwrap_or_default();
+    let valid_from = topic
+        .valid_from
+        .as_ref()
+        .map(|value| format!("valid_from: {value}\n"))
+        .unwrap_or_default();
+    let valid_until = topic
+        .valid_until
+        .as_ref()
+        .map(|value| format!("valid_until: {value}\n"))
+        .unwrap_or_default();
+    let scope_session = topic
+        .scope_session
+        .as_ref()
+        .map(|value| format!("scope_session: {value}\n"))
+        .unwrap_or_default();
+    let scope_agent = topic
+        .scope_agent
+        .as_ref()
+        .map(|value| format!("scope_agent: {value}\n"))
+        .unwrap_or_default();
     format!(
-        "---\ntitle: {}\ntype: {}\nscope: {}\nsource: product_settings\nconfidence: {:.2}\ndescription: {}\ncreated_at: {created_at}\nupdated_at: {updated_at}\n---\n{}",
+        "---\ntitle: {}\ntype: {}\nscope: {}\nsource: product_settings\nsource_kind: user_explicit\n{provenance}status: confirmed\nconfidence: {:.2}\ndescription: {}\n{supersedes}{valid_from}{valid_until}{scope_session}{scope_agent}created_at: {created_at}\nupdated_at: {updated_at}\n---\n{}",
         topic.title,
         topic.memory_type.as_str(),
         topic.scope.as_str(),
@@ -356,6 +668,53 @@ fn render_topic_document(
         topic.description,
         topic.content,
     )
+}
+
+fn render_tombstone_document() -> String {
+    let now = Utc::now().to_rfc3339();
+    format!("---\nstatus: tombstone\nupdated_at: {now}\n---\n")
+}
+
+pub(crate) fn publish_derived_topic(
+    memory_dir: &Path,
+    slug: &str,
+    document: &[u8],
+) -> std::io::Result<()> {
+    ensure_memory_layout(memory_dir)?;
+    recover_interrupted_topic_replacements(memory_dir)?;
+    let original = match checked_topic_file(memory_dir, slug)? {
+        Some(path) => {
+            TopicOriginal::Generation(IndexGeneration::from_metadata(&fs::metadata(path)?))
+        }
+        None => TopicOriginal::Missing,
+    };
+    persist_topic_document_checked(memory_dir, slug, document, original)
+}
+
+/// Remove whatever occupies the derived topic path without following links or
+/// recursing into foreign directories. The layout guard runs first:
+/// `symlink_metadata` shields only the final component, so without it a
+/// symlinked `topics` parent would redirect the removal outside the memory
+/// directory. A foreign directory errors for operator intervention rather
+/// than being recursively deleted. Idempotent: a missing file is the end state.
+pub(crate) fn erase_derived_topic_file(memory_dir: &Path, slug: &str) -> std::io::Result<()> {
+    if !is_valid_memory_topic_slug(slug) {
+        return Err(invalid_input("invalid memory topic slug"));
+    }
+    ensure_memory_layout(memory_dir)?;
+    let path = memory_dir.join("topics").join(format!("{slug}.md"));
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if metadata.is_dir() && !metadata.file_type().is_symlink() {
+        return Err(permission_denied(
+            "memory erasure target is a foreign directory",
+        ));
+    }
+    fs::remove_file(&path)?;
+    Ok(())
 }
 
 fn prepare_index_upsert(
@@ -416,14 +775,48 @@ fn prepare_index_upsert(
     Ok(index.into_bytes())
 }
 
-fn persist_topic_document(
+#[doc(hidden)]
+pub fn persist_topic_document(
     memory_dir: &Path,
     slug: &str,
     document: &[u8],
     expected_original: Option<&[u8]>,
 ) -> std::io::Result<()> {
+    persist_topic_document_checked(
+        memory_dir,
+        slug,
+        document,
+        match expected_original {
+            Some(bytes) => TopicOriginal::Bytes(bytes),
+            None => TopicOriginal::Missing,
+        },
+    )
+}
+
+enum TopicOriginal<'a> {
+    Missing,
+    Bytes(&'a [u8]),
+    Generation(IndexGeneration),
+}
+
+fn persist_topic_document_checked(
+    memory_dir: &Path,
+    slug: &str,
+    document: &[u8],
+    expected_original: TopicOriginal<'_>,
+) -> std::io::Result<()> {
     let canonical_topics = fs::canonicalize(memory_dir.join("topics"))?;
     let destination = canonical_topics.join(format!("{slug}.md"));
+    if matches!(expected_original, TopicOriginal::Missing) {
+        for (index, entry) in fs::read_dir(&canonical_topics)?.enumerate() {
+            entry?;
+            if index + 1 >= MAX_TOPIC_DIRECTORY_ENTRIES {
+                return Err(invalid_data(
+                    "memory topics directory has reached its supported capacity",
+                ));
+            }
+        }
+    }
     let (temporary, backup, ready, mut file) = create_topic_replacement_file(&canonical_topics)?;
     let before_marker = (|| {
         file.write_all(document)?;
@@ -437,24 +830,34 @@ fn persist_topic_document(
     }
 
     let result = (|| {
-        match expected_original {
-            Some(expected) => {
+        let existing = !matches!(expected_original, TopicOriginal::Missing);
+        match &expected_original {
+            TopicOriginal::Bytes(expected) => {
                 let current = fs::read(&destination)?;
-                if current != expected {
+                if current != *expected {
                     return Err(permission_denied("memory topic changed before replacement"));
                 }
-                ensure_path_absent(&backup)?;
-                fs::rename(&destination, &backup)?;
             }
-            None => ensure_path_absent(&destination)?,
+            TopicOriginal::Generation(expected) => {
+                let path = checked_topic_file(memory_dir, slug)?
+                    .ok_or_else(|| permission_denied("memory topic changed before deletion"))?;
+                if IndexGeneration::from_metadata(&fs::metadata(path)?) != *expected {
+                    return Err(permission_denied("memory topic changed before deletion"));
+                }
+            }
+            TopicOriginal::Missing => ensure_path_absent(&destination)?,
+        }
+        if existing {
+            ensure_path_absent(&backup)?;
+            fs::rename(&destination, &backup)?;
         }
         if let Err(error) = fs::rename(&temporary, &destination) {
-            if expected_original.is_some() {
+            if existing {
                 let _ = fs::rename(&backup, &destination);
             }
             return Err(error);
         }
-        if expected_original.is_some() {
+        if existing {
             fs::remove_file(&backup)?;
         }
         fs::remove_file(&ready)?;
@@ -500,7 +903,8 @@ fn write_topic_ready_marker(path: &Path, slug: &str) -> std::io::Result<()> {
     marker.sync_all()
 }
 
-fn recover_interrupted_topic_replacements(memory_dir: &Path) -> std::io::Result<()> {
+#[doc(hidden)]
+pub fn recover_interrupted_topic_replacements(memory_dir: &Path) -> std::io::Result<()> {
     let topics_dir = memory_dir.join("topics");
     let metadata = match fs::symlink_metadata(&topics_dir) {
         Ok(metadata) => metadata,
@@ -515,7 +919,7 @@ fn recover_interrupted_topic_replacements(memory_dir: &Path) -> std::io::Result<
     let canonical_topics = fs::canonicalize(&topics_dir)?;
     let mut artifacts = BTreeMap::<String, RecoveryArtifacts>::new();
     for (entry_index, entry) in fs::read_dir(&canonical_topics)?.enumerate() {
-        if entry_index >= MAX_RECOVERY_DIRECTORY_ENTRIES {
+        if entry_index >= MAX_TOPIC_RECOVERY_DIRECTORY_ENTRIES {
             return Err(invalid_data(
                 "memory topics directory exceeds its supported size",
             ));
@@ -669,24 +1073,7 @@ fn read_utf8_with_limit(
     Ok(ManagedMemoryTopicContent { content, truncated })
 }
 
-fn read_topic_body_with_limit(
-    path: &Path,
-    max_body_bytes: usize,
-) -> std::io::Result<ManagedMemoryTopicContent> {
-    let max_read_bytes = max_body_bytes
-        .saturating_add(MAX_TOPIC_METADATA_BYTES)
-        .saturating_add(8);
-    let content = read_utf8_with_limit(path, max_read_bytes)?;
-    let body = product_topic_body(&content.content)?;
-    let body_truncated = body.len() > max_body_bytes;
-    let body = truncate_utf8(body, max_body_bytes).to_string();
-    Ok(ManagedMemoryTopicContent {
-        content: body,
-        truncated: content.truncated || body_truncated,
-    })
-}
-
-fn product_topic_body(content: &str) -> std::io::Result<&str> {
+pub(crate) fn product_topic_body(content: &str) -> std::io::Result<&str> {
     if let Some(content) = content.strip_prefix("---\n") {
         return content
             .split_once("\n---\n")
@@ -746,6 +1133,10 @@ fn list_memory_topics_unlocked(memory_dir: &Path) -> std::io::Result<Vec<Managed
         }
         let metadata_content = read_utf8_with_limit(&topic_path, MAX_TOPIC_METADATA_BYTES)?;
         let frontmatter = parse_frontmatter(&metadata_content.content);
+        let status = memory_status(&frontmatter);
+        if status == MemoryStatus::Tombstone {
+            continue;
+        }
         let fallback_type = description
             .split_whitespace()
             .find_map(MemoryType::parse)
@@ -770,6 +1161,12 @@ fn list_memory_topics_unlocked(memory_dir: &Path) -> std::io::Result<Vec<Managed
                 .filter(|value| value.is_finite())
                 .unwrap_or(0.7)
                 .clamp(0.0, 1.0),
+            status,
+            source_kind: frontmatter
+                .get("source_kind")
+                .and_then(|value| MemorySourceKind::parse(value))
+                .unwrap_or(MemorySourceKind::Unknown),
+            source_ref: memory_source_ref(&frontmatter),
             created_at: frontmatter.get("created_at").cloned(),
             updated_at: frontmatter.get("updated_at").cloned(),
             description: frontmatter
@@ -778,6 +1175,19 @@ fn list_memory_topics_unlocked(memory_dir: &Path) -> std::io::Result<Vec<Managed
                 .unwrap_or_else(|| description.to_string()),
             source: managed_memory_source(frontmatter.get("source").map(String::as_str)),
             metadata_truncated: metadata_content.truncated,
+            supersedes: frontmatter
+                .get("supersedes")
+                .filter(|slug| is_valid_memory_topic_slug(slug))
+                .cloned(),
+            superseded_by: frontmatter
+                .get("superseded_by")
+                .filter(|slug| is_valid_memory_topic_slug(slug))
+                .cloned(),
+            valid_from: frontmatter.get("valid_from").cloned(),
+            valid_until: frontmatter.get("valid_until").cloned(),
+            status_note: frontmatter.get("status_note").cloned(),
+            scope_session: frontmatter.get("scope_session").cloned(),
+            scope_agent: frontmatter.get("scope_agent").cloned(),
         });
     }
     Ok(topics)
@@ -790,6 +1200,12 @@ fn managed_memory_source(source: Option<&str>) -> ManagedMemorySource {
         Some("") | None => ManagedMemorySource::Unknown,
         Some(_) => ManagedMemorySource::Other,
     }
+}
+
+pub(crate) fn memory_source_ref(frontmatter: &BTreeMap<String, String>) -> Option<String> {
+    let value = frontmatter.get("source_ref")?.strip_prefix("tool_call:")?;
+    let call_id = value.parse::<CallId>().ok()?;
+    Some(format!("tool_call:{call_id}"))
 }
 
 fn parse_memory_index_line(line: &str) -> Option<(&str, &str, &str)> {
@@ -1325,6 +1741,11 @@ mod tests {
             confidence: 0.9,
             description: "Stable project rules".to_string(),
             content: content.to_string(),
+            supersedes: None,
+            valid_from: None,
+            valid_until: None,
+            scope_session: None,
+            scope_agent: None,
         }
     }
 
@@ -1337,6 +1758,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(created.source, ManagedMemorySource::ProductSettings);
+        assert_eq!(created.status, MemoryStatus::Confirmed);
+        assert_eq!(created.source_kind, MemorySourceKind::UserExplicit);
         assert_eq!(created.description, "Stable project rules");
         let initial_updated_at = created.updated_at.clone().unwrap();
         assert_eq!(
@@ -1387,6 +1810,105 @@ mod tests {
                 .unwrap()
                 .content,
             "Run focused tests first."
+        );
+    }
+
+    #[test]
+    fn deletion_can_remove_corrupt_and_oversized_topic_bodies() {
+        let (_temp, memory_dir) = setup();
+        for (slug, document) in [
+            ("oversized", vec![b'x'; 80 * 1024]),
+            (
+                "malformed",
+                b"---\ntitle: Broken\nbody with missing delimiter".to_vec(),
+            ),
+            ("invalid-utf8", vec![0xff, 0xfe]),
+        ] {
+            fs::write(memory_dir.join(format!("topics/{slug}.md")), document).unwrap();
+            write_index(&memory_dir, &[(slug, "Broken")]);
+            assert!(
+                delete_memory_topic_for_product_sync(&memory_dir, slug)
+                    .unwrap()
+                    .topic_deleted
+            );
+            let tombstone =
+                fs::read_to_string(memory_dir.join(format!("topics/{slug}.md"))).unwrap();
+            assert!(tombstone.starts_with("---\nstatus: tombstone\n"));
+            assert!(tombstone.len() < 100);
+            assert_eq!(
+                read_memory_topic_for_product_sync(&memory_dir, slug).unwrap(),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn retained_tombstones_do_not_exhaust_the_topic_recovery_budget() {
+        let (_temp, memory_dir) = setup();
+        for number in 0..257 {
+            fs::write(
+                memory_dir.join(format!("topics/deleted-{number}.md")),
+                "---\nstatus: tombstone\n---\n",
+            )
+            .unwrap();
+        }
+        let topic = create_memory_topic_for_product_sync(
+            &memory_dir,
+            product_topic("live", "Aurora adapter"),
+        )
+        .unwrap();
+        assert_eq!(topic.slug, "live");
+        assert_eq!(
+            list_memory_topics_for_product_sync(&memory_dir)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            super::super::durable::recall_with_scores_from_dir_sync(
+                &memory_dir,
+                "Aurora adapter",
+                super::super::durable::RecallOptions::default(),
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn create_refuses_capacity_before_making_existing_memory_unreadable() {
+        let (_temp, memory_dir) = setup();
+        create_memory_topic_for_product_sync(&memory_dir, product_topic("live", "Aurora adapter"))
+            .unwrap();
+        let seed = memory_dir.join("tombstone-fixture");
+        fs::write(&seed, "---\nstatus: tombstone\n---\n").unwrap();
+        for number in 0..4095 {
+            fs::hard_link(
+                &seed,
+                memory_dir.join(format!("topics/deleted-{number}.md")),
+            )
+            .unwrap();
+        }
+        let error = create_memory_topic_for_product_sync(
+            &memory_dir,
+            product_topic("overflow", "Must not land"),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert!(!memory_dir.join("topics/overflow.md").exists());
+        assert_eq!(
+            list_memory_topics_for_product_sync(&memory_dir)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            read_memory_topic_for_product_sync(&memory_dir, "live")
+                .unwrap()
+                .unwrap()
+                .content,
+            "Aurora adapter"
         );
     }
 
@@ -1510,6 +2032,13 @@ mod tests {
                 topic_deleted: true,
                 index_entry_removed: true
             }
+        );
+        let tombstone = fs::read_to_string(memory_dir.join("topics/remove-me.md")).unwrap();
+        assert!(tombstone.contains("status: tombstone"));
+        assert!(!tombstone.contains("content"));
+        assert_eq!(
+            read_memory_topic_for_product_sync(&memory_dir, "remove-me").unwrap(),
+            None
         );
 
         write_index(&memory_dir, &[("remove-me", "Remove Me")]);

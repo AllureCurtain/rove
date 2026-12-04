@@ -1,0 +1,49 @@
+{
+  "kind": "deterministic_context_task_not_real_model_quality",
+  "results": [
+    {
+      "arm": "no_memory",
+      "hydrated_skills": 0,
+      "input_bytes": 3407,
+      "model_calls": 3,
+      "output_bytes": 79,
+      "provider_cost_usd": 0,
+      "provider_tokens": 0,
+      "task_pass": true,
+      "tool_calls": 2
+    },
+    {
+      "arm": "memory",
+      "hydrated_skills": 0,
+      "input_bytes": 2324,
+      "model_calls": 2,
+      "output_bytes": 55,
+      "provider_cost_usd": 0,
+      "provider_tokens": 0,
+      "task_pass": true,
+      "tool_calls": 1
+    },
+    {
+      "arm": "memory_and_published_skill",
+      "hydrated_skills": 1,
+      "input_bytes": 1705,
+      "model_calls": 1,
+      "output_bytes": 35,
+      "provider_cost_usd": 0,
+      "provider_tokens": 0,
+      "task_pass": true,
+      "tool_calls": 0
+    },
+    {
+      "arm": "revoked_and_retired",
+      "hydrated_skills": 0,
+      "input_bytes": 3407,
+      "model_calls": 3,
+      "output_bytes": 79,
+      "provider_cost_usd": 0,
+      "provider_tokens": 0,
+      "task_pass": true,
+      "tool_calls": 2
+    }
+  ]
+}

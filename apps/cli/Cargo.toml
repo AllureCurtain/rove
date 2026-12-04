@@ -41,5 +41,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+# Test-only: procedure-candidate operator-surface fixtures seed rows with raw
+# SQL because the admission entry point is crate-private to rove-state.
+rusqlite.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

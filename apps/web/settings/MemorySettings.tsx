@@ -36,6 +36,8 @@ import {
   type ProductMemoryType,
   type UpdateProductMemoryTopicRequest,
 } from "./settings-platform-api-types";
+import { MemoryProceduresSettings } from "./MemoryProceduresSettings";
+import { MemoryPermissionsSettings } from "./MemoryPermissionsSettings";
 import type { SettingsPlatformClient } from "./settings-platform-client";
 
 export interface MemorySettingsProps {
@@ -54,6 +56,11 @@ export interface MemoryTopicDraft {
   confidence: string;
   description: string;
   content: string;
+  supersedes: string;
+  validFrom: string;
+  validUntil: string;
+  scopeSession: string;
+  scopeAgent: string;
   expectedUpdatedAt?: string;
 }
 
@@ -66,7 +73,28 @@ export function createEmptyMemoryTopicDraft(): MemoryTopicDraft {
     confidence: "0.8",
     description: "",
     content: "",
+    supersedes: "",
+    validFrom: "",
+    validUntil: "",
+    scopeSession: "",
+    scopeAgent: "",
   };
+}
+
+/// Narrow scopes are invisible without their binding — a session-scoped
+/// memory with no session identity matches no session at all — and the
+/// server refuses them outright. Validate locally so the operator learns
+/// this before the write rather than from a generic failure afterwards:
+/// pre-enforcement extraction candidates can still carry the shape, and
+/// replaying their detail verbatim is otherwise a dead end.
+export function memoryTopicDraftNeedsBinding(draft: MemoryTopicDraft): boolean {
+  if (draft.scope === "session") {
+    return draft.scopeSession.trim().length === 0;
+  }
+  if (draft.scope === "agent") {
+    return draft.scopeAgent.trim().length === 0;
+  }
+  return false;
 }
 
 export function memoryTopicDraftFromDetail(
@@ -80,11 +108,52 @@ export function memoryTopicDraftFromDetail(
     confidence: String(detail.topic.confidence),
     description: detail.topic.description,
     content: detail.content,
+    supersedes: detail.topic.supersedes ?? "",
+    validFrom: detail.topic.valid_from ?? "",
+    validUntil: detail.topic.valid_until ?? "",
+    scopeSession: detail.topic.scope_session ?? "",
+    scopeAgent: detail.topic.scope_agent ?? "",
   };
   if (detail.topic.updated_at != null) {
     draft.expectedUpdatedAt = detail.topic.updated_at;
   }
   return draft;
+}
+
+function temporalRequestFields(draft: MemoryTopicDraft): {
+  supersedes?: string;
+  valid_from?: string;
+  valid_until?: string;
+  scope_session?: string;
+  scope_agent?: string;
+} {
+  const fields: {
+    supersedes?: string;
+    valid_from?: string;
+    valid_until?: string;
+    scope_session?: string;
+    scope_agent?: string;
+  } = {};
+  if (draft.supersedes.trim().length > 0) {
+    fields.supersedes = draft.supersedes.trim();
+  }
+  if (draft.validFrom.trim().length > 0) {
+    fields.valid_from = draft.validFrom.trim();
+  }
+  if (draft.validUntil.trim().length > 0) {
+    fields.valid_until = draft.validUntil.trim();
+  }
+  // Bindings ride every update as a full replacement: omitted means cleared
+  // server-side, so the draft sends what the operator sees. Only the scope
+  // that uses a binding carries it; stale bindings of the other kind never
+  // reach the wire.
+  if (draft.scope === "session" && draft.scopeSession.trim().length > 0) {
+    fields.scope_session = draft.scopeSession.trim();
+  }
+  if (draft.scope === "agent" && draft.scopeAgent.trim().length > 0) {
+    fields.scope_agent = draft.scopeAgent.trim();
+  }
+  return fields;
 }
 
 function createRequestFromDraft(
@@ -98,6 +167,7 @@ function createRequestFromDraft(
     confidence: Number(draft.confidence),
     description: draft.description,
     content: draft.content,
+    ...temporalRequestFields(draft),
   };
 }
 
@@ -111,6 +181,7 @@ function updateRequestFromDraft(
     confidence: Number(draft.confidence),
     description: draft.description,
     content: draft.content,
+    ...temporalRequestFields(draft),
   };
   if (draft.expectedUpdatedAt !== undefined) {
     request.expected_updated_at = draft.expectedUpdatedAt;
@@ -418,6 +489,11 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
     detailAbortRef.current?.abort();
     detailAbortRef.current = null;
 
+    if (memoryTopicDraftNeedsBinding(draft)) {
+      setSaveError("memory.scopeBindingRequired");
+      return;
+    }
+
     const generation = saveGenerationRef.current + 1;
     saveGenerationRef.current = generation;
     const controller = new AbortController();
@@ -471,6 +547,77 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
     }
   }
 
+  async function confirmTopic(): Promise<void> {
+    const detail = state.detail;
+    if (
+      detail === null ||
+      detail.topic.status !== "candidate" ||
+      detail.truncated ||
+      saving ||
+      deleteBusy ||
+      saveAbortRef.current !== null
+    ) {
+      return;
+    }
+    listGenerationRef.current += 1;
+    listAbortRef.current?.abort();
+    listAbortRef.current = null;
+    detailGenerationRef.current += 1;
+    detailAbortRef.current?.abort();
+    detailAbortRef.current = null;
+
+    const confirmDraft = memoryTopicDraftFromDetail(detail);
+    if (memoryTopicDraftNeedsBinding(confirmDraft)) {
+      // Pre-enforcement candidates can carry a narrow scope without its
+      // binding; the server refuses that shape on every write, so confirming
+      // verbatim can never succeed. The operator's path is the editor, where
+      // the binding can be supplied — say exactly that instead of the
+      // misleading refresh-and-retry.
+      setSaveError("memory.confirmNeedsBinding");
+      return;
+    }
+    const generation = saveGenerationRef.current + 1;
+    saveGenerationRef.current = generation;
+    const controller = new AbortController();
+    saveAbortRef.current = controller;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const draft = confirmDraft;
+      const response = await client.updateMemoryTopic(
+        workspaceId,
+        draft.slug,
+        updateRequestFromDraft(draft),
+        { signal: controller.signal },
+      );
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        generation !== saveGenerationRef.current
+      ) {
+        return;
+      }
+      dispatch({ type: "topic_saved", detail: response });
+      await refreshTopics();
+    } catch {
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        generation !== saveGenerationRef.current
+      ) {
+        return;
+      }
+      setSaveError("memory.confirmFailed");
+    } finally {
+      if (saveAbortRef.current === controller) {
+        saveAbortRef.current = null;
+      }
+      if (mountedRef.current && generation === saveGenerationRef.current) {
+        setSaving(false);
+      }
+    }
+  }
+
   const selectedSummary =
     state.selectedSlug === null
       ? null
@@ -490,6 +637,9 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
       <p className="lede">
         {t("settings.lede")}
       </p>
+
+      <MemoryPermissionsSettings key={workspaceId} client={client} workspaceId={workspaceId} />
+      <MemoryProceduresSettings key={`procedures:${workspaceId}`} client={client} workspaceId={workspaceId} />
 
       <form className="settings-card" onSubmit={applyFilters}>
         <div className="settings-card-head">
@@ -708,6 +858,89 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
                   }
                 />
               </div>
+              <div className="field">
+                <label htmlFor="memory-editor-supersedes">{t("memory.supersedes")}</label>
+                <input
+                  id="memory-editor-supersedes"
+                  value={draft.supersedes}
+                  disabled={saving}
+                  placeholder={t("memory.supersedesPlaceholder")}
+                  onChange={(event) =>
+                    setDraft((current) => ({
+                      ...current,
+                      supersedes: event.target.value,
+                    }))
+                  }
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="memory-editor-valid-from">{t("memory.validFrom")}</label>
+                <input
+                  id="memory-editor-valid-from"
+                  value={draft.validFrom}
+                  disabled={saving}
+                  placeholder={t("memory.validFromPlaceholder")}
+                  onChange={(event) =>
+                    setDraft((current) => ({
+                      ...current,
+                      validFrom: event.target.value,
+                    }))
+                  }
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="memory-editor-valid-until">{t("memory.validUntil")}</label>
+                <input
+                  id="memory-editor-valid-until"
+                  value={draft.validUntil}
+                  disabled={saving}
+                  placeholder={t("memory.validUntilPlaceholder")}
+                  onChange={(event) =>
+                    setDraft((current) => ({
+                      ...current,
+                      validUntil: event.target.value,
+                    }))
+                  }
+                />
+              </div>
+              {draft.scope === "session" ? (
+                <div className="field">
+                  <label htmlFor="memory-editor-scope-session">
+                    {t("memory.scopeBindingSession")}
+                  </label>
+                  <input
+                    id="memory-editor-scope-session"
+                    value={draft.scopeSession}
+                    disabled={saving}
+                    placeholder={t("memory.scopeBindingSessionPlaceholder")}
+                    onChange={(event) =>
+                      setDraft((current) => ({
+                        ...current,
+                        scopeSession: event.target.value,
+                      }))
+                    }
+                  />
+                </div>
+              ) : null}
+              {draft.scope === "agent" ? (
+                <div className="field">
+                  <label htmlFor="memory-editor-scope-agent">
+                    {t("memory.scopeBindingAgent")}
+                  </label>
+                  <input
+                    id="memory-editor-scope-agent"
+                    value={draft.scopeAgent}
+                    disabled={saving}
+                    placeholder={t("memory.scopeBindingAgentPlaceholder")}
+                    onChange={(event) =>
+                      setDraft((current) => ({
+                        ...current,
+                        scopeAgent: event.target.value,
+                      }))
+                    }
+                  />
+                </div>
+              ) : null}
             </div>
             <div className="field settings-stack-12">
               <label htmlFor="memory-editor-content">{t("memory.content")}</label>
@@ -823,6 +1056,8 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
                     <span className="profile-row__meta">
                       {t("memory.summary", { type: t(`memory.type_${topic.memory_type}`), scope: t(`memory.scope_${topic.scope}`), confidence: Math.round(topic.confidence * 100) })}
                       {` · ${t(`memory.source_${topic.source}`)}`}
+                      {` · ${t(`memory.status_${topic.status}`)}`}
+                      {topic.superseded_by ? ` · ${t("memory.supersededBadge")}` : ""}
                       {topic.metadata_truncated ? ` · ${t("memory.metadataTruncated")}` : ""}
                     </span>
                   </div>
@@ -858,6 +1093,22 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
               </p>
             </div>
             <div className="field-actions">
+              {selectedTopic.status === "candidate" ? (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={
+                    detailBusy ||
+                    mutationBusy ||
+                    state.detailStatus !== "ready" ||
+                    state.detail === null ||
+                    state.detail.truncated
+                  }
+                  onClick={() => void confirmTopic()}
+                >
+                  {t("memory.confirmCandidate")}
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="secondary"
@@ -913,6 +1164,12 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
             </div>
           ) : null}
 
+          {saveError ? (
+            <div className="chat-error" role="alert">
+              {t(saveError)}
+            </div>
+          ) : null}
+
           {state.detailStatus === "ready" && state.detail ? (
             <>
               <div className="inspector-kv" aria-label={t("memory.metadata")}>
@@ -928,9 +1185,39 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
                   <span>{t("memory.scope")}</span>
                   <strong>{t(`memory.scope_${state.detail.topic.scope}`)}</strong>
                 </div>
+                {state.detail.topic.scope_session ? (
+                  <div>
+                    <span>{t("memory.scopeBindingSession")}</span>
+                    <strong className="settings-break">
+                      {state.detail.topic.scope_session}
+                    </strong>
+                  </div>
+                ) : null}
+                {state.detail.topic.scope_agent ? (
+                  <div>
+                    <span>{t("memory.scopeBindingAgent")}</span>
+                    <strong className="settings-break">{state.detail.topic.scope_agent}</strong>
+                  </div>
+                ) : null}
+                {state.detail.topic.scope === "session" && !state.detail.topic.scope_session ? (
+                  <div>
+                    <span>{t("memory.scopeBindingSession")}</span>
+                    <strong>{t("memory.scopeBindingUnbound")}</strong>
+                  </div>
+                ) : null}
+                {state.detail.topic.scope === "agent" && !state.detail.topic.scope_agent ? (
+                  <div>
+                    <span>{t("memory.scopeBindingAgent")}</span>
+                    <strong>{t("memory.scopeBindingUnbound")}</strong>
+                  </div>
+                ) : null}
                 <div>
                   <span>{t("memory.source")}</span>
                   <strong>{t(`memory.source_${state.detail.topic.source}`)}</strong>
+                </div>
+                <div>
+                  <span>{t("memory.status")}</span>
+                  <strong>{t(`memory.status_${state.detail.topic.status}`)}</strong>
                 </div>
                 <div>
                   <span>{t("memory.confidence")}</span>
@@ -948,6 +1235,32 @@ export function MemorySettings({ client, workspaceId }: MemorySettingsProps) {
                     {state.detail.topic.updated_at?.trim() || t("memory.notRecorded")}
                   </strong>
                 </div>
+                {state.detail.topic.supersedes ? (
+                  <div>
+                    <span>{t("memory.supersedes")}</span>
+                    <strong className="settings-break">{state.detail.topic.supersedes}</strong>
+                  </div>
+                ) : null}
+                {state.detail.topic.superseded_by ? (
+                  <div>
+                    <span>{t("memory.supersededBy")}</span>
+                    <strong className="settings-break">{state.detail.topic.superseded_by}</strong>
+                  </div>
+                ) : null}
+                {state.detail.topic.valid_from || state.detail.topic.valid_until ? (
+                  <div>
+                    <span>{t("memory.validWindow")}</span>
+                    <strong className="settings-break">
+                      {`${state.detail.topic.valid_from ?? "…"} → ${state.detail.topic.valid_until ?? "…"}`}
+                    </strong>
+                  </div>
+                ) : null}
+                {state.detail.topic.status_note ? (
+                  <div>
+                    <span>{t("memory.statusNote")}</span>
+                    <strong className="settings-break">{state.detail.topic.status_note}</strong>
+                  </div>
+                ) : null}
               </div>
 
               <div>

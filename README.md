@@ -10,10 +10,10 @@ This is a 0.1.0 source prerelease, suitable for local development and internal t
 
 | Surface | Entry | Status |
 | --- | --- | --- |
-| Web console | `rove-api --web-dist` or `scripts/serve.sh` / `serve.ps1` | Usable locally — acceptance runs pass on the fake model and hosted bundle; real-provider task quality not yet validated |
+| Web console | `rove-api --web-dist` or `scripts/serve.sh` / `serve.ps1` | Usable locally — Fake/hosted acceptance and a supervised real-provider scratch-repo pilot pass; representative collaboration and memory quality remain unverified |
 | CLI / TUI | `rove` (`cargo install --path apps/cli`) | Usable locally — TUI, REPL, exec, sessions, trust, review subcommands |
 | HTTP API | `rove-api` | Usable locally — REST + SSE + OpenAPI (`/api/openapi.json`, `/swagger-ui`) |
-| Desktop | `apps/desktop` (Tauri 2) | Works with notes — builds and runs from source; installers unsigned, installed flow not formally verified, macOS/Linux packaging unverified |
+| Desktop | `apps/desktop` (Tauri 2) | Three-OS package CI and macOS arm64 installed pilot pass; Windows/Linux installed acceptance, release signing and clean-machine validation remain open |
 | Benchmarks | `rove-bench` | Works — deterministic, network-free |
 
 The deterministic fake model proves orchestration and UI contracts only; it does not prove natural-language programming quality. See [docs/engineering-validation.md](docs/engineering-validation.md) and `evidence/` for the validation record.

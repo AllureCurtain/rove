@@ -76,8 +76,8 @@ Terminal validation also scans the canonical trace with bounded per-record memor
 
 ## Authentication and permissions
 
-- The API binds `127.0.0.1:8787` by default. Binding a non-loopback address requires a bearer token unless `ROVE_API_UNSAFE_REMOTE_WITHOUT_AUTH` is explicitly set.
-- With `api.token_auth` configured, business routes require `Authorization: Bearer <token>`. The token is registered in the in-process secret manager and never appears in SSE frames or error bodies.
+- The API binds `127.0.0.1:8787` and requires authentication by default, using an operator-configured bearer or a private generated `api-token`. Project configuration cannot choose or disable it. `ROVE_API_UNSAFE_REMOTE_WITHOUT_AUTH` applies only to an explicit non-loopback listener.
+- Business routes authenticate the bearer or a bounded browser session with an origin/tab binding. Host/Origin authority validation also applies on loopback. Secrets are registered for redaction; session expiry or revocation closes existing streams. See the local authentication section below and `docs/api.md`.
 - Project Trust is restricted by default and grants per exact root path and capability: project `.env`, `.rove/config.toml`, MCP processes, hooks, AgentDefinition packages, and external paths only take effect after the workspace and its capability summary are trusted. The trust store lives at `%LOCALAPPDATA%\rove\project-trust.sqlite` (overridable via `ROVE_PROJECT_TRUST_STORE`).
 - Tool approval policy: `ask` / `auto` / `never`. Destructive tools always go through approval; a denied approval fails closed.
 
@@ -117,7 +117,8 @@ Recovery: API construction first takes exclusive OS file ownership of the Produc
   workspaces/<storage_key>/           storage_key = first 16 chars of a stable hash of canonical root path + kind (repo/folder)
     workspace.json  state.sqlite  mcp_servers.json  circuit_breakers.json  repl_history
     runs/<run_id>/{trace.jsonl, task_state.json, report.json, tool_artifacts/}
-    memory/{MEMORY.md, topics/, sessions/}
+    memory/{MEMORY.md, topics/, sessions/}  # plus memory.sqlite and SQLITE_AUTHORITY after conversion
+    workspace-checkpoints/  approval-rules.json
     session-model-selections/  tasks/<name>/  .migration/
 <platform Desktop config/state/log roots>  ROVE_DESKTOP_ROOT optionally groups these under config/, state/, logs/
 ~/.rove/config.toml                   user provider catalog + `[runtime.execution]` budgets (ROVE_CONFIG_ROOT override); stores credential references only, never literal secrets
@@ -132,8 +133,13 @@ Recovery: API construction first takes exclusive OS file ownership of the Produc
 
 Multi-file `apply_patch` reuses the pure `rove-tools-text` parser/apply kernel and the existing ToolRegistry/Executor/Engine path. Runtime file observations, environment write-path preflight and the shared workspace write lease bound its authority. It validates the whole request before mutations, then returns canonical mutation evidence with explicit incomplete outcomes if execution stops. It adds no second event stream or persistent snapshot format.
 
-- Three layers: working memory (in-process messages), session memory (`memory/sessions/<session_id>.md`), and persistent memory (`MEMORY.md` + `topics/*.md`, managed by `save_memory`/`read_memory`/`reindex_memory`, which reject suspected secrets and ephemeral content).
-- Recall is CJK-aware lexical scoring (smoothed IDF + field weights + confidence + recency boost), capped by `memory.recall_limit`. There is no vector RAG; workspace retrieval goes through tools.
+- SQLite authority is opt-in through `rove memory migrate --apply`, with explicit upgrades through schema v8 in `crates/state/src/memory/schema.rs`. Each converted workspace and the independent user store own their records, revisions, grants, FTS5 entries, worker jobs and procedure candidates. `SQLITE_AUTHORITY` prevents fallback when the database is missing or unsafe. Markdown topics and navigation become repairable views; unconverted stores retain legacy file authority.
+- Five operator-owned, default-off purpose grants independently gate automatic recall, tool retrieval, model proposals, current-session evidence and background extraction. Workspace and user grants are separate. CAS updates advance the grant revision and memory epoch under a cross-process store barrier; model tools cannot grant themselves access. Human CRUD is independent of model-use grants.
+- Model writes remain candidates until operator confirmation. Session/agent bindings come from runtime identity and filter candidates before ranking in both backends. User-store recall composes after workspace-local results. SQL search uses bounded CJK tokenization/FTS5 and current admission, revision and valid-time predicates; legacy recall uses bounded lexical scoring. No vector RAG is introduced.
+- Session evidence is bound to the current durable run/session. Canonical trace identity and exact redacted windows validate links; model arguments never select another session or source path. The host-driven worker uses the configured model only after claiming authorized extraction work, with bounded transcript projection, verbatim evidence checks and commit-time grant revalidation. Revocation cancels uncommitted extraction and resets the forward-only consent watermark. There is no second interactive agent loop.
+- Deletion atomically clears current/revision payloads and FTS, retains exclusion hashes and enqueues cleanup. Global cleanup stays pending without spending retries when the host cannot establish a complete bounded workspace corpus. File publication and erasure are convergent, with partial/unsafe inputs remaining explicit rather than being reported as complete.
+- Before each model request, epoch and exact-content attestations withdraw stale attributed memory/tool quotations and project verbatim deletion redactions into injected summaries. Canonical traces, stored conversation history and operator-edited files remain authoritative. Assistant paraphrases, provider-held content and arbitrary general filesystem/shell access remain outside the erasure guarantee; precise limits are in `docs/memory-subsystem.md`.
+- Extracted procedures are observations/candidates, not automatically recalled facts. Operator revision-CAS publication uses the existing Procedure Catalog and trusted root; retirement removes only exact generated current/legacy documents. Edited, binary, linked or raced files are preserved or refused. Web review shows content, evidence, risk and cleanup status; publication never grants tool capability or Project Trust.
 - Prompt order: system → persistent memory → session memory → compaction summary → recent history → current user message. A native tool call and its result are selected as one unit.
 - Compaction: triggers when over budget; can be model-generated (`rove.compaction.v3`, seven fields), falls back to a deterministic summary marked as degraded on failure, and consecutive failures trip a circuit breaker. Worth-persisting content is flushed to session memory before compaction.
 - `ModelClient` is a stateless request boundary; the stable prefix must be sent in full on every request.
@@ -141,7 +147,7 @@ Multi-file `apply_patch` reuses the pure `rove-tools-text` parser/apply kernel a
 ## Deployment
 
 - Local single user only: no hosted service, accounts, or billing.
-- Desktop: Windows MSI/NSIS builds and the release pipeline work; signing, the installed end-to-end flow, and macOS/Linux packaging are not yet verified.
+- Desktop: Ubuntu, Windows and macOS package CI passes; the macOS arm64 installed pilot passed on 2026-11-14. Windows/Linux installed acceptance, release signing/notarization and clean-machine validation remain open; see `docs/desktop-plan.md`.
 - CLI: `cargo install --path apps/cli` installs `rove`.
 - Config sources: defaults → `~/.rove/config.toml` → trusted project `.rove/config.toml` → `ROVE_*` environment variables → CLI/API overrides.
 

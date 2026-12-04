@@ -140,6 +140,15 @@ pub enum Command {
         #[command(subcommand)]
         command: StateCommand,
     },
+    /// Inspect or explicitly migrate durable memory storage.
+    Memory {
+        /// Operate on the operator's user-level memory store shared across
+        /// all workspaces instead of the selected workspace's store.
+        #[arg(long, global = true)]
+        user: bool,
+        #[command(subcommand)]
+        command: MemoryCommand,
+    },
     /// Query or change durable Project Trust for the selected workspace.
     Trust {
         #[command(subcommand)]
@@ -161,6 +170,72 @@ pub enum CheckpointCommand {
         /// Acknowledge inspection of incomplete or interrupted rollback effects.
         #[arg(long)]
         acknowledge_incomplete: bool,
+    },
+}
+
+#[derive(Clone, Debug, Subcommand)]
+pub enum MemoryCommand {
+    /// Inspect revision provenance without returning memory or source text (SQLite only).
+    Provenance {
+        topic: String,
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=20))]
+        limit: u8,
+        /// Resolve the revision visible at this RFC3339 instant instead of
+        /// listing recent revisions; metadata only, never topic content.
+        #[arg(long)]
+        as_of: Option<String>,
+    },
+    /// Inspect workspace memory permissions (SQLite only).
+    Permissions,
+    /// Replace workspace permissions using the inspected revision (operator only).
+    SetPermissions {
+        #[arg(long)]
+        expected_revision: u64,
+        #[arg(long, action = clap::ArgAction::Set, required = true)]
+        automatic_recall: bool,
+        #[arg(long, action = clap::ArgAction::Set, required = true)]
+        tool_retrieval: bool,
+        #[arg(long, action = clap::ArgAction::Set, required = true)]
+        model_proposals: bool,
+        /// Authorize only the current session's model evidence tools; omission preserves it.
+        #[arg(long, action = clap::ArgAction::Set)]
+        session_retrieval: Option<bool>,
+        /// Authorize background extraction of candidate memories from completed sessions; omission preserves it.
+        #[arg(long, action = clap::ArgAction::Set)]
+        background_extraction: Option<bool>,
+    },
+    /// Preview Markdown to SQLite conversion; stop other rove processes before applying.
+    Migrate {
+        /// Switch this workspace's memory authority to SQLite (one-way).
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Show the storage backend and bounded SQLite counters without memory content.
+    Status,
+    /// Retry pending derived Markdown views from the authoritative database.
+    Repair,
+    /// Run one bounded memory worker pass: drain due erasure jobs and execute due extraction.
+    Worker {
+        /// Return dead-lettered jobs to pending before the pass, after clearing what blocked them.
+        #[arg(long)]
+        redrive_dead: bool,
+    },
+    /// List procedure candidates as lifecycle metadata, candidates first; never distilled content (SQLite only).
+    Procedures,
+    /// Inspect one procedure candidate in full, including the distilled body and evidence exactly as promotion would publish them (SQLite only).
+    ProcedureShow {
+        /// Procedure candidate slug, for example `build.fix-clippy`.
+        slug: String,
+    },
+    /// Publish one procedure candidate into the workspace `procedures/` root as file authority (operator only).
+    ProcedurePromote {
+        /// Procedure candidate slug, for example `build.fix-clippy`.
+        slug: String,
+    },
+    /// Retire one procedure candidate terminally; the row stops learning (operator only).
+    ProcedureRetire {
+        /// Procedure candidate slug, for example `build.fix-clippy`.
+        slug: String,
     },
 }
 

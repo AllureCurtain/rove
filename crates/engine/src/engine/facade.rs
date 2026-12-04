@@ -572,11 +572,55 @@ impl Engine {
             ));
         }
 
+        // Manual compaction transmits the compacted input to the summary
+        // model exactly once, and whatever it transmits can be re-copied into
+        // the new summary — so the erasure projection that the in-run
+        // compaction path applies per turn must hold here too, or the manual
+        // path would be the one channel where deleted memory still reaches a
+        // model. Both halves project: the previous summary through the
+        // erasure-shingle lens (it is operational state, projected never
+        // mutated), and the replayed history through the same invalidation
+        // lens the live loops apply (tool results quoting dead topics are
+        // withdrawn content, whoever reads them). Visibility is session-only
+        // and agent-less: a compacted history can span runs and agents, no
+        // single agent identity is authoritative for it, and a scoped-away
+        // memory reading as dead over-redacts — the erasure-beats-
+        // availability tiebreak this subsystem takes everywhere. Capture
+        // failure degrades to the identity projection, the documented
+        // best-effort posture.
+        let mut guard = crate::context::memory_invalidation::ActiveMemoryGuard::new(
+            self.memory_paths.durable_dir.clone(),
+            &state.goal,
+            self.memory_paths.recall_limit,
+            rove_state::memory::durable::ScopeVisibility {
+                session_id: Some(state.session_id.to_string()),
+                agent: None,
+                unrestricted: false,
+            },
+            self.memory_paths.user_durable_dir.clone(),
+        );
+        let history = match guard.snapshot() {
+            Some(snapshot) => {
+                crate::context::memory_invalidation::project_history_through_invalidation(
+                    &history, snapshot,
+                )
+                .map(|(projected, _, _)| projected)
+                .unwrap_or(history)
+            }
+            None => history,
+        };
         let mut compacted = Vec::with_capacity(history.len() + 1);
         if let Some(previous) = previous.as_ref() {
-            compacted.push(Message::assistant(previous.clone()));
+            compacted.push(Message::assistant(guard.project_erasure_text(previous)));
         }
         compacted.extend(history);
+        // Prose copies of deleted memory inside the replayed history are
+        // plain text the structural projection cannot recognize, and the
+        // summary model would re-copy them into the fresh summary — the one
+        // leak the in-run compaction input projection closes there and must
+        // close here. The previous summary was already projected above, so
+        // this pass is idempotent over it and decisive over the transcript.
+        let compacted = guard.project_compaction_input(&compacted);
 
         let update = match maybe_compact_history(
             &mut runtime,
@@ -1203,21 +1247,48 @@ impl Engine {
                 let resume_summary = resume_state
                     .as_ref()
                     .and_then(|state| state.summary.as_deref());
+                let memory_visibility = rove_state::memory::durable::ScopeVisibility {
+                    session_id: Some(session_id.to_string()),
+                    agent: Some(resolved_agent.identity.selector.to_string()),
+                    unrestricted: false,
+                };
                 let prompt_memory = load_prompt_memory_from_paths_sync(
                     &self.memory_paths,
                     session_id,
                     resume_summary,
                     &user_message,
+                    memory_visibility.clone(),
                 )
                 .unwrap_or_default();
+                // Active memory invalidation: the guard snapshots the backend
+                // eagerly so cross-turn deletions and revocations repair the
+                // very first model turn of this run, then probes cheaply
+                // before every later one. Constructing it is best-effort —
+                // like run-start recall, a workspace without memory or a
+                // transient store error must never block the run.
+                let memory_guard = Arc::new(Mutex::new(
+                    crate::context::memory_invalidation::ActiveMemoryGuard::new(
+                        self.memory_paths.durable_dir.clone(),
+                        &user_message,
+                        self.memory_paths.recall_limit,
+                        memory_visibility.clone(),
+                        self.memory_paths.user_durable_dir.clone(),
+                    ),
+                ));
                 let mut working_memory: Vec<Message> = resolved_agent.prompt.messages.clone();
                 working_memory.extend(react_procedure_context.messages.clone());
                 if let Some(index) = prompt_memory.durable_index {
                     working_memory.push(durable_memory_message(&index));
                 }
-                if let Some(summary) = prompt_memory.session_summary {
-                    working_memory.push(session_summary_message(&summary));
+                if let Some(summary) = prompt_memory.session_summary.as_deref() {
+                    working_memory.push(session_summary_message(summary));
                 }
+                // The pristine session summary travels beside the working
+                // memory it was injected into: the invalidation projection
+                // rewrites the prompt-visible copy per turn, so the original
+                // text must never be re-read back out of the message it
+                // already redacted.
+                let pristine_session_summary = prompt_memory.session_summary;
                 let step: u32 = resume_checkpoint
                     .map(|checkpoint| checkpoint.last_step)
                     .or_else(|| resume_state.as_ref().map(|state| state.step))
@@ -1283,6 +1354,11 @@ impl Engine {
                     workspace: &self.workspace,
                     environment: self.environment.clone(),
                     memory_paths: &self.memory_paths,
+                    session_evidence: trace_writer.as_ref().map(|_| {
+                        rove_state::state::session_evidence::SessionEvidenceSource::new(
+                            self.workspace.clone(), self.memory_paths.durable_dir.clone(), session_id, run_id,
+                        )
+                    }),
                     session_id,
                     max_steps: self.config.max_steps,
                     execution_policy: execution_policy.clone(),
@@ -1317,6 +1393,8 @@ impl Engine {
                     )),
                     tool_budget: rove_core::SharedToolBudget::default(),
                     subagents: self.subagents.clone(),
+                    memory_guard: Some(memory_guard),
+                    memory_visibility,
                 };
 
                 let mut runtime: BoxStream<'_, LoopItem> = match execution_policy.strategy {
@@ -1330,6 +1408,7 @@ impl Engine {
                             content_blocks: content_blocks.clone(),
                             working_memory,
                             compact_summary,
+                            session_summary: pristine_session_summary.clone(),
                             history,
                             plan,
                             step_ledger: resume_state
@@ -1347,6 +1426,7 @@ impl Engine {
                             content_blocks,
                             working_memory,
                             compact_summary,
+                            session_summary: pristine_session_summary,
                             history,
                             step: budget_step,
                             execution_lifecycle,

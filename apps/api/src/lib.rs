@@ -509,11 +509,21 @@ fn router_composed(state: ApiState) -> Router {
         .routes(routes!(product::annotations::delete_message_annotation))
         .routes(routes!(product::session_tags::get_product_session_tags))
         .routes(routes!(product::session_tags::set_product_session_tags))
+        .routes(routes!(product::memory_permissions::get_memory_permissions))
+        .routes(routes!(product::memory_permissions::set_memory_permissions))
         .routes(routes!(product::platform::list_product_memory_topics))
         .routes(routes!(product::platform::create_product_memory_topic))
         .routes(routes!(product::platform::get_product_memory_topic))
         .routes(routes!(product::platform::update_product_memory_topic))
         .routes(routes!(product::platform::delete_product_memory_topic))
+        .routes(routes!(product::procedures::list_product_memory_procedures))
+        .routes(routes!(product::procedures::get_product_memory_procedure))
+        .routes(routes!(
+            product::procedures::promote_product_memory_procedure
+        ))
+        .routes(routes!(
+            product::procedures::retire_product_memory_procedure
+        ))
         .routes(routes!(product::mcp::list_product_mcp_servers))
         .routes(routes!(product::mcp::get_product_mcp_health))
         .routes(routes!(product::mcp::create_product_mcp_server))

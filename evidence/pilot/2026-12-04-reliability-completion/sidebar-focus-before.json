@@ -1,0 +1,59 @@
+{
+  "browser_cpu_throttling": 6,
+  "old_failures": 3,
+  "old_attempts": 10,
+  "events": [
+    {
+      "kind": "focusin",
+      "target": "session-item",
+      "time": 1395.5
+    },
+    {
+      "kind": "focusin",
+      "target": "ct-icon-btn mobile-only",
+      "time": 1614.2999999523163
+    },
+    {
+      "kind": "inert",
+      "value": true,
+      "time": 1624.1000001430511
+    },
+    {
+      "kind": "focus",
+      "target": "ghost icon-button mobile-only",
+      "inert": false,
+      "time": 1638.9000000953674
+    },
+    {
+      "kind": "focusin",
+      "target": "ghost icon-button mobile-only",
+      "time": 1640.1000001430511
+    },
+    {
+      "kind": "after-focus",
+      "active": "ghost icon-button mobile-only",
+      "time": 1640.7000000476837
+    },
+    {
+      "kind": "focusin",
+      "target": "session-item",
+      "time": 1912.2000000476837
+    },
+    {
+      "kind": "focus",
+      "target": "ct-title",
+      "inert": true,
+      "time": 1933.7000000476837
+    },
+    {
+      "kind": "after-focus",
+      "active": "session-item",
+      "time": 1935.1000001430511
+    },
+    {
+      "kind": "inert",
+      "value": false,
+      "time": 1948.4000000953674
+    }
+  ]
+}

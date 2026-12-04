@@ -1,8 +1,10 @@
 /target
 /.worktrees
-# The root .cargo/config.toml is a local-only file: it points worktree builds
-# at the shared root target/ (see docs/development.md). Committing it would
-# place a closer copy inside each worktree and silently undo the sharing.
+# Cargo config files are local-only: the root one points non-diverging
+# worktree builds at the shared root target/, and a diverging worktree carries
+# its own closer config isolating it (see docs/development.md — shared target
+# directories cross-link wrong crate content when branches diverge).
+# Committing either would misconfigure every checkout.
 /.cargo/
 /outputs/
 /benchmarks/results/*

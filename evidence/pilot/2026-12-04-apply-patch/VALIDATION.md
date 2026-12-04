@@ -15,7 +15,7 @@ Fresh requirements-only review found (1) Windows hard links lacked a preflight c
 
 ## Windows verification boundary
 
-The exact Windows link-count statements compiled in a minimal x86_64-pc-windows-msvc harness against winapi-util 0.1.11. Full foundation cross-compilation on macOS was blocked in aws-lc-sys by missing Windows SDK headers (`windows.h`), before this crate compiled. Native Windows tests are now a CI job; local results alone do not establish Windows runtime acceptance.
+The exact Windows link-count statements compiled in a minimal x86_64-pc-windows-msvc harness against winapi-util 0.1.11. Full foundation cross-compilation on macOS was blocked in aws-lc-sys by missing Windows SDK headers (`windows.h`), before this crate compiled. Native Windows workspace-boundary contracts passed in CI on `50be841` (Actions run `47298872409`), including hard-link and patch boundaries. This is native contract coverage, not installed Desktop acceptance.
 
 ## Recovery limits
 

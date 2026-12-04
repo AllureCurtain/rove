@@ -1,0 +1,9 @@
+{
+  "provider": "configured DeepSeek profile",
+  "task": "read synthetic deployment guidance",
+  "isolated_workspace": true,
+  "timed_out": true,
+  "limit_seconds": 35,
+  "provider_validation": "not completed",
+  "elapsed_seconds": 35.0
+}

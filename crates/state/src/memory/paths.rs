@@ -6,6 +6,12 @@ use rove_foundation::Workspace;
 pub struct MemoryPaths {
     pub session_dir: PathBuf,
     pub durable_dir: PathBuf,
+    /// The user-level memory store shared across workspaces, when the host
+    /// resolved a user data root. `None` for embedders without one: global-
+    /// scoped writes then refuse (never silently workspace-confined) and
+    /// recall composes the workspace store alone. Populated by the bootstrap
+    /// configuration layer — runtime crates never resolve user roots.
+    pub user_durable_dir: Option<PathBuf>,
     pub recall_limit: usize,
 }
 
@@ -15,6 +21,7 @@ impl MemoryPaths {
         Self {
             session_dir: durable_dir.join("sessions"),
             durable_dir,
+            user_durable_dir: None,
             recall_limit,
         }
     }

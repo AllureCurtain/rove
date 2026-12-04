@@ -21,10 +21,13 @@ use rove_tools::mcp_proxy::{
     McpServerConfig, register_mcp_tools_from_file_with_environment,
     register_mcp_tools_with_environment,
 };
-use rove_tools::memory::{ReadMemoryTopicTool, SaveMemoryTool, UpdateMemoryIndexTool};
+use rove_tools::memory::{
+    ReadMemoryTopicTool, SaveMemoryTool, SearchMemoryTool, UpdateMemoryIndexTool,
+};
 use rove_tools::repository::RepositoryMapTool;
 use rove_tools::request_input::RequestInputTool;
 use rove_tools::search::SearchCodeTool;
+use rove_tools::session_evidence::{SessionReadTool, SessionSearchTool};
 use rove_tools::shell::{
     ShellOutputTool, ShellPolicy, ShellPtyTool, ShellTerminateTool, ShellTool,
 };
@@ -83,6 +86,9 @@ fn tool_registry_with_policies(
     registry.register(Box::new(RepositoryMapTool));
     registry.register(Box::new(ResolveToolArtifactTool));
     registry.register(Box::new(ReadMemoryTopicTool::new()));
+    registry.register(Box::new(SearchMemoryTool::new()));
+    registry.register(Box::new(SessionSearchTool));
+    registry.register(Box::new(SessionReadTool));
     registry.register(Box::new(SaveMemoryTool::new()));
     registry.register(Box::new(UpdateMemoryIndexTool::new()));
     registry.register(Box::new(RequestInputTool));

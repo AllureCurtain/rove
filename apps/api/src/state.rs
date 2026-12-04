@@ -214,6 +214,12 @@ impl ApiState {
                 state.inner.shutdown_token.clone(),
                 &state.inner.supervisors,
             );
+            product::memory_worker::spawn_memory_worker_scheduler(
+                Arc::clone(store),
+                state.clone(),
+                state.inner.shutdown_token.clone(),
+                &state.inner.supervisors,
+            );
         }
         Ok(state)
     }

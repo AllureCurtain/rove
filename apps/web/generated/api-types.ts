@@ -388,6 +388,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/product/memory/permissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_memory_permissions"];
+        put: operations["set_memory_permissions"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/product/memory/topics": {
         parameters: {
             query?: never;
@@ -1521,6 +1537,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/product/workspaces/{workspace_id}/memory/procedures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_product_memory_procedures"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/memory/procedures/{slug}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_product_memory_procedure"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/memory/procedures/{slug}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["promote_product_memory_procedure"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/memory/procedures/{slug}/retire": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["retire_product_memory_procedure"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/product/workspaces/{workspace_id}/previews": {
         parameters: {
             query?: never;
@@ -1975,8 +2055,22 @@ export interface components {
             description?: string;
             memory_type: components["schemas"]["ProductMemoryType"];
             scope: components["schemas"]["ProductMemoryScope"];
+            scope_agent?: string | null;
+            /**
+             * @description Scope bindings for session/agent scoped topics. Operator-owned: a
+             *     session- or agent-scoped write without its binding is fail-closed
+             *     invisible on model-facing recall until rebound.
+             */
+            scope_session?: string | null;
             slug: string;
+            /**
+             * @description Slug of the existing fact this write replaces; applied atomically at
+             *     write time. RFC3339 valid-time bounds are canonicalized server-side.
+             */
+            supersedes?: string | null;
             title: string;
+            valid_from?: string | null;
+            valid_until?: string | null;
         };
         /**
          * @description The fields a client writes to attach a note to a transcript span. `entry_id`
@@ -2529,6 +2623,9 @@ export interface components {
             scope: string;
             slug: string;
             source: string;
+            source_kind: string;
+            source_ref?: string | null;
+            status: string;
             title: string;
             updated_at?: string | null;
         };
@@ -3257,10 +3354,137 @@ export interface components {
         ProductMcpTransport: "stdio" | "sse" | "streamable_http";
         /** @enum {string} */
         ProductMemoryLayer: "durable";
+        /** @description Workspace authorization for model memory use, independent of topic confirmation. */
+        ProductMemoryPermissions: {
+            automatic_recall: boolean;
+            background_extraction?: boolean;
+            model_proposals: boolean;
+            /** Format: int64 */
+            revision: number;
+            session_retrieval?: boolean;
+            tool_retrieval: boolean;
+        };
+        /** @description `None` identifies legacy Markdown storage, which has no purpose enforcement. */
+        ProductMemoryPermissionsResponse: {
+            permissions?: null | components["schemas"]["ProductMemoryPermissions"];
+        };
+        /**
+         * @description One procedure candidate as the list surface reports it: metadata and
+         *     corroboration counts, never the distilled body. The body is the review
+         *     payload and belongs to the detail surface alone.
+         */
+        ProductMemoryProcedure: {
+            /**
+             * @description Distinct sessions whose runs contributed accepted evidence — the count
+             *     corroboration actually measures, never raw observations.
+             */
+            contributing_session_count: number;
+            created_at: string;
+            evidence_count: number;
+            mode: components["schemas"]["ProductMemoryProcedureMode"];
+            promoted_path?: string | null;
+            /** Format: int64 */
+            revision: number;
+            risk_level: components["schemas"]["ProductMemoryProcedureRiskLevel"];
+            slug: string;
+            status: components["schemas"]["ProductMemoryProcedureStatus"];
+            status_note?: string | null;
+            title: string;
+            updated_at: string;
+        };
+        /**
+         * @description The full candidate row: summary and body verbatim, because this is the
+         *     surface the operator reviews before promotion — what is confirmed here is
+         *     exactly what lands in Git.
+         */
+        ProductMemoryProcedureDetailResponse: {
+            body: string;
+            contributing_sessions: string[];
+            created_at: string;
+            evidence: components["schemas"]["ProductMemoryProcedureEvidenceLink"][];
+            mode: components["schemas"]["ProductMemoryProcedureMode"];
+            promoted_path?: string | null;
+            /** Format: int64 */
+            revision: number;
+            risk_level: components["schemas"]["ProductMemoryProcedureRiskLevel"];
+            slug: string;
+            status: components["schemas"]["ProductMemoryProcedureStatus"];
+            status_note?: string | null;
+            summary: string;
+            title: string;
+            updated_at: string;
+        };
+        /**
+         * @description One verified evidence link, exposed exactly as the store serializes it: a
+         *     session-local byte span of the redacted transcript projection. Links attest
+         *     provenance; they grant no access by themselves.
+         */
+        ProductMemoryProcedureEvidenceLink: {
+            end: number;
+            offset: number;
+            role: string;
+            session_id: string;
+            source_ref: string;
+            text_sha256: string;
+        };
         /** @enum {string} */
-        ProductMemoryScope: "global" | "project" | "session";
+        ProductMemoryProcedureMode: "diagnose" | "remediate" | "verify" | "general";
+        ProductMemoryProcedurePromotionRequest: {
+            /**
+             * Format: int64
+             * @description Revision shown in the operator review. A changed candidate must be reviewed again.
+             */
+            expected_revision: number;
+        };
+        ProductMemoryProcedurePromotionResponse: {
+            /**
+             * @description True when the promotion was already complete — a retried call, not a
+             *     new act.
+             */
+            already_promoted: boolean;
+            /** @description Workspace-relative path the procedure document was written to. */
+            path: string;
+            /**
+             * @description The row's status after the act, re-read rather than assumed: a
+             *     concurrent retirement between admission read and commit can leave the
+             *     file published and the row terminal, and the response must say so.
+             */
+            status: components["schemas"]["ProductMemoryProcedureStatus"];
+        };
+        /**
+         * @description What a retirement request actually did. `missing` never appears in a
+         *     response — absence is a 404 — but the store reports it distinctly, so the
+         *     mapping is deliberate rather than a default.
+         * @enum {string}
+         */
+        ProductMemoryProcedureRetirementOutcome: "retired" | "already_retired";
+        ProductMemoryProcedureRetirementResponse: {
+            /**
+             * @description True when the workspace procedure file was byte-identical machine
+             *     distillation and is now withdrawn; a diverged operator-owned file
+             *     survives untouched, because file authority means the file wins ties.
+             */
+            file_withdrawn: boolean;
+            outcome: components["schemas"]["ProductMemoryProcedureRetirementOutcome"];
+            /** @description The row's status after the act, re-read rather than assumed. */
+            status: components["schemas"]["ProductMemoryProcedureStatus"];
+        };
         /** @enum {string} */
-        ProductMemorySource: "product_settings" | "llm_tool" | "other" | "unknown";
+        ProductMemoryProcedureRiskLevel: "low" | "medium" | "high";
+        /** @enum {string} */
+        ProductMemoryProcedureStatus: "observation" | "candidate" | "promoted" | "retired";
+        ProductMemoryProceduresResponse: {
+            procedures: components["schemas"]["ProductMemoryProcedure"][];
+            total: number;
+        };
+        /** @enum {string} */
+        ProductMemoryScope: "global" | "project" | "session" | "agent";
+        /** @enum {string} */
+        ProductMemorySource: "product_settings" | "llm_tool" | "extraction" | "other" | "unknown";
+        /** @enum {string} */
+        ProductMemorySourceKind: "user_explicit" | "agent_observation" | "model_inference" | "external" | "unknown";
+        /** @enum {string} */
+        ProductMemoryStatus: "candidate" | "confirmed" | "disputed";
         ProductMemoryTopic: {
             /** Format: float */
             confidence: number;
@@ -3270,10 +3494,39 @@ export interface components {
             memory_type: components["schemas"]["ProductMemoryType"];
             metadata_truncated: boolean;
             scope: components["schemas"]["ProductMemoryScope"];
+            /** @description Agent-selector binding (`<source>:<agent_id>`) for agent-scoped topics. */
+            scope_agent?: string | null;
+            /**
+             * @description Session identity binding for session-scoped topics. Runtime-bound for
+             *     model writes; operator writes may set it deliberately — including to
+             *     remediate an unbound pre-enforcement record.
+             */
+            scope_session?: string | null;
             slug: string;
             source: components["schemas"]["ProductMemorySource"];
+            source_kind?: components["schemas"]["ProductMemorySourceKind"];
+            source_ref?: string | null;
+            status?: components["schemas"]["ProductMemoryStatus"];
+            /**
+             * @description Machine-authored explanation of the current status (derivation
+             *     cascade), cleared by the next write.
+             */
+            status_note?: string | null;
+            /**
+             * @description Slug of the confirmed successor, once the store applied one. Never
+             *     cleared, so a deleted successor cannot revive the outdated fact.
+             */
+            superseded_by?: string | null;
+            /**
+             * @description Slug this write claims to replace; the supersession applies only at
+             *     confirmation.
+             */
+            supersedes?: string | null;
             title: string;
             updated_at?: string | null;
+            /** @description Valid-time bounds in canonical RFC3339 UTC; absent means unbounded. */
+            valid_from?: string | null;
+            valid_until?: string | null;
         };
         ProductMemoryTopicContentResponse: {
             content: string;
@@ -4480,6 +4733,8 @@ export interface components {
             score: number;
             slug: string;
             snippet?: string | null;
+            source_kind: string;
+            status: string;
             title: string;
         };
         RecallTestRequest: {
@@ -5478,6 +5733,18 @@ export interface components {
             transport: components["schemas"]["ProductMcpTransport"];
             url?: string | null;
         };
+        /** @description Whole-set operator update. Stale revisions are refused without changing grants. */
+        UpdateProductMemoryPermissionsRequest: {
+            automatic_recall: boolean;
+            /** @description Omission preserves this purpose for compatibility with older operators. */
+            background_extraction?: boolean | null;
+            /** Format: int64 */
+            expected_revision: number;
+            model_proposals: boolean;
+            /** @description Omission preserves this purpose for compatibility with older operators. */
+            session_retrieval?: boolean | null;
+            tool_retrieval: boolean;
+        };
         UpdateProductMemoryTopicRequest: {
             /** Format: float */
             confidence: number;
@@ -5486,7 +5753,12 @@ export interface components {
             expected_updated_at?: string | null;
             memory_type: components["schemas"]["ProductMemoryType"];
             scope: components["schemas"]["ProductMemoryScope"];
+            scope_agent?: string | null;
+            scope_session?: string | null;
+            supersedes?: string | null;
             title: string;
+            valid_from?: string | null;
+            valid_until?: string | null;
         };
         /**
          * @description An update carries only the fields it is changing. Annotations are
@@ -6904,6 +7176,146 @@ export interface operations {
             };
             /** @description MCP probe timed out */
             504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    get_memory_permissions: {
+        parameters: {
+            query: {
+                /** @description Server-owned product workspace identity. Client paths are never accepted. */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Workspace memory permissions; null in unmanaged legacy file mode */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductMemoryPermissionsResponse"];
+                };
+            };
+            /** @description Invalid workspace query */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Unknown workspace */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Memory storage unsafe, corrupt, or requires explicit schema upgrade */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Memory permission read failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    set_memory_permissions: {
+        parameters: {
+            query: {
+                /** @description Server-owned product workspace identity. Client paths are never accepted. */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateProductMemoryPermissionsRequest"];
+            };
+        };
+        responses: {
+            /** @description Committed operator memory permissions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductMemoryPermissionsResponse"];
+                };
+            };
+            /** @description Invalid body or workspace query, or unmanaged legacy storage */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Unknown workspace */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Stale permission revision or unsafe memory storage */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Memory permission update failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12027,6 +12439,279 @@ export interface operations {
                 };
             };
             /** @description Filesystem operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    list_product_memory_procedures: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Procedure candidate metadata rows without bodies; empty for unmanaged legacy memory storage */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductMemoryProceduresResponse"];
+                };
+            };
+            /** @description Product workspace not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Memory storage is unbounded, unsafe, corrupt, or requires explicit schema upgrade */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Memory procedure read failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    get_product_memory_procedure: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+                /** @description Validated memory procedure slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Full procedure candidate detail with verbatim summary and body */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductMemoryProcedureDetailResponse"];
+                };
+            };
+            /** @description Invalid memory procedure slug */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product workspace or procedure candidate not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Memory storage is unbounded, unsafe, corrupt, or requires explicit schema upgrade */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Memory procedure read failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    promote_product_memory_procedure: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+                /** @description Validated memory procedure slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": null | components["schemas"]["ProductMemoryProcedurePromotionRequest"];
+            };
+        };
+        responses: {
+            /** @description Procedure document written into the workspace procedure root, or idempotent replay of a completed promotion */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductMemoryProcedurePromotionResponse"];
+                };
+            };
+            /** @description Invalid memory procedure slug */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product workspace or procedure candidate not found, or the promoted file is missing */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description The candidate is retired or the procedure file diverged; file authority wins and reconciliation is manual */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Memory procedure promotion failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    retire_product_memory_procedure: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+                /** @description Validated memory procedure slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Procedure candidate retired or already retired; a byte-identical machine-published file is withdrawn while operator-diverged files survive */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductMemoryProcedureRetirementResponse"];
+                };
+            };
+            /** @description Invalid memory procedure slug */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Product workspace or procedure candidate not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Memory storage is unbounded, unsafe, corrupt, or the procedure root is a link */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Memory procedure retirement failed */
             500: {
                 headers: {
                     [name: string]: unknown;

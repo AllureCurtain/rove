@@ -449,6 +449,9 @@ test("memory management, runtime health, and critical shortcuts are live", async
           memory_type: "project",
           scope: "project",
           source: "llm_tool",
+          source_kind: "model_inference",
+          source_ref: "tool_call:e2e",
+          status: "candidate",
           confidence: 0.9,
           created_at: "2026-07-26T00:00:00Z",
           updated_at: "2026-07-27T00:00:00Z",
@@ -462,6 +465,35 @@ test("memory management, runtime health, and critical shortcuts are live", async
   });
 
   await page.goto("/settings/memory");
+  const proposalPermission = page.getByLabel("允许模型提出待确认的记忆候选。关闭后人工仍可查看、新建、编辑和删除。");
+  const recallPermission = page.getByLabel("允许自动将已确认记忆加入新提示词");
+  const retrievalPermission = page.getByLabel("允许模型通过记忆工具主动检索和读取");
+  await expect(proposalPermission).toBeVisible();
+  await expect(proposalPermission).not.toBeChecked();
+  await expect(recallPermission).not.toBeChecked();
+  await expect(retrievalPermission).not.toBeChecked();
+  await proposalPermission.click();
+  await expect.poll(() => api.memoryPermissions?.model_proposals).toBe(true);
+  await expect(proposalPermission).toBeChecked();
+  await recallPermission.click();
+  await expect.poll(() => api.memoryPermissions?.automatic_recall).toBe(true);
+  await retrievalPermission.click();
+  await expect.poll(() => api.memoryPermissions?.tool_retrieval).toBe(true);
+  await expect.poll(() => api.memoryPermissions?.revision).toBe(3);
+  await proposalPermission.click();
+  await expect.poll(() => api.memoryPermissions?.model_proposals).toBe(false);
+  expect(api.memoryPermissionRequests.map((request) => (request as { expected_revision: number }).expected_revision)).toEqual([0, 1, 2, 3]);
+  const sessionPermission = page.getByLabel("允许模型检索和读取当前会话的证据，不包含其他会话或分叉来源会话。");
+  await expect(sessionPermission).not.toBeChecked();
+  await sessionPermission.click();
+  await expect.poll(() => api.memoryPermissions?.session_retrieval).toBe(true);
+  await expect(sessionPermission).toBeChecked();
+  expect(api.memoryPermissions?.model_proposals).toBe(false);
+  await sessionPermission.click();
+  await expect.poll(() => api.memoryPermissions?.session_retrieval).toBe(false);
+  await expect(sessionPermission).not.toBeChecked();
+
+
   await page.getByLabel("搜索").fill("does-not-match");
   await page.getByRole("button", { name: "搜索", exact: true }).click();
   await expect(
@@ -507,6 +539,7 @@ test("memory management, runtime health, and critical shortcuts are live", async
   await editor.getByLabel("标题").fill("Session Scoped Reference");
   await editor.getByLabel("类型").selectOption("reference");
   await editor.getByLabel("作用域").selectOption("session");
+  await editor.getByLabel("会话绑定").fill("01HFBR-e2e-session");
   await editor.getByLabel("置信度").fill("0.85");
   await editor.getByLabel("说明").fill("A durable session-scoped fact");
   await editor.getByLabel("内容").fill("This remains in durable memory.");
@@ -559,6 +592,55 @@ test("memory management, runtime health, and critical shortcuts are live", async
 
   await page.keyboard.press("Control+,");
   await expect(page).toHaveURL(/\/settings\/general$/u);
+});
+
+test("candidate memory confirmation reports conflicts and preserves evidence", async ({ page }) => {
+  const workspace = createMockWorkspace();
+  const session = createMockSession();
+  const api = await installMockProductApi(page, {
+    workspaces: [workspace],
+    sessions: [session],
+    activeWorkspaceId: workspace.id,
+    activeSessionId: session.id,
+    memoryMutationFailures: 1,
+    memoryTopics: {
+      "candidate-convention": {
+        topic: {
+          slug: "candidate-convention",
+          title: "Candidate Convention",
+          layer: "durable",
+          memory_type: "project",
+          scope: "project",
+          source: "llm_tool",
+          source_kind: "model_inference",
+          source_ref: "tool_call:e2e-confirm",
+          status: "candidate",
+          confidence: 0.8,
+          created_at: "2026-07-26T00:00:00Z",
+          updated_at: "2026-07-27T00:00:00Z",
+          description: "Observed during a run",
+          metadata_truncated: false,
+        },
+        content: "Run focused integration tests.",
+        truncated: false,
+      },
+    },
+  });
+
+  await page.goto("/settings/memory");
+  await page.getByRole("button", { name: "打开", exact: true }).click();
+  await expect(page.getByLabel("主题信息")).toContainText("待确认");
+  await page.getByRole("button", { name: "确认这条记忆" }).click();
+  await expect(page.locator('.chat-error[role="alert"]')).toContainText("记忆未能确认");
+  await expect(page.getByLabel("主题信息")).toContainText("待确认");
+  await page.getByRole("button", { name: "确认这条记忆" }).click();
+  await expect(page.getByLabel("主题信息")).toContainText("已确认");
+  expect(api.memoryTopics["candidate-convention"]?.topic).toMatchObject({
+    source: "product_settings",
+    source_kind: "user_explicit",
+    status: "confirmed",
+    source_ref: "tool_call:e2e-confirm",
+  });
 });
 
 test("memory settings is explicit and does not query without a workspace", async ({
@@ -677,3 +759,40 @@ async function installQuickModelFixture(
   });
   return { api, workspace, session };
 }
+
+test("candidate skills require review, reject stale publication and support retirement cleanup", async ({ page }) => {
+  const workspace = createMockWorkspace();
+  const session = createMockSession();
+  const api = await installMockProductApi(page, {
+    workspaces: [workspace], sessions: [session], activeWorkspaceId: workspace.id, activeSessionId: session.id,
+    memoryProcedures: { "build.verify": {
+      slug: "build.verify", status: "candidate", revision: 3, title: "验证构建方法", summary: "先检查再提交",
+      body: '<script>alert("untrusted")</script>\nRun the targeted checks.', mode: "verify", risk_level: "low",
+      evidence: [{ session_id: "evidence-session", source_ref: "run:evidence", offset: 0, end: 8, role: "user", text_sha256: "a".repeat(64) }],
+      contributing_sessions: ["session-1", "session-2"], created_at: "2026-12-04T00:00:00Z", updated_at: "2026-12-04T00:00:00Z",
+    } },
+  });
+  await page.goto("/settings/memory");
+  const card = page.locator("section").filter({ has: page.getByRole("heading", { name: "候选技能", exact: true }) });
+  await expect(card.getByText("2 个来源会话", { exact: false })).toBeVisible();
+  await card.getByRole("button", { name: "审阅：验证构建方法" }).click();
+  await expect(card.locator("pre")).toContainText('<script>alert("untrusted")</script>');
+  await expect(card.locator("script")).toHaveCount(0);
+  await card.getByText("查看 1 条来源记录").click();
+  await expect(card.getByText("evidence-session", { exact: true })).toBeVisible();
+  api.memoryProcedures["build.verify"].revision += 1;
+  await card.getByRole("button", { name: "启用已审阅技能" }).click();
+  await expect(card.getByRole("alert")).toBeVisible();
+  expect(api.memoryProcedures["build.verify"].status).toBe("candidate");
+  await card.getByRole("button", { name: "审阅：验证构建方法" }).click();
+  await card.getByRole("button", { name: "启用已审阅技能" }).click();
+  await expect(card.getByRole("status")).toContainText("技能已写入工作区");
+  expect(api.memoryProcedures["build.verify"].status).toBe("promoted");
+  await card.getByRole("button", { name: "审阅：验证构建方法" }).click();
+  await card.getByRole("button", { name: "停用候选技能" }).click();
+  await expect(card.getByRole("status")).toContainText("自动生成的技能文件已移除");
+  expect(api.memoryProcedures["build.verify"].status).toBe("retired");
+  await card.getByRole("button", { name: "审阅：验证构建方法" }).click();
+  await expect(card.getByRole("button", { name: "再次检查并清理文件" })).toBeVisible();
+  await expect(card.getByRole("button", { name: "启用已审阅技能" })).toHaveCount(0);
+});

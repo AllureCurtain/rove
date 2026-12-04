@@ -2023,6 +2023,70 @@ pub struct ProductProviderProfilesResponse {
     pub provider_profiles: Vec<ProductProviderProfile>,
 }
 
+/// Workspace authorization for model memory use, independent of topic confirmation.
+#[non_exhaustive]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProductMemoryPermissions {
+    pub revision: u64,
+    pub automatic_recall: bool,
+    pub tool_retrieval: bool,
+    pub model_proposals: bool,
+    #[serde(default)]
+    pub session_retrieval: bool,
+    #[serde(default)]
+    pub background_extraction: bool,
+}
+
+impl ProductMemoryPermissions {
+    pub fn new(
+        revision: u64,
+        automatic_recall: bool,
+        tool_retrieval: bool,
+        model_proposals: bool,
+        session_retrieval: bool,
+        background_extraction: bool,
+    ) -> Self {
+        Self {
+            revision,
+            automatic_recall,
+            tool_retrieval,
+            model_proposals,
+            session_retrieval,
+            background_extraction,
+        }
+    }
+}
+
+/// `None` identifies legacy Markdown storage, which has no purpose enforcement.
+#[non_exhaustive]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProductMemoryPermissionsResponse {
+    pub permissions: Option<ProductMemoryPermissions>,
+}
+
+impl ProductMemoryPermissionsResponse {
+    pub fn new(permissions: Option<ProductMemoryPermissions>) -> Self {
+        Self { permissions }
+    }
+}
+
+/// Whole-set operator update. Stale revisions are refused without changing grants.
+#[non_exhaustive]
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateProductMemoryPermissionsRequest {
+    pub expected_revision: u64,
+    pub automatic_recall: bool,
+    pub tool_retrieval: bool,
+    pub model_proposals: bool,
+    /// Omission preserves this purpose for compatibility with older operators.
+    #[serde(default)]
+    pub session_retrieval: Option<bool>,
+    /// Omission preserves this purpose for compatibility with older operators.
+    #[serde(default)]
+    pub background_extraction: Option<bool>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProductMemoryType {
@@ -2038,6 +2102,7 @@ pub enum ProductMemoryScope {
     Global,
     Project,
     Session,
+    Agent,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -2051,7 +2116,28 @@ pub enum ProductMemoryLayer {
 pub enum ProductMemorySource {
     ProductSettings,
     LlmTool,
+    Extraction,
     Other,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProductMemoryStatus {
+    Candidate,
+    #[default]
+    Confirmed,
+    Disputed,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProductMemorySourceKind {
+    UserExplicit,
+    AgentObservation,
+    ModelInference,
+    External,
+    #[default]
     Unknown,
 }
 
@@ -2063,6 +2149,12 @@ pub struct ProductMemoryTopic {
     pub memory_type: ProductMemoryType,
     pub scope: ProductMemoryScope,
     pub source: ProductMemorySource,
+    #[serde(default)]
+    pub source_kind: ProductMemorySourceKind,
+    #[serde(default)]
+    pub source_ref: Option<String>,
+    #[serde(default)]
+    pub status: ProductMemoryStatus,
     pub confidence: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
@@ -2070,6 +2162,31 @@ pub struct ProductMemoryTopic {
     pub updated_at: Option<String>,
     pub description: String,
     pub metadata_truncated: bool,
+    /// Slug this write claims to replace; the supersession applies only at
+    /// confirmation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes: Option<String>,
+    /// Slug of the confirmed successor, once the store applied one. Never
+    /// cleared, so a deleted successor cannot revive the outdated fact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+    /// Valid-time bounds in canonical RFC3339 UTC; absent means unbounded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<String>,
+    /// Machine-authored explanation of the current status (derivation
+    /// cascade), cleared by the next write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_note: Option<String>,
+    /// Session identity binding for session-scoped topics. Runtime-bound for
+    /// model writes; operator writes may set it deliberately — including to
+    /// remediate an unbound pre-enforcement record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_session: Option<String>,
+    /// Agent-selector binding (`<source>:<agent_id>`) for agent-scoped topics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -2096,6 +2213,21 @@ pub struct CreateProductMemoryTopicRequest {
     #[serde(default)]
     pub description: String,
     pub content: String,
+    /// Slug of the existing fact this write replaces; applied atomically at
+    /// write time. RFC3339 valid-time bounds are canonicalized server-side.
+    #[serde(default)]
+    pub supersedes: Option<String>,
+    #[serde(default)]
+    pub valid_from: Option<String>,
+    #[serde(default)]
+    pub valid_until: Option<String>,
+    /// Scope bindings for session/agent scoped topics. Operator-owned: a
+    /// session- or agent-scoped write without its binding is fail-closed
+    /// invisible on model-facing recall until rebound.
+    #[serde(default)]
+    pub scope_session: Option<String>,
+    #[serde(default)]
+    pub scope_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -2110,6 +2242,16 @@ pub struct UpdateProductMemoryTopicRequest {
     pub content: String,
     #[serde(default)]
     pub expected_updated_at: Option<String>,
+    #[serde(default)]
+    pub supersedes: Option<String>,
+    #[serde(default)]
+    pub valid_from: Option<String>,
+    #[serde(default)]
+    pub valid_until: Option<String>,
+    #[serde(default)]
+    pub scope_session: Option<String>,
+    #[serde(default)]
+    pub scope_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

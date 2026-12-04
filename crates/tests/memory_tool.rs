@@ -1,12 +1,19 @@
 use std::path::Path;
 
-use rove_core::ToolError;
-use rove_core::ToolRegistry;
+use rove_core::{Tool, ToolError, ToolRegistry};
 use rove_foundation::root::Workspace;
 use rove_foundation::types::{ApprovalPolicy, CallId, ToolContext};
+use rove_state::memory::durable::{MemoryScope, MemoryType};
+use rove_state::memory::durable::{RecallOptions, recall_with_scores_sync};
+use rove_state::memory::management::{
+    ManagedMemoryTopicWrite, create_memory_topic_for_product_sync,
+    delete_memory_topic_for_product_sync, update_memory_topic_for_product_sync,
+};
 use rove_state::memory::paths::MemoryPaths;
 use rove_tools::executor::Executor;
-use rove_tools::memory::{ReadMemoryTopicTool, SaveMemoryTool, UpdateMemoryIndexTool};
+use rove_tools::memory::{
+    ReadMemoryTopicTool, SaveMemoryTool, SearchMemoryTool, UpdateMemoryIndexTool,
+};
 use rove_tools::runtime_context::runtime_tool_context;
 use tokio_util::sync::CancellationToken;
 
@@ -19,6 +26,196 @@ fn tool_context(workspace: &Workspace) -> ToolContext<'_> {
         None,
         CancellationToken::new(),
     )
+}
+
+#[tokio::test]
+async fn sqlite_memory_tools_obey_separate_proposal_and_retrieval_permissions() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let workspace = Workspace::detect(tmp.path()).unwrap();
+    let directory = workspace.state_dir.join("memory");
+    rove_state::memory::store::migrate_memory(&directory, true).unwrap();
+    let ctx = tool_context(&workspace);
+    let proposal =
+        serde_json::json!({"topic":"Database", "content":"Use Aurora database", "type":"project"});
+
+    let denied = SaveMemoryTool::new()
+        .execute(proposal.clone(), &ctx)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.error_code(), "permission_denied");
+    rove_state::memory::permissions::set_permissions(&directory, 0, false, false, true, None, None)
+        .unwrap();
+    SaveMemoryTool::new().execute(proposal, &ctx).await.unwrap();
+
+    let query = serde_json::json!({"query":"Aurora"});
+    let denied = SearchMemoryTool::new()
+        .execute(query.clone(), &ctx)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.error_code(), "permission_denied");
+    let denied = ReadMemoryTopicTool::new()
+        .execute(serde_json::json!({"name":"database"}), &ctx)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.error_code(), "permission_denied");
+
+    rove_state::memory::permissions::set_permissions(&directory, 1, false, true, false, None, None)
+        .unwrap();
+    let search = SearchMemoryTool::new()
+        .execute(query.clone(), &ctx)
+        .await
+        .unwrap();
+    assert!(search.content.contains("candidate"));
+    assert!(
+        ReadMemoryTopicTool::new()
+            .execute(serde_json::json!({"name":"database"}), &ctx)
+            .await
+            .is_ok()
+    );
+    rove_state::memory::permissions::set_permissions(
+        &directory, 2, false, false, false, None, None,
+    )
+    .unwrap();
+    let denied = SearchMemoryTool::new()
+        .execute(query, &ctx)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.error_code(), "permission_denied");
+    assert!(
+        rove_state::memory::management::read_memory_topic_for_product_sync(&directory, "database")
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn sqlite_tools_and_product_reads_share_confirmation_deletion_and_repair() {
+    use rove_state::memory::management;
+    use rove_state::memory::store;
+    let tmp = tempfile::TempDir::new().unwrap();
+    let workspace = Workspace::detect(tmp.path()).unwrap();
+    let directory = workspace.state_dir.join("memory");
+    store::migrate_memory(&directory, true).unwrap();
+    rove_state::memory::permissions::set_permissions(&directory, 0, true, true, true, None, None)
+        .unwrap();
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(SaveMemoryTool::new()));
+    registry.register(Box::new(SearchMemoryTool::new()));
+    registry.register(Box::new(ReadMemoryTopicTool::new()));
+    registry.register(Box::new(UpdateMemoryIndexTool::new()));
+    let executor = Executor::new(&registry);
+    let ctx = tool_context(&workspace);
+    let args =
+        serde_json::json!({"topic":"Database", "content":"Use Aurora database", "type":"project"});
+    executor
+        .run(&ctx, "save_memory", args.clone(), CallId::new())
+        .await
+        .unwrap();
+    let result = executor
+        .run(
+            &ctx,
+            "memory_search",
+            serde_json::json!({"query":"Aurora"}),
+            CallId::new(),
+        )
+        .await
+        .unwrap();
+    assert!(result.output.contains("candidate"));
+    assert!(
+        recall_with_scores_sync(&workspace, "Aurora", RecallOptions::default())
+            .unwrap()
+            .is_empty()
+    );
+    let candidate = management::list_memory_topics_for_product_sync(&directory)
+        .unwrap()
+        .remove(0);
+    let confirmed = management::update_memory_topic_for_product_sync(
+        &directory,
+        ManagedMemoryTopicWrite {
+            slug: "database".into(),
+            title: "Database".into(),
+            memory_type: MemoryType::Project,
+            scope: MemoryScope::Project,
+            confidence: 0.7,
+            description: String::new(),
+            content: "Use Aurora database\n".into(),
+            supersedes: None,
+            valid_from: None,
+            valid_until: None,
+            scope_session: None,
+            scope_agent: None,
+        },
+        candidate.updated_at.as_deref(),
+    )
+    .unwrap();
+    assert_eq!(candidate.source_ref, confirmed.source_ref);
+    assert_eq!(
+        recall_with_scores_sync(&workspace, "Aurora", RecallOptions::default())
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        executor
+            .run(
+                &tool_context(&workspace),
+                "save_memory",
+                args.clone(),
+                CallId::new()
+            )
+            .await
+            .is_err()
+    );
+    // Damaged derived files never replace authoritative content during reads/reindex.
+    std::fs::write(directory.join("topics/database.md"), "poisoned view").unwrap();
+    let read = executor
+        .run(
+            &ctx,
+            "read_memory",
+            serde_json::json!({"name":"database"}),
+            CallId::new(),
+        )
+        .await
+        .unwrap();
+    assert!(read.output.contains("Aurora"));
+    executor
+        .run(&ctx, "reindex_memory", serde_json::json!({}), CallId::new())
+        .await
+        .unwrap();
+    assert!(
+        !std::fs::read_to_string(directory.join("topics/database.md"))
+            .unwrap()
+            .contains("poisoned")
+    );
+    management::delete_memory_topic_for_product_sync(&directory, "database").unwrap();
+    executor
+        .run(&ctx, "reindex_memory", serde_json::json!({}), CallId::new())
+        .await
+        .unwrap();
+    assert!(
+        management::read_memory_topic_for_product_sync(&directory, "database")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        recall_with_scores_sync(&workspace, "Aurora", RecallOptions::default())
+            .unwrap()
+            .is_empty()
+    );
+    // Exact excluded evidence cannot reappear under a fresh slug.
+    let mut replay = args;
+    replay["topic"] = serde_json::json!("Reintroduced");
+    assert!(
+        executor
+            .run(
+                &tool_context(&workspace),
+                "save_memory",
+                replay,
+                CallId::new()
+            )
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -62,12 +259,268 @@ async fn save_memory_writes_topic_and_index_inside_workspace() {
     assert!(topic.starts_with("---\n"));
     assert!(topic.contains("title: Project Conventions\n"));
     assert!(topic.contains("type: project\n"));
+    assert!(topic.contains("source_kind: model_inference\n"));
+    assert!(topic.contains("status: candidate\n"));
+    assert!(topic.contains("source_ref: tool_call:"));
     assert!(topic.ends_with("Run cargo fmt before committing.\n"));
 
     let index = std::fs::read_to_string(index_path).unwrap();
     assert!(index.starts_with("# rove Memory\n"));
     assert!(index.contains("[Project Conventions](topics/project-conventions.md)"));
     assert!(index.contains("project memory"));
+}
+
+#[tokio::test]
+async fn memory_search_surfaces_candidates_without_adding_them_to_prompt_recall() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let workspace = Workspace::detect(tmp.path()).unwrap();
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(SaveMemoryTool::new()));
+    registry.register(Box::new(SearchMemoryTool::new()));
+    let executor = Executor::new(&registry);
+    let ctx = tool_context(&workspace);
+
+    executor
+        .run(
+            &ctx,
+            "save_memory",
+            serde_json::json!({
+                "topic": "Database Adapter",
+                "content": "Prefer the Aurora database adapter for integration tests.",
+                "type": "project"
+            }),
+            CallId::new(),
+        )
+        .await
+        .unwrap();
+
+    let recall = recall_with_scores_sync(
+        &workspace,
+        "Aurora database adapter",
+        RecallOptions {
+            limit: 8,
+            type_filter: None,
+            visibility: Default::default(),
+            user_memory_dir: None,
+        },
+    )
+    .unwrap();
+    assert!(recall.is_empty());
+
+    let search = executor
+        .run(
+            &ctx,
+            "memory_search",
+            serde_json::json!({ "query": "Aurora database adapter" }),
+            CallId::new(),
+        )
+        .await
+        .unwrap();
+    assert!(search.output.contains("database-adapter"));
+    assert!(search.output.contains("status=candidate"));
+    assert!(search.output.contains("source=model_inference"));
+}
+
+#[tokio::test]
+async fn confirmation_preserves_provenance_and_models_cannot_overwrite_or_resurrect() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let workspace = Workspace::detect(tmp.path()).unwrap();
+    let memory_dir = workspace.state_dir.join("memory");
+    let topic_path = memory_dir.join("topics/database-adapter.md");
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(SaveMemoryTool::new()));
+    registry.register(Box::new(ReadMemoryTopicTool::new()));
+    registry.register(Box::new(SearchMemoryTool::new()));
+    registry.register(Box::new(UpdateMemoryIndexTool::new()));
+    let executor = Executor::new(&registry);
+    let ctx = tool_context(&workspace);
+    let args = serde_json::json!({
+        "topic": "Database Adapter", "content": "Prefer the Aurora database adapter.", "type": "project"
+    });
+    executor
+        .run(&ctx, "save_memory", args.clone(), CallId::new())
+        .await
+        .unwrap();
+    let original = std::fs::read_to_string(&topic_path).unwrap();
+    let metadata = rove_state::memory::durable::parse_frontmatter(&original);
+    let user_write = ManagedMemoryTopicWrite {
+        slug: "database-adapter".into(),
+        title: "Database Adapter".into(),
+        memory_type: MemoryType::Project,
+        scope: MemoryScope::Project,
+        confidence: 0.7,
+        description: String::new(),
+        content: "Prefer the Aurora database adapter.".into(),
+        supersedes: None,
+        valid_from: None,
+        valid_until: None,
+        scope_session: None,
+        scope_agent: None,
+    };
+    let stale =
+        update_memory_topic_for_product_sync(&memory_dir, user_write.clone(), Some("stale"));
+    assert!(stale.is_err());
+    assert_eq!(std::fs::read_to_string(&topic_path).unwrap(), original);
+    let confirmed = update_memory_topic_for_product_sync(
+        &memory_dir,
+        user_write.clone(),
+        metadata.get("updated_at").map(String::as_str),
+    )
+    .unwrap();
+    assert_eq!(
+        confirmed.status,
+        rove_state::memory::admission::MemoryStatus::Confirmed
+    );
+    assert_eq!(confirmed.source_ref.as_ref(), metadata.get("source_ref"));
+    assert_eq!(
+        recall_with_scores_sync(&workspace, "Aurora database", RecallOptions::default())
+            .unwrap()
+            .len(),
+        1
+    );
+    let before_denial = std::fs::read(&topic_path).unwrap();
+    assert!(
+        executor
+            .run(&ctx, "save_memory", args.clone(), CallId::new())
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&topic_path).unwrap(), before_denial);
+
+    delete_memory_topic_for_product_sync(&memory_dir, "database-adapter").unwrap();
+    let tombstone = std::fs::read(&topic_path).unwrap();
+    assert!(
+        executor
+            .run(&ctx, "save_memory", args, CallId::new())
+            .await
+            .is_err()
+    );
+    assert!(create_memory_topic_for_product_sync(&memory_dir, user_write).is_err());
+    assert_eq!(std::fs::read(&topic_path).unwrap(), tombstone);
+    executor
+        .run(&ctx, "reindex_memory", serde_json::json!({}), CallId::new())
+        .await
+        .unwrap();
+    assert!(
+        !std::fs::read_to_string(memory_dir.join("MEMORY.md"))
+            .unwrap()
+            .contains("database-adapter")
+    );
+    assert!(
+        executor
+            .run(
+                &ctx,
+                "read_memory",
+                serde_json::json!({"name": "database-adapter"}),
+                CallId::new()
+            )
+            .await
+            .is_err()
+    );
+    let search = executor
+        .run(
+            &ctx,
+            "memory_search",
+            serde_json::json!({"query": "Aurora database"}),
+            CallId::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!search.output.contains("database-adapter"));
+    assert!(
+        recall_with_scores_sync(&workspace, "Aurora database", RecallOptions::default())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn memory_search_and_save_reject_inputs_outside_the_budget() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let workspace = Workspace::detect(tmp.path()).unwrap();
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(SearchMemoryTool::new()));
+    registry.register(Box::new(SaveMemoryTool::new()));
+    let executor = Executor::new(&registry);
+    let ctx = tool_context(&workspace);
+    for args in [
+        serde_json::json!({"query": ""}),
+        serde_json::json!({"query": "a".repeat(4097)}),
+        serde_json::json!({"query": "database", "limit": 0}),
+        serde_json::json!({"query": "database", "limit": 21}),
+        serde_json::json!({"query": "database", "limit": "all"}),
+        serde_json::json!({"query": "data\nbase"}),
+    ] {
+        assert!(
+            executor
+                .run(&ctx, "memory_search", args, CallId::new())
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        executor
+            .run(
+                &ctx,
+                "save_memory",
+                serde_json::json!({
+                    "topic": "Oversized", "content": "a".repeat(65537), "type": "project"
+                }),
+                CallId::new()
+            )
+            .await
+            .is_err()
+    );
+    assert!(!workspace.state_dir.join("memory").exists());
+}
+
+#[tokio::test]
+async fn memory_read_and_search_reject_symlinked_evidence() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let workspace = Workspace::detect(tmp.path()).unwrap();
+    let memory_dir = workspace.state_dir.join("memory");
+    std::fs::create_dir_all(memory_dir.join("topics")).unwrap();
+    let outside = workspace.root.join("outside.md");
+    std::fs::write(
+        &outside,
+        "---\nsource: private-provenance\n---\nAurora private body",
+    )
+    .unwrap();
+    if !create_test_file_symlink(&outside, &memory_dir.join("topics/linked.md")) {
+        return;
+    }
+    std::fs::write(
+        memory_dir.join("MEMORY.md"),
+        "- [Aurora private](topics/linked.md) - reference memory\n",
+    )
+    .unwrap();
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(ReadMemoryTopicTool::new()));
+    registry.register(Box::new(SearchMemoryTool::new()));
+    let executor = Executor::new(&registry);
+    let ctx = tool_context(&workspace);
+    assert!(
+        executor
+            .run(
+                &ctx,
+                "read_memory",
+                serde_json::json!({"name": "linked"}),
+                CallId::new()
+            )
+            .await
+            .is_err()
+    );
+    let result = executor
+        .run(
+            &ctx,
+            "memory_search",
+            serde_json::json!({"query": "Aurora private"}),
+            CallId::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!result.output.contains("Aurora private"));
+    assert!(!result.output.contains("private-provenance"));
 }
 
 #[tokio::test]
@@ -116,6 +569,7 @@ async fn save_memory_writes_to_configured_durable_memory_dir() {
     let memory_paths = MemoryPaths {
         session_dir: workspace.state_dir.join("memory").join("sessions"),
         durable_dir: durable_dir.clone(),
+        user_durable_dir: None,
         recall_limit: 8,
     };
 

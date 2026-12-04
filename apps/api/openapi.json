@@ -1089,11 +1089,43 @@
           "scope": {
             "$ref": "#/components/schemas/ProductMemoryScope"
           },
+          "scope_agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope_session": {
+            "description": "Scope bindings for session/agent scoped topics. Operator-owned: a\nsession- or agent-scoped write without its binding is fail-closed\ninvisible on model-facing recall until rebound.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "slug": {
             "type": "string"
           },
+          "supersedes": {
+            "description": "Slug of the existing fact this write replaces; applied atomically at\nwrite time. RFC3339 valid-time bounds are canonicalized server-side.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "title": {
             "type": "string"
+          },
+          "valid_from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valid_until": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -2484,6 +2516,18 @@
           "source": {
             "type": "string"
           },
+          "source_kind": {
+            "type": "string"
+          },
+          "source_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
           "title": {
             "type": "string"
           },
@@ -2500,6 +2544,8 @@
           "memory_type",
           "scope",
           "source",
+          "status",
+          "source_kind",
           "confidence",
           "description"
         ],
@@ -4836,11 +4882,347 @@
         ],
         "type": "string"
       },
+      "ProductMemoryPermissions": {
+        "description": "Workspace authorization for model memory use, independent of topic confirmation.",
+        "properties": {
+          "automatic_recall": {
+            "type": "boolean"
+          },
+          "background_extraction": {
+            "type": "boolean"
+          },
+          "model_proposals": {
+            "type": "boolean"
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_retrieval": {
+            "type": "boolean"
+          },
+          "tool_retrieval": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revision",
+          "automatic_recall",
+          "tool_retrieval",
+          "model_proposals"
+        ],
+        "type": "object"
+      },
+      "ProductMemoryPermissionsResponse": {
+        "description": "`None` identifies legacy Markdown storage, which has no purpose enforcement.",
+        "properties": {
+          "permissions": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProductMemoryPermissions"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ProductMemoryProcedure": {
+        "description": "One procedure candidate as the list surface reports it: metadata and\ncorroboration counts, never the distilled body. The body is the review\npayload and belongs to the detail surface alone.",
+        "properties": {
+          "contributing_session_count": {
+            "description": "Distinct sessions whose runs contributed accepted evidence — the count\ncorroboration actually measures, never raw observations.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "evidence_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ProductMemoryProcedureMode"
+          },
+          "promoted_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "risk_level": {
+            "$ref": "#/components/schemas/ProductMemoryProcedureRiskLevel"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProductMemoryProcedureStatus"
+          },
+          "status_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "status",
+          "revision",
+          "title",
+          "mode",
+          "risk_level",
+          "evidence_count",
+          "contributing_session_count",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "ProductMemoryProcedureDetailResponse": {
+        "description": "The full candidate row: summary and body verbatim, because this is the\nsurface the operator reviews before promotion — what is confirmed here is\nexactly what lands in Git.",
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "contributing_sessions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/ProductMemoryProcedureEvidenceLink"
+            },
+            "type": "array"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ProductMemoryProcedureMode"
+          },
+          "promoted_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "risk_level": {
+            "$ref": "#/components/schemas/ProductMemoryProcedureRiskLevel"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProductMemoryProcedureStatus"
+          },
+          "status_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "status",
+          "revision",
+          "title",
+          "summary",
+          "body",
+          "mode",
+          "risk_level",
+          "evidence",
+          "contributing_sessions",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "ProductMemoryProcedureEvidenceLink": {
+        "additionalProperties": false,
+        "description": "One verified evidence link, exposed exactly as the store serializes it: a\nsession-local byte span of the redacted transcript projection. Links attest\nprovenance; they grant no access by themselves.",
+        "properties": {
+          "end": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "role": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "source_ref": {
+            "type": "string"
+          },
+          "text_sha256": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "source_ref",
+          "offset",
+          "end",
+          "role",
+          "text_sha256"
+        ],
+        "type": "object"
+      },
+      "ProductMemoryProcedureMode": {
+        "enum": [
+          "diagnose",
+          "remediate",
+          "verify",
+          "general"
+        ],
+        "type": "string"
+      },
+      "ProductMemoryProcedurePromotionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "description": "Revision shown in the operator review. A changed candidate must be reviewed again.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_revision"
+        ],
+        "type": "object"
+      },
+      "ProductMemoryProcedurePromotionResponse": {
+        "properties": {
+          "already_promoted": {
+            "description": "True when the promotion was already complete — a retried call, not a\nnew act.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "Workspace-relative path the procedure document was written to.",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProductMemoryProcedureStatus",
+            "description": "The row's status after the act, re-read rather than assumed: a\nconcurrent retirement between admission read and commit can leave the\nfile published and the row terminal, and the response must say so."
+          }
+        },
+        "required": [
+          "path",
+          "already_promoted",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ProductMemoryProcedureRetirementOutcome": {
+        "description": "What a retirement request actually did. `missing` never appears in a\nresponse — absence is a 404 — but the store reports it distinctly, so the\nmapping is deliberate rather than a default.",
+        "enum": [
+          "retired",
+          "already_retired"
+        ],
+        "type": "string"
+      },
+      "ProductMemoryProcedureRetirementResponse": {
+        "properties": {
+          "file_withdrawn": {
+            "description": "True when the workspace procedure file was byte-identical machine\ndistillation and is now withdrawn; a diverged operator-owned file\nsurvives untouched, because file authority means the file wins ties.",
+            "type": "boolean"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ProductMemoryProcedureRetirementOutcome"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProductMemoryProcedureStatus",
+            "description": "The row's status after the act, re-read rather than assumed."
+          }
+        },
+        "required": [
+          "outcome",
+          "file_withdrawn",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ProductMemoryProcedureRiskLevel": {
+        "enum": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "type": "string"
+      },
+      "ProductMemoryProcedureStatus": {
+        "enum": [
+          "observation",
+          "candidate",
+          "promoted",
+          "retired"
+        ],
+        "type": "string"
+      },
+      "ProductMemoryProceduresResponse": {
+        "properties": {
+          "procedures": {
+            "items": {
+              "$ref": "#/components/schemas/ProductMemoryProcedure"
+            },
+            "type": "array"
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "procedures",
+          "total"
+        ],
+        "type": "object"
+      },
       "ProductMemoryScope": {
         "enum": [
           "global",
           "project",
-          "session"
+          "session",
+          "agent"
         ],
         "type": "string"
       },
@@ -4848,8 +5230,27 @@
         "enum": [
           "product_settings",
           "llm_tool",
+          "extraction",
           "other",
           "unknown"
+        ],
+        "type": "string"
+      },
+      "ProductMemorySourceKind": {
+        "enum": [
+          "user_explicit",
+          "agent_observation",
+          "model_inference",
+          "external",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "ProductMemoryStatus": {
+        "enum": [
+          "candidate",
+          "confirmed",
+          "disputed"
         ],
         "type": "string"
       },
@@ -4880,16 +5281,76 @@
           "scope": {
             "$ref": "#/components/schemas/ProductMemoryScope"
           },
+          "scope_agent": {
+            "description": "Agent-selector binding (`<source>:<agent_id>`) for agent-scoped topics.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope_session": {
+            "description": "Session identity binding for session-scoped topics. Runtime-bound for\nmodel writes; operator writes may set it deliberately — including to\nremediate an unbound pre-enforcement record.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "slug": {
             "type": "string"
           },
           "source": {
             "$ref": "#/components/schemas/ProductMemorySource"
           },
+          "source_kind": {
+            "$ref": "#/components/schemas/ProductMemorySourceKind"
+          },
+          "source_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProductMemoryStatus"
+          },
+          "status_note": {
+            "description": "Machine-authored explanation of the current status (derivation\ncascade), cleared by the next write.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "superseded_by": {
+            "description": "Slug of the confirmed successor, once the store applied one. Never\ncleared, so a deleted successor cannot revive the outdated fact.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "supersedes": {
+            "description": "Slug this write claims to replace; the supersession applies only at\nconfirmation.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "title": {
             "type": "string"
           },
           "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valid_from": {
+            "description": "Valid-time bounds in canonical RFC3339 UTC; absent means unbounded.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valid_until": {
             "type": [
               "string",
               "null"
@@ -8222,6 +8683,12 @@
               "null"
             ]
           },
+          "source_kind": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
           "title": {
             "type": "string"
           }
@@ -8232,6 +8699,8 @@
           "memory_type",
           "scope",
           "confidence",
+          "status",
+          "source_kind",
           "score"
         ],
         "type": "object"
@@ -11932,6 +12401,47 @@
         ],
         "type": "object"
       },
+      "UpdateProductMemoryPermissionsRequest": {
+        "additionalProperties": false,
+        "description": "Whole-set operator update. Stale revisions are refused without changing grants.",
+        "properties": {
+          "automatic_recall": {
+            "type": "boolean"
+          },
+          "background_extraction": {
+            "description": "Omission preserves this purpose for compatibility with older operators.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "expected_revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "model_proposals": {
+            "type": "boolean"
+          },
+          "session_retrieval": {
+            "description": "Omission preserves this purpose for compatibility with older operators.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "tool_retrieval": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "automatic_recall",
+          "tool_retrieval",
+          "model_proposals"
+        ],
+        "type": "object"
+      },
       "UpdateProductMemoryTopicRequest": {
         "additionalProperties": false,
         "properties": {
@@ -11957,8 +12467,38 @@
           "scope": {
             "$ref": "#/components/schemas/ProductMemoryScope"
           },
+          "scope_agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope_session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "supersedes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "title": {
             "type": "string"
+          },
+          "valid_from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valid_until": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -13978,6 +14518,186 @@
               }
             },
             "description": "MCP probe timed out"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/memory/permissions": {
+      "get": {
+        "operationId": "get_memory_permissions",
+        "parameters": [
+          {
+            "description": "Server-owned product workspace identity. Client paths are never accepted.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductMemoryPermissionsResponse"
+                }
+              }
+            },
+            "description": "Workspace memory permissions; null in unmanaged legacy file mode"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid workspace query"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unknown workspace"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Memory storage unsafe, corrupt, or requires explicit schema upgrade"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Memory permission read failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      },
+      "put": {
+        "operationId": "set_memory_permissions",
+        "parameters": [
+          {
+            "description": "Server-owned product workspace identity. Client paths are never accepted.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProductMemoryPermissionsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductMemoryPermissionsResponse"
+                }
+              }
+            },
+            "description": "Committed operator memory permissions"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid body or workspace query, or unmanaged legacy storage"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unknown workspace"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Stale permission revision or unsafe memory storage"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Memory permission update failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore unavailable"
           }
         },
         "security": [
@@ -20855,6 +21575,383 @@
               }
             },
             "description": "Filesystem operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/memory/procedures": {
+      "get": {
+        "operationId": "list_product_memory_procedures",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductMemoryProceduresResponse"
+                }
+              }
+            },
+            "description": "Procedure candidate metadata rows without bodies; empty for unmanaged legacy memory storage"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product workspace not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Memory storage is unbounded, unsafe, corrupt, or requires explicit schema upgrade"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Memory procedure read failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/memory/procedures/{slug}": {
+      "get": {
+        "operationId": "get_product_memory_procedure",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "Validated memory procedure slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductMemoryProcedureDetailResponse"
+                }
+              }
+            },
+            "description": "Full procedure candidate detail with verbatim summary and body"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid memory procedure slug"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product workspace or procedure candidate not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Memory storage is unbounded, unsafe, corrupt, or requires explicit schema upgrade"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Memory procedure read failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/memory/procedures/{slug}/promote": {
+      "post": {
+        "operationId": "promote_product_memory_procedure",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "Validated memory procedure slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ProductMemoryProcedurePromotionRequest"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductMemoryProcedurePromotionResponse"
+                }
+              }
+            },
+            "description": "Procedure document written into the workspace procedure root, or idempotent replay of a completed promotion"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid memory procedure slug"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product workspace or procedure candidate not found, or the promoted file is missing"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "The candidate is retired or the procedure file diverged; file authority wins and reconciliation is manual"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Memory procedure promotion failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/memory/procedures/{slug}/retire": {
+      "post": {
+        "operationId": "retire_product_memory_procedure",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "Validated memory procedure slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductMemoryProcedureRetirementResponse"
+                }
+              }
+            },
+            "description": "Procedure candidate retired or already retired; a byte-identical machine-published file is withdrawn while operator-diverged files survive"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid memory procedure slug"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product workspace or procedure candidate not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Memory storage is unbounded, unsafe, corrupt, or the procedure root is a link"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Memory procedure retirement failed"
           },
           "503": {
             "content": {
