@@ -1844,6 +1844,9 @@ async fn product_known_credentials_are_redacted_on_every_structured_emitting_sur
     while tokio::time::Instant::now() < deadline {
         match tokio::time::timeout(std::time::Duration::from_millis(250), body.next()).await {
             Ok(Some(Ok(chunk))) => frames.push_str(&String::from_utf8_lossy(&chunk)),
+            // A quiet polling interval is not the overall deadline. Busy CI
+            // can delay the directory tick without closing the stream.
+            Err(_) => continue,
             _ => break,
         }
         // Stop on a *complete* frame rather than on a particular event kind:
