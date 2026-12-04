@@ -29,6 +29,8 @@ use rove_tools::shell::{
     ShellOutputTool, ShellPolicy, ShellPtyTool, ShellTerminateTool, ShellTool,
 };
 
+use rove_tools::web_fetch::{WebFetchPolicy, WebFetchTool};
+
 use crate::config::AppConfig;
 use crate::user_state::McpCatalogAuthority;
 
@@ -44,11 +46,28 @@ pub fn tool_registry(workspace: &Workspace) -> ToolRegistry {
 }
 
 /// Build the default first-party tool registry with a custom shell policy.
+/// Without an operator AppConfig, web retrieval stays disabled (including benchmarks).
 pub fn tool_registry_with_shell_policy(
     workspace: &Workspace,
     shell_policy: ShellPolicy,
 ) -> ToolRegistry {
+    tool_registry_with_policies(
+        workspace,
+        shell_policy,
+        WebFetchPolicy {
+            enabled: false,
+            ..WebFetchPolicy::default()
+        },
+    )
+}
+
+fn tool_registry_with_policies(
+    workspace: &Workspace,
+    shell_policy: ShellPolicy,
+    web_policy: WebFetchPolicy,
+) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
+    registry.register(Box::new(WebFetchTool::new(web_policy)));
     registry.register(Box::new(FsReadTool::new(workspace.root.clone())));
     registry.register(Box::new(FsWriteTool::new(workspace.root.clone())));
     registry.register(Box::new(EditFileTool::new()));
@@ -128,10 +147,30 @@ pub async fn tool_registry_with_mcp_authority_and_environment(
     authority: McpCatalogAuthority,
     environment: Arc<dyn ExecutionEnvironment>,
 ) -> anyhow::Result<ToolRegistry> {
+    tool_registry_with_authority_and_policies(
+        workspace,
+        shell_policy,
+        authority,
+        environment,
+        WebFetchPolicy {
+            enabled: false,
+            ..WebFetchPolicy::default()
+        },
+    )
+    .await
+}
+
+async fn tool_registry_with_authority_and_policies(
+    workspace: &Workspace,
+    shell_policy: ShellPolicy,
+    authority: McpCatalogAuthority,
+    environment: Arc<dyn ExecutionEnvironment>,
+    web_policy: WebFetchPolicy,
+) -> anyhow::Result<ToolRegistry> {
     authority
         .validate(&workspace.root)
         .map_err(|error| anyhow::anyhow!("invalid MCP catalog authority: {error}"))?;
-    let mut registry = tool_registry_with_shell_policy(workspace, shell_policy);
+    let mut registry = tool_registry_with_policies(workspace, shell_policy, web_policy);
     if authority.is_user_state() {
         register_contract_mcp_catalog(&mut registry, authority.path(), environment).await?;
     } else {
@@ -204,19 +243,21 @@ pub async fn tool_registry_for_config_with_environment(
     environment: Arc<dyn ExecutionEnvironment>,
 ) -> anyhow::Result<ToolRegistry> {
     if !config.project_capability_allowed(crate::project_trust::CAP_MCP_PROCESSES) {
-        return Ok(tool_registry_with_shell_policy(
+        return Ok(tool_registry_with_policies(
             workspace,
             config.shell_policy(),
+            config.tool.web_fetch.clone(),
         ));
     }
     let authority = config
         .mcp_catalog_authority()
         .map_err(|error| anyhow::anyhow!("MCP catalog is not authorized: {error}"))?;
-    tool_registry_with_mcp_authority_and_environment(
+    tool_registry_with_authority_and_policies(
         workspace,
         config.shell_policy(),
         authority,
         environment,
+        config.tool.web_fetch.clone(),
     )
     .await
 }
@@ -252,6 +293,23 @@ pub fn review_tool_registry(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn configuration_free_registry_disables_network_retrieval() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = rove_foundation::root::Workspace::detect(temp.path()).unwrap();
+        let registry = super::tool_registry(&workspace);
+        let context = rove_core::ToolContext::new(rove_core::CallId::new(), Default::default());
+        let error = registry
+            .execute(
+                "web_fetch",
+                serde_json::json!({"url":"https://example.com"}),
+                &context,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("disabled by the operator"));
+    }
+
     use crate::{AppConfig, ProjectActivationState};
     use rove_foundation::root::Workspace;
 

@@ -4870,6 +4870,7 @@ dependencies = [
  "globset",
  "icu_casemap",
  "icu_normalizer",
+ "percent-encoding",
  "regex",
  "reqwest",
  "rove-agents",

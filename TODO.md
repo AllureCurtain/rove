@@ -11,7 +11,7 @@ Updated: 2026-12-04
   - [x] Default shell environment allowlist, native workspace write isolation, bounded per-call timeouts and descendant cleanup (#106; macOS local and Linux CI passed, Windows gate pending).
   - [x] Redact recovery snapshots, reject credential-bearing immutable profiles, synchronize durable writes, propagate final persistence failures, and withhold unverifiable API completion (#107).
   - [x] Correct exec failure exit codes and add redacted canonical JSONL output with checked finalization (#108).
-  - [ ] Finish the offline Fake PR (#149; checks passed).
+  - [x] Finish the offline Fake PR (#149; Rust/Web checks passed; rebase-merged on 2026-12-04).
   - [x] Keep Stop reachable on the pending-input takeover card, with duplicate-stop protection.
   - [x] Enable CI for stacked PRs and add production Playwright plus hosted offline-Fake API acceptance (#115; local gates passed; hosted CI passed on Ubuntu 24.04 with the packaged bubblewrap AppArmor profile).
   - [x] Preserve provider credential trust across session model, reasoning and budget changes while binding grants to destination/authentication authority (#113).
@@ -20,8 +20,9 @@ Updated: 2026-12-04
   - [x] Enforce the remaining parent tool budget across inline delegated tasks before child side effects, including hooks/concurrent children, per-step limits and durable pre-dispatch snapshots; independent review, 11 focused contracts and 2,402 workspace tests (excluding Desktop) passed.
   - [x] MCP schema compatibility (#112, partial): unified bounded input/output validation, safe composition/reference/pattern support, official filesystem and memory interoperability, binary structured-output omission; independent review and local Rust gates passed. Sampling and remote OAuth remain separate follow-up work.
   - [ ] Implement scoped approval rules, missing tools and durable rollback (#110–#111/#116).
-    - [x] Bounded multi-file `apply_patch`, current observations, full preflight and explicit partial/unknown outcomes. Fresh review fixes reject Windows hard links and mixed line endings; 275 unit tests, 12 patch contracts, runtime approval/mutation contract and affected clippy passed. Windows boundary CI added; native execution is not claimed from the local cross-compile. Evidence: `evidence/pilot/2026-12-04-apply-patch/VALIDATION.md`.
-    - Remaining: scoped approvals, policy-bound web retrieval and durable whole-turn rollback (#110–#111/#116).
+    - [x] Bounded multi-file `apply_patch`, current observations, full preflight and explicit partial/unknown outcomes. Fresh review fixes reject Windows hard links and mixed line endings; 275 unit tests, 12 patch contracts, runtime approval/mutation contract and affected clippy passed. Windows workspace-boundary, Linux Rust/Web and production-browser CI all passed on PR #168. Evidence: `evidence/pilot/2026-12-04-apply-patch/VALIDATION.md`.
+    - [x] Policy-bound `web_fetch`: approval and capability gates, public-only pinned HTTPS, credential/redirect/proxy refusals, bounded text and cancellation-safe DNS resource accounting. Fresh review and validation recorded in `evidence/pilot/2026-12-04-web-fetch/VALIDATION.md`.
+    - Remaining: scoped approvals and durable whole-turn rollback (#110–#111/#116).
   - [x] Apply the final transcript anchor correction even when a busy frame arrives after its deadline, while retaining immediate user gesture takeover; deterministic 350ms stalled-frame regression passes. Accessibility scans wait for nonempty route metadata.
   - [x] Keep same-session attachment previews mounted through terminal transcript reconciliation; deterministic delayed-message regression and browser-timed pagination layout fixtures.
   - [ ] Complete the experimental memory series with Web procedure review, combined regression validation and measured task-quality/cost fixtures; validate durable collaboration on real tasks when the configured provider is usable.

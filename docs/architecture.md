@@ -172,3 +172,7 @@ Bootstrap loads project command hook configuration only under its independent Pr
 ## Local API authentication
 
 The API ownership lock precedes reading/creating the private `api-token` next to ProductStore. Host credentials come only from operator configuration or this private file. Ephemeral browser sessions are bounded in `ApiState`: only hashes of the cookie and origin/tab binding are retained, with expiry and cancellation controlling open streams. They are intentionally not product records or canonical run events; restart revokes them. Desktop keeps using its host bearer. The Web login and development proxy share the ordinary API middleware and Engine.
+
+### Public web tool boundary
+
+`rove-tools::web_fetch` owns public HTTPS address validation, pinned transport, resource bounds and untrusted text projection. `rove-app-bootstrap` loads the operator-owned process policy and registers the same tool for CLI/API/Desktop assembly. Configuration-free registry helpers used by deterministic benchmarks keep web retrieval disabled. Collaboration roles expose the `network.http.fetch` capability independently of file writes and shell. No new event stream or provider-specific execution path is introduced.

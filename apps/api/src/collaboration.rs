@@ -1271,12 +1271,14 @@ pub(crate) fn role_allows_tool(role: &AgentRole, name: &str, capability: Option<
         | "resolve_tool_artifact" => "files.read",
         "write_file"
         | "edit_file"
+        | "apply_patch"
         | "delete_path"
         | "move_path"
         | "workspace_checkpoint"
         | "workspace_rewind" => "files.write",
         "run_shell" | "run_shell_pty" | "shell_output" | "shell_terminate" => "shell",
         "read_memory" | "save_memory" | "reindex_memory" => "memory",
+        "web_fetch" => "network.http.fetch",
         "task" => "delegation",
         "request_input" => "input",
         _ if name.starts_with("mcp_") => "mcp",
@@ -1501,6 +1503,26 @@ mod tests {
         assert!(role_allows_tool(&reader, "read_file", None));
         assert!(!role_allows_tool(&reader, "write_file", None));
         assert!(!role_allows_tool(&reader, "run_shell", None));
+
+        let writer = role(&["files.write"]);
+        assert!(role_allows_tool(&writer, "apply_patch", None));
+        assert!(!role_allows_tool(
+            &writer,
+            "web_fetch",
+            Some("network.http.fetch")
+        ));
+        let fetcher = role(&["network.http.fetch"]);
+        assert!(role_allows_tool(
+            &fetcher,
+            "web_fetch",
+            Some("network.http.fetch")
+        ));
+        assert!(!role_allows_tool(&fetcher, "run_shell", None));
+        assert!(!role_allows_tool(
+            &reader,
+            "web_fetch",
+            Some("network.http.fetch")
+        ));
 
         let mcp = role(&["mcp"]);
         assert!(role_allows_tool(&mcp, "mcp_echo", Some("mcp.echo")));
