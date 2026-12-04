@@ -257,6 +257,10 @@ pub struct BackgroundProcessOutput {
 #[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait ProcessHost: Send + Sync {
+    /// A durable workspace postimage is unsafe while background writers remain.
+    async fn checkpoint_quiescent(&self) -> bool {
+        false
+    }
     async fn run(
         &self,
         request: ProcessRequest,
@@ -1517,6 +1521,13 @@ impl Drop for ProcessReaderGuard {
 
 #[async_trait]
 impl ProcessHost for LocalProcessHost {
+    async fn checkpoint_quiescent(&self) -> bool {
+        self.background
+            .read()
+            .await
+            .values()
+            .all(|process| *process.completion.borrow())
+    }
     async fn run(
         &self,
         request: ProcessRequest,

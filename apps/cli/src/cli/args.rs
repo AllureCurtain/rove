@@ -81,6 +81,26 @@ pub enum CliApprovalPolicy {
 
 #[derive(Clone, Debug, Subcommand)]
 pub enum Command {
+    /// Preview or apply a completed turn's durable workspace rollback.
+    Revert {
+        run_id: String,
+        /// Apply only the exact fingerprint returned by preview.
+        #[arg(long, value_name = "FINGERPRINT")]
+        apply: Option<String>,
+    },
+    /// Inspect or discard retained workspace snapshots.
+    Checkpoints {
+        #[command(subcommand)]
+        command: CheckpointCommand,
+    },
+    /// Start a new conversation from a verified completed run and execute a prompt.
+    Fork {
+        run_id: String,
+        #[arg(long)]
+        json: bool,
+        #[arg(value_name = "MESSAGE", num_args = 1.., required = true)]
+        message: Vec<String>,
+    },
     /// Inspect or revoke operator-owned scoped allow rules.
     ApprovalRules {
         #[command(subcommand)]
@@ -129,6 +149,18 @@ pub enum Command {
     Provider {
         #[command(subcommand)]
         command: ProviderCommand,
+    },
+}
+
+#[derive(Clone, Debug, Subcommand)]
+pub enum CheckpointCommand {
+    List,
+    /// Discard one snapshot without changing workspace files or run history.
+    Discard {
+        run_id: String,
+        /// Acknowledge inspection of incomplete or interrupted rollback effects.
+        #[arg(long)]
+        acknowledge_incomplete: bool,
     },
 }
 

@@ -275,116 +275,15 @@ pub(crate) async fn load_final_fork_source_state(
     runtime_run_id: RunId,
     expected_terminal_event_seq: Option<u64>,
 ) -> Result<(TaskState, u64), ApiError> {
-    let job = state_store
-        .index
-        .job_record_async(runtime_job_id)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(|| fork_source_rejection("the fork source runtime job is missing"))?;
-    if job.session_id != runtime_session_id {
-        return Err(fork_source_rejection(
-            "the fork source runtime job identity does not match its product binding",
-        ));
-    }
-    let run = load_runtime_run_record(&state_store.index, runtime_run_id)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(|| fork_source_rejection("the fork source runtime run is missing"))?;
-    if run.session_id != runtime_session_id
-        || run.job_id != runtime_job_id
-        || run.run_id != runtime_run_id
-        || run.status != "done"
-        || run.task_state_path.is_none()
-        || run.report_path.is_none()
-        || run.last_event_seq == 0
-    {
-        return Err(fork_source_rejection(
-            "the fork source runtime run is not a complete durable terminal boundary",
-        ));
-    }
-    if expected_terminal_event_seq.is_some_and(|expected| expected != run.last_event_seq) {
-        return Err(fork_source_rejection(
-            "the fork source terminal event sequence no longer matches its stored boundary",
-        ));
-    }
-    let task_state = state_store
-        .load_task_state(runtime_run_id)
-        .await
-        .map_err(|_| {
-            fork_source_rejection("the fork source task state is unavailable or corrupt")
-        })?;
-    if task_state.session_id != runtime_session_id
-        || task_state.job_id != runtime_job_id
-        || task_state.run_id != runtime_run_id
-        || task_state
-            .checkpoint
-            .as_ref()
-            .and_then(|checkpoint| checkpoint.last_event_seq)
-            != Some(run.last_event_seq)
-    {
-        return Err(fork_source_rejection(
-            "the fork source task-state identity or terminal checkpoint is invalid",
-        ));
-    }
-    let report = state_store
-        .load_report(runtime_run_id)
-        .await
-        .map_err(|_| fork_source_rejection("the fork source report is unavailable or corrupt"))?;
-    if report.session_id != runtime_session_id
-        || report.job_id != runtime_job_id
-        || report.run_id != runtime_run_id
-        || report.status != "success"
-        || report.termination_reason != TerminationReason::Final
-    {
-        return Err(fork_source_rejection(
-            "the fork source report does not prove a final completed run",
-        ));
-    }
-    let snapshot = state_store
-        .index
-        .run_event_snapshot_async(runtime_run_id, run.last_event_seq.saturating_sub(1), 1)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(|| fork_source_rejection("the fork source canonical event is missing"))?;
-    if snapshot.high_water_seq != run.last_event_seq
-        || snapshot.has_more
-        || snapshot.events.len() != 1
-        || snapshot.events[0].seq != run.last_event_seq
-    {
-        return Err(fork_source_rejection(
-            "the fork source canonical terminal event range is incomplete",
-        ));
-    }
-    let terminal = serde_json::from_str::<StreamEvent>(&snapshot.events[0].event_json)
-        .map_err(|_| fork_source_rejection("the fork source terminal event is corrupt"))?;
-    if !matches!(
-        terminal,
-        StreamEvent::RunCompleted {
-            reason: TerminationReason::Final,
-            ..
-        }
-    ) {
-        return Err(fork_source_rejection(
-            "the fork source does not end with a final canonical completion event",
-        ));
-    }
-    let trace_run = run.clone();
-    let canonical_terminal = tokio::task::spawn_blocking(move || {
-        rove_state::state::trace_reader::read_complete_trace_terminal(&trace_run)
-    })
+    rove_state::state::fork::load_final_fork_source_state(
+        state_store,
+        runtime_session_id,
+        runtime_job_id,
+        runtime_run_id,
+        expected_terminal_event_seq,
+    )
     .await
-    .ok()
-    .and_then(Result::ok)
-    .flatten();
-    if !canonical_terminal
-        .as_ref()
-        .is_some_and(|stored| crate::supervisor::terminal_events_match(stored, &terminal))
-    {
-        return Err(fork_source_rejection(
-            "the fork source canonical trace is missing, incomplete or inconsistent",
-        ));
-    }
-    Ok((task_state, run.last_event_seq))
+    .map_err(|error| fork_source_rejection(error.to_string()))
 }
 
 pub(crate) fn fork_source_rejection(message: impl Into<String>) -> ApiError {

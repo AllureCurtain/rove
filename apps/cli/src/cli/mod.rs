@@ -1,5 +1,6 @@
 pub mod approval;
 pub mod args;
+pub mod checkpoints;
 pub mod config;
 pub mod exec;
 pub mod input;

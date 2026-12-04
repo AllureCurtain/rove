@@ -80,6 +80,31 @@ fn run_sync_fast_path(args: Args) -> anyhow::Result<()> {
 
 async fn async_main(args: Args) -> anyhow::Result<()> {
     match args.command.clone() {
+        Some(Command::Revert { run_id, apply }) => {
+            return rove_cli::cli::checkpoints::revert(args.cwd.clone(), run_id, apply).await;
+        }
+        Some(Command::Checkpoints { command }) => {
+            return rove_cli::cli::checkpoints::manage(args.cwd.clone(), command).await;
+        }
+        Some(Command::Fork {
+            run_id,
+            message,
+            json,
+        }) => {
+            anyhow::ensure!(
+                args.resume.is_none(),
+                "fork cannot be combined with --resume"
+            );
+            let message = join_message(message);
+            let runtime = build_runtime(&args, Some(&message)).await?;
+            let source = rove_cli::cli::checkpoints::fork_source(
+                &runtime.state_store,
+                &runtime.workspace,
+                run_id.parse().map_err(anyhow::Error::msg)?,
+            )
+            .await?;
+            return run_exec_with_source(runtime, message, json, Some(source), true).await;
+        }
         Some(Command::ApprovalRules { command }) => {
             return rove_cli::cli::approval::manage_rules(args.cwd.clone(), command);
         }
@@ -201,6 +226,16 @@ async fn run_exec(
     json: bool,
 ) -> anyhow::Result<()> {
     let resume_state = resolve_resume_state(&runtime.state_store, args.resume.as_deref()).await?;
+    run_exec_with_source(runtime, message, json, resume_state, false).await
+}
+
+async fn run_exec_with_source(
+    runtime: rove_cli::cli::runtime::CliRuntime,
+    message: String,
+    json: bool,
+    resume_state: Option<rove_state::task_state::TaskState>,
+    fork: bool,
+) -> anyhow::Result<()> {
     let assembly = runtime
         .assemble_run(&message, None, resume_state.as_ref(), false)
         .await?;
@@ -208,10 +243,12 @@ async fn run_exec(
     let run_handle = runtime.state_store.start_run(
         resume_state
             .as_ref()
+            .filter(|_| !fork)
             .map(|state| state.session_id)
             .unwrap_or_default(),
         resume_state
             .as_ref()
+            .filter(|_| !fork)
             .map(|state| state.job_id)
             .unwrap_or_default(),
         run_id,

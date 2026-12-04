@@ -34,6 +34,10 @@ jobs:
           cache-on-failure: true
       - name: Multi-file patch boundaries on NTFS
         run: cargo test -p rove-engine --test apply_patch_contract
+      - name: Durable workspace checkpoint boundaries on NTFS
+        run: cargo test -p rove-state workspace_checkpoints --lib
+      - name: Shared Engine checkpoint integration
+        run: cargo test -p rove-engine --test workspace_checkpoint_contract
 
   rust:
     name: rust default

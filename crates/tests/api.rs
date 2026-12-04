@@ -18891,7 +18891,8 @@ fn find_run_dir(root: &Path, run_id: &str) -> Option<PathBuf> {
         if !path.is_dir() {
             continue;
         }
-        if path.file_name().is_some_and(|name| name == run_id) {
+        if path.file_name().is_some_and(|name| name == run_id) && path.join("trace.jsonl").is_file()
+        {
             return Some(path);
         }
         if let Some(found) = find_run_dir(&path, run_id) {
