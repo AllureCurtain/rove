@@ -199,6 +199,8 @@ With `ask`, each hook command needs its own shell approval. `never` prevents hoo
 
 Completed-turn transcript refreshes retain the current session's message attachments while the server message ledger reloads, so an open image preview stays open. Switching sessions shows only the new session's attachments; retained inactive panes remain hidden and inert.
 
+When loading older history, the transcript applies its last reading-position correction even if a busy browser frame arrives late. A new scroll or pointer gesture still takes control immediately.
+
 ## MCP schema compatibility
 
 MCP tools can use nullable `anyOf`/type unions, `oneOf` (exactly one matching branch), `allOf`, `const`, local `$ref` pointers into `definitions`/`$defs`, and common string patterns. Inputs and declared structured outputs enforce the same constraints. The official filesystem and memory servers at version `2026.8.31` pass the local interoperability gate.

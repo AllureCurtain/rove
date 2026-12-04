@@ -20,6 +20,7 @@ Updated: 2026-12-03
   - [x] Enforce the remaining parent tool budget across inline delegated tasks before child side effects, including hooks/concurrent children, per-step limits and durable pre-dispatch snapshots; independent review, 11 focused contracts and 2,402 workspace tests (excluding Desktop) passed.
   - [x] MCP schema compatibility (#112, partial): unified bounded input/output validation, safe composition/reference/pattern support, official filesystem and memory interoperability, binary structured-output omission; independent review and local Rust gates passed. Sampling and remote OAuth remain separate follow-up work.
   - [ ] Implement scoped approval rules, missing tools and durable rollback (#110–#111/#116).
+  - [x] Apply the final transcript anchor correction even when a busy frame arrives after its deadline, while retaining immediate user gesture takeover; deterministic 350ms stalled-frame regression passes. Accessibility scans wait for nonempty route metadata.
   - [x] Keep same-session attachment previews mounted through terminal transcript reconciliation; deterministic delayed-message regression and browser-timed pagination layout fixtures.
   - [ ] Complete the experimental memory series with Web procedure review, combined regression validation and measured task-quality/cost fixtures; validate durable collaboration on real tasks when the configured provider is usable.
   - [ ] Reconcile project documentation and desktop acceptance status; record unavailable OS/certificate gates without claiming they passed.
