@@ -76,6 +76,27 @@ test("an attached image uploads, sends, and comes back as a fetched reference", 
     },
   ]);
 
+  let releaseTranscript!: () => void;
+  const transcriptGate = new Promise<void>((resolve) => { releaseTranscript = resolve; });
+  let releaseMessages!: () => void;
+  const messagesGate = new Promise<void>((resolve) => { releaseMessages = resolve; });
+  let terminalRefresh = false;
+  let messagesRequested = false;
+  await page.route("**/api/product/sessions/*/transcript?*", async (route) => {
+    if (api.jobs.length > 0) {
+      await transcriptGate;
+      terminalRefresh = true;
+    }
+    await route.fallback();
+  });
+  await page.route("**/api/product/sessions/*/messages", async (route) => {
+    if (route.request().method() === "GET" && terminalRefresh) {
+      messagesRequested = true;
+      await messagesGate;
+    }
+    await route.fallback();
+  });
+
   await composer.press("Control+Enter");
   await expect(composer).toHaveValue("");
   expect(api.jobs).toHaveLength(1);
@@ -86,16 +107,36 @@ test("an attached image uploads, sends, and comes back as a fetched reference", 
   await expect(reference).toBeVisible();
   await expect(reference).toContainText("shot.png");
 
+  const originalReference = await reference.elementHandle();
   await reference.click();
   const image = page.locator(".message-attachment__image");
   await expect(image).toBeVisible();
   // Fetched through the client and shown from an object URL, so a Desktop
   // bearer token would have travelled with it.
   await expect(image).toHaveAttribute("src", /^blob:/);
+  releaseTranscript();
+  await expect.poll(() => messagesRequested).toBe(true);
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+  expect(await originalReference!.evaluate((node) => node.isConnected)).toBe(true);
+  await expect(image).toBeVisible();
+  const refreshed = page.waitForResponse((response) =>
+    response.request().method() === "GET" && new URL(response.url()).pathname.endsWith("/messages"));
+  releaseMessages();
+  await refreshed;
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+  await expect(image).toBeVisible();
 
   // The reference moved to the message; it did not stay attached to the next
   // send.
   await expect(rows(page)).toHaveCount(0);
+  await page.getByRole("button", { name: "新会话", exact: true }).click();
+  await expect(reference).toHaveCount(0);
+  await expect(image).not.toBeVisible();
+  await expect(page.locator('.session-pane[data-visible="true"] .message-attachment')).toHaveCount(0);
 });
 
 test("an upload stays indeterminate until the server confirms it", async ({ page }) => {

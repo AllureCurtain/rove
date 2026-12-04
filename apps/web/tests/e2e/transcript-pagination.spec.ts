@@ -352,31 +352,49 @@ for (const takeOver of [false, true]) {
     const ordinal = await topmostVisibleOrdinal(scroller);
     expect(ordinal).not.toBeNull();
     const before = await anchorOffset(scroller, ordinal!);
-    await olderHistoryStep(page);
-    await expect.poll(async () => Math.abs((await anchorOffset(scroller, ordinal!))! - before!)).toBeLessThanOrEqual(1);
-    if (takeOver) {
-      await scroller.click({ position: { x: 10, y: 100 } });
-    }
-    // Model delayed layout above and below the reading position with no total
-    // height change: observing only the content box cannot detect this shift.
-    await scroller.evaluate(async (node, anchorOrdinal) => {
-      await new Promise<void>((resolve) => {
-        let count = 0;
-        const frame = () => {
-          if (++count === 6) resolve();
-          else requestAnimationFrame(frame);
-        };
-        requestAnimationFrame(frame);
+    const gesturePoint = await scroller.evaluate((node) => {
+      const rect = node.getBoundingClientRect();
+      return { x: rect.left + 10, y: rect.top + 100 };
+    });
+    // Schedule inside the page so cross-process polling cannot spend the
+    // bounded correction window before the delayed layout even happens.
+    await scroller.evaluate((node, { anchorOrdinal, gesture }) => {
+      const first = node.querySelector<HTMLElement>("[data-run-ordinal]");
+      const initialOrdinal = Number(first?.dataset.runOrdinal);
+      const observer = new MutationObserver(() => {
+        const runs = node.querySelectorAll<HTMLElement>("[data-run-ordinal]");
+        if (Number(runs[0]?.dataset.runOrdinal) >= initialOrdinal) return;
+        observer.disconnect();
+        const mountedAt = performance.now();
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          if (Number(runs[0].dataset.runOrdinal) >= anchorOrdinal) {
+            node.setAttribute("data-layout-fixture", "missing-older-row");
+            return;
+          }
+          const applyLayout = () => {
+            const height = node.scrollHeight;
+            runs[0].style.paddingBottom = "400px";
+            runs[runs.length - 1].style.paddingBottom = "0px";
+            node.setAttribute("data-layout-delay", String(performance.now() - mountedAt));
+            node.setAttribute("data-layout-fixture", node.scrollHeight === height ? "applied" : "height-changed");
+          };
+          if (gesture) {
+            node.addEventListener("pointerdown", () => queueMicrotask(applyLayout), { once: true });
+            node.setAttribute("data-layout-fixture", "ready");
+          } else {
+            applyLayout();
+          }
+        }));
       });
-      const runs = node.querySelectorAll<HTMLElement>("[data-run-ordinal]");
-      if (Number(runs[0].dataset.runOrdinal) >= anchorOrdinal) {
-        throw new Error("the prepend did not mount an older row");
-      }
-      const height = node.scrollHeight;
-      runs[0].style.paddingBottom = "400px";
-      runs[runs.length - 1].style.paddingBottom = "0px";
-      if (node.scrollHeight !== height) throw new Error("the fixture changed the total height");
-    }, ordinal!);
+      observer.observe(node, { childList: true, subtree: true });
+    }, { anchorOrdinal: ordinal!, gesture: takeOver });
+    await olderHistoryStep(page);
+    if (takeOver) {
+      await expect(scroller).toHaveAttribute("data-layout-fixture", "ready");
+      await page.mouse.click(gesturePoint.x, gesturePoint.y);
+    }
+    await expect(scroller).toHaveAttribute("data-layout-fixture", "applied");
+    expect(Number(await scroller.getAttribute("data-layout-delay"))).toBeLessThan(300);
     const drift = async () => {
       const after = await anchorOffset(scroller, ordinal!);
       return after === null || before === null ? Infinity : Math.abs(after - before);

@@ -219,7 +219,7 @@ export function useSessionContinuity({
     refreshStatusesRef.current = refreshSessionStatuses;
   }, [refreshSessionStatuses]);
 
-  const clearControls = useCallback(() => {
+  const clearControls = useCallback((options?: { preserveMessages?: boolean }) => {
     ++controlsGenerationRef.current;
     setApprovalBusyKey(null);
     setApprovalError(null);
@@ -228,7 +228,7 @@ export function useSessionContinuity({
     setControlBusy(null);
     setControlError(null);
     ++messagesGenerationRef.current;
-    setMessages([]);
+    if (!options?.preserveMessages) setMessages([]);
     loadedTranscriptRef.current = null;
     olderCursorRef.current = null;
     olderHistoryRequestRef.current = null;
@@ -439,7 +439,7 @@ export function useSessionContinuity({
       closeFocusedObservation();
       focusedSessionRef.current = sessionId;
       restoredSessionRef.current = sessionId;
-      clearControls();
+      clearControls({ preserveMessages: preserveObservedTerminal });
       if (!preserveObservedTerminal) dispatch({ type: "reset" });
       setRestoreState({ status: "loading", sessionId });
 

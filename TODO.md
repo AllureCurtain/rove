@@ -19,6 +19,7 @@ Updated: 2026-12-03
   - [x] Verify and document the existing Agent `react` strategy with a deterministic request-count regression (#118).
   - [x] Enforce the remaining parent tool budget across inline delegated tasks before child side effects, including hooks/concurrent children, per-step limits and durable pre-dispatch snapshots; independent review, 11 focused contracts and 2,402 workspace tests (excluding Desktop) passed.
   - [ ] Implement scoped approval rules, MCP schema compatibility, missing tools and durable rollback (#110–#112/#116).
+  - [x] Keep same-session attachment previews mounted through terminal transcript reconciliation; deterministic delayed-message regression and browser-timed pagination layout fixtures.
   - [ ] Complete the experimental memory series with Web procedure review, combined regression validation and measured task-quality/cost fixtures; validate durable collaboration on real tasks when the configured provider is usable.
   - [ ] Reconcile project documentation and desktop acceptance status; record unavailable OS/certificate gates without claiming they passed.
 
