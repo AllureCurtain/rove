@@ -1133,8 +1133,19 @@ impl AppConfig {
         MemoryPaths {
             session_dir: self.memory_session_dir(),
             durable_dir: self.memory_durable_dir(),
+            user_durable_dir: self.user_memory_durable_dir(),
             recall_limit: self.memory.recall_limit,
         }
+    }
+
+    /// The user-level memory store, shared across every workspace of this
+    /// operator. Lives directly under the user data root rather than inside
+    /// any workspace layout; absent when no user data root resolved, which
+    /// is the legacy project-local layout's only mode.
+    pub fn user_memory_durable_dir(&self) -> Option<PathBuf> {
+        self.user_state_roots
+            .as_ref()
+            .map(|roots| roots.root().join("memory"))
     }
 
     pub fn memory_durable_dir(&self) -> PathBuf {

@@ -62,8 +62,14 @@ fn runtime_memory_paths_and_session_summary_round_trip() {
     let session_id = SessionId::new();
 
     write_session_summary_to_dir_sync(&paths.session_dir, session_id, "verified state").unwrap();
-    let prompt_memory =
-        load_prompt_memory_from_paths_sync(&paths, session_id, None, "unmatched query").unwrap();
+    let prompt_memory = load_prompt_memory_from_paths_sync(
+        &paths,
+        session_id,
+        None,
+        "unmatched query",
+        Default::default(),
+    )
+    .unwrap();
 
     assert_eq!(
         prompt_memory.session_summary.as_deref(),

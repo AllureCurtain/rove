@@ -442,7 +442,7 @@ test.describe("real API product shell integration", () => {
         page.locator(".profile-row").filter({ hasText: "Real API fake raw" }),
       ).toBeVisible();
       await page.goto("/settings/memory");
-      await expect(page.getByRole("heading", { name: "Memory" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Memory", exact: true })).toBeVisible();
       await expect(
         page.getByText("No durable memory topics are available."),
       ).toBeVisible();

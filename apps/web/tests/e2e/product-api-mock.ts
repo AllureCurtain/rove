@@ -4,6 +4,7 @@ import type {
   CreateProductMemoryTopicRequest,
   CreateProductMcpServerRequest,
   ProductMemoryTopicContentResponse,
+  ProductMemoryProcedureDetailResponse,
   ProductMcpHealthSnapshot,
   ProductMcpServerConfig,
   ProductMcpToolDescriptor,
@@ -85,6 +86,8 @@ export interface MockProductApiOptions {
   transcripts?: Record<string, MockTranscript>;
   providerProfiles?: MockProviderProfileSeed[];
   memoryTopics?: Record<string, ProductMemoryTopicContentResponse>;
+  memoryProcedures?: Record<string, ProductMemoryProcedureDetailResponse>;
+  memoryPermissions?: { revision: number; automatic_recall: boolean; tool_retrieval: boolean; model_proposals: boolean; session_retrieval: boolean; background_extraction?: boolean } | null;
   memoryMutationFailures?: number;
   mcpServers?: Record<string, ProductMcpServerConfig[]>;
   mcpHealth?: Record<string, ProductMcpHealthSnapshot[]>;
@@ -236,6 +239,9 @@ export interface MockProductApiState {
     expectedRevision?: string;
   }>;
   memoryTopics: Record<string, ProductMemoryTopicContentResponse>;
+  memoryProcedures: Record<string, ProductMemoryProcedureDetailResponse>;
+  memoryPermissions: { revision: number; automatic_recall: boolean; tool_retrieval: boolean; model_proposals: boolean; session_retrieval: boolean; background_extraction?: boolean } | null;
+  memoryPermissionRequests: unknown[];
   memoryWorkspaceRequests: Array<string | null>;
   memoryMutationRequests: number;
   remainingMemoryMutationFailures: number;
@@ -414,6 +420,29 @@ interface DelayedSessionVisibility {
   remainingReads: number;
 }
 
+/// The server's narrow-scope invariant, mirrored so e2e coverage cannot
+/// diverge from real behavior: session and agent scopes are invisible
+/// without their binding and are refused as invalid input on every write.
+function memoryScopeBindingError(body: {
+  scope: string;
+  scope_session?: string | null;
+  scope_agent?: string | null;
+}): string | null {
+  if (
+    body.scope === "session" &&
+    (body.scope_session == null || body.scope_session.trim().length === 0)
+  ) {
+    return "a session-scoped memory requires its session binding";
+  }
+  if (
+    body.scope === "agent" &&
+    (body.scope_agent == null || body.scope_agent.trim().length === 0)
+  ) {
+    return "an agent-scoped memory requires its agent binding";
+  }
+  return null;
+}
+
 export async function installMockProductApi(
   page: Page,
   options: MockProductApiOptions = {},
@@ -447,6 +476,9 @@ export async function installMockProductApi(
     providerCatalogRevision: initialProviderCatalogRevision,
     providerProfileMutationRequests: [],
     memoryTopics: structuredClone(options.memoryTopics ?? {}),
+    memoryProcedures: structuredClone(options.memoryProcedures ?? {}),
+    memoryPermissions: structuredClone(options.memoryPermissions === undefined ? { revision: 0, automatic_recall: false, tool_retrieval: false, model_proposals: false, session_retrieval: false, background_extraction: false } : options.memoryPermissions),
+    memoryPermissionRequests: [],
     memoryWorkspaceRequests: [],
     memoryMutationRequests: 0,
     remainingMemoryMutationFailures: options.memoryMutationFailures ?? 0,
@@ -2288,6 +2320,46 @@ export async function installMockProductApi(
       };
       return json(route, state.preferences);
     }
+    const procedureRoute = path.match(/^\/product\/workspaces\/([^/]+)\/memory\/procedures(?:\/([^/]+))?(?:\/(promote|retire))?$/);
+    if (procedureRoute) {
+      const [, workspaceId, slug, action] = procedureRoute;
+      if (!state.workspaces.some((workspace) => workspace.id === workspaceId)) return json(route, { code: "product_not_found", error: "workspace not found" }, 404);
+      if (!slug && method === "GET") {
+        const procedures = Object.values(state.memoryProcedures).map(({ body: _body, summary: _summary, evidence, contributing_sessions, ...row }) => ({ ...row, evidence_count: evidence.length, contributing_session_count: contributing_sessions.length }));
+        return json(route, { procedures, total: procedures.length });
+      }
+      const row = state.memoryProcedures[slug];
+      if (!row) return json(route, { code: "product_memory_not_found", error: "procedure not found" }, 404);
+      if (!action && method === "GET") return json(route, row);
+      if (action === "promote" && method === "POST") {
+        const request = route.request().postDataJSON() as { expected_revision: number };
+        if (request.expected_revision !== row.revision || row.status === "retired") return json(route, { code: "product_memory_conflict", error: "candidate changed" }, 409);
+        const already = row.status === "promoted";
+        row.status = "promoted"; row.revision += already ? 0 : 1; row.promoted_path = `procedures/${slug}.md`;
+        return json(route, { path: row.promoted_path, already_promoted: already, status: row.status });
+      }
+      if (action === "retire" && method === "POST") {
+        const already = row.status === "retired";
+        const withdrawn = row.status === "promoted";
+        row.status = "retired"; row.revision += already ? 0 : 1;
+        return json(route, { outcome: already ? "already_retired" : "retired", file_withdrawn: withdrawn, status: row.status });
+      }
+    }
+    if (path === "/product/memory/permissions" && (method === "GET" || method === "PUT")) {
+      const workspaceId = url.searchParams.get("workspace_id");
+      if (!state.workspaces.some((workspace) => workspace.id === workspaceId)) {
+        return json(route, { code: "product_not_found", error: "product workspace was not found" }, 404);
+      }
+      if (method === "PUT") {
+        const request = route.request().postDataJSON() as { expected_revision: number; automatic_recall: boolean; tool_retrieval: boolean; model_proposals: boolean; session_retrieval: boolean; background_extraction?: boolean };
+        state.memoryPermissionRequests.push(request);
+        if (!state.memoryPermissions || request.expected_revision !== state.memoryPermissions.revision) {
+          return json(route, { code: "product_memory_conflict", error: "memory permissions changed" }, 409);
+        }
+        state.memoryPermissions = { revision: state.memoryPermissions.revision + 1, automatic_recall: request.automatic_recall, tool_retrieval: request.tool_retrieval, model_proposals: request.model_proposals, session_retrieval: request.session_retrieval ?? state.memoryPermissions.session_retrieval, background_extraction: request.background_extraction ?? state.memoryPermissions.background_extraction };
+      }
+      return json(route, { permissions: state.memoryPermissions });
+    }
     if (path === "/product/memory/topics" && method === "GET") {
       const workspaceId = url.searchParams.get("workspace_id");
       state.memoryWorkspaceRequests.push(workspaceId);
@@ -2339,6 +2411,14 @@ export async function installMockProductApi(
         );
       }
       const body = request.postDataJSON() as CreateProductMemoryTopicRequest;
+      const bindingError = memoryScopeBindingError(body);
+      if (bindingError !== null) {
+        return json(
+          route,
+          { code: "product_invalid_input", error: bindingError },
+          400,
+        );
+      }
       if (state.memoryTopics[body.slug] !== undefined) {
         return json(
           route,
@@ -2360,11 +2440,16 @@ export async function installMockProductApi(
           memory_type: body.memory_type,
           scope: body.scope,
           source: "product_settings",
+          source_kind: "user_explicit",
+          source_ref: null,
+          status: "confirmed",
           confidence: body.confidence,
           created_at: timestamp,
           updated_at: timestamp,
           description: body.description ?? "",
           metadata_truncated: false,
+          scope_session: body.scope_session ?? null,
+          scope_agent: body.scope_agent ?? null,
         },
         content: body.content,
         truncated: false,
@@ -2407,6 +2492,14 @@ export async function installMockProductApi(
         );
       }
       const body = request.postDataJSON() as UpdateProductMemoryTopicRequest;
+      const bindingError = memoryScopeBindingError(body);
+      if (bindingError !== null) {
+        return json(
+          route,
+          { code: "product_invalid_input", error: bindingError },
+          400,
+        );
+      }
       if (body.expected_updated_at !== current.topic.updated_at) {
         return json(
           route,
@@ -2424,11 +2517,16 @@ export async function installMockProductApi(
           memory_type: body.memory_type,
           scope: body.scope,
           source: "product_settings",
+          source_kind: "user_explicit",
+          source_ref: current.topic.source_ref,
+          status: "confirmed",
           confidence: body.confidence,
           updated_at: new Date(
             Date.parse(NOW) + state.memoryMutationRequests * 1_000,
           ).toISOString(),
           description: body.description ?? "",
+          scope_session: body.scope_session ?? null,
+          scope_agent: body.scope_agent ?? null,
         },
         content: body.content,
         truncated: false,

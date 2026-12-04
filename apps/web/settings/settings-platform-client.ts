@@ -27,6 +27,12 @@ import {
   type ProductMcpServerConfig,
   type ProductMcpServersResponse,
   type ProductMemoryListFilters,
+  type ProductMemoryProceduresResponse,
+  type ProductMemoryProcedureDetailResponse,
+  type ProductMemoryProcedurePromotionResponse,
+  type ProductMemoryProcedureRetirementResponse,
+  type ProductMemoryPermissionsResponse,
+  type UpdateProductMemoryPermissionsRequest,
   type ProductMemoryTopicContentResponse,
   type ProductMemoryTopicsResponse,
   type ProductRuntimeInfo,
@@ -52,6 +58,12 @@ export interface SettingsPlatformRequestOptions {
 }
 
 export interface SettingsPlatformClient {
+  listMemoryProcedures(workspaceId: string, options?: SettingsPlatformRequestOptions): Promise<ProductMemoryProceduresResponse>;
+  getMemoryProcedure(workspaceId: string, slug: string, options?: SettingsPlatformRequestOptions): Promise<ProductMemoryProcedureDetailResponse>;
+  promoteMemoryProcedure(workspaceId: string, slug: string, expectedRevision: number, options?: SettingsPlatformRequestOptions): Promise<ProductMemoryProcedurePromotionResponse>;
+  retireMemoryProcedure(workspaceId: string, slug: string, options?: SettingsPlatformRequestOptions): Promise<ProductMemoryProcedureRetirementResponse>;
+  getMemoryPermissions(workspaceId: string, options?: SettingsPlatformRequestOptions): Promise<ProductMemoryPermissionsResponse>;
+  setMemoryPermissions(workspaceId: string, request: UpdateProductMemoryPermissionsRequest, options?: SettingsPlatformRequestOptions): Promise<ProductMemoryPermissionsResponse>;
   getProjectTrust(
     workspaceId: string,
     options?: SettingsPlatformRequestOptions,
@@ -392,7 +404,38 @@ export function createSettingsPlatformClient(
     return response;
   };
 
+  const procedureUrl = (workspaceId: string, slug?: string, action?: string) => {
+    const workspace = encodeURIComponent(validateProductMemoryWorkspaceId(workspaceId));
+    if (slug !== undefined && !/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(slug)) {
+      throw new ProductApiSchemaError("invalid procedure slug");
+    }
+    return productUrl(apiPrefix, `/product/workspaces/${workspace}/memory/procedures${slug === undefined ? "" : `/${encodeURIComponent(slug)}`}${action ? `/${action}` : ""}`);
+  };
+
   return {
+    listMemoryProcedures(workspaceId, options) {
+      return requestJson<ProductMemoryProceduresResponse>(fetchImpl, procedureUrl(workspaceId), getRequest(options?.signal));
+    },
+    getMemoryProcedure(workspaceId, slug, options) {
+      return requestJson<ProductMemoryProcedureDetailResponse>(fetchImpl, procedureUrl(workspaceId, slug), getRequest(options?.signal));
+    },
+    promoteMemoryProcedure(workspaceId, slug, expectedRevision, options) {
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw new ProductApiSchemaError("invalid procedure revision");
+      return requestJson<ProductMemoryProcedurePromotionResponse>(fetchImpl, procedureUrl(workspaceId, slug, "promote"), {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ expected_revision: expectedRevision }), signal: options?.signal,
+      });
+    },
+    retireMemoryProcedure(workspaceId, slug, options) {
+      return requestJson<ProductMemoryProcedureRetirementResponse>(fetchImpl, procedureUrl(workspaceId, slug, "retire"), { method: "POST", signal: options?.signal });
+    },
+    getMemoryPermissions(workspaceId, requestOptions) {
+      return requestJson<ProductMemoryPermissionsResponse>(fetchImpl, productUrl(apiPrefix, `/product/memory/permissions?${memoryWorkspaceQuery(workspaceId)}`), getRequest(requestOptions?.signal));
+    },
+    setMemoryPermissions(workspaceId, request, requestOptions) {
+      return requestJson<ProductMemoryPermissionsResponse>(fetchImpl, productUrl(apiPrefix, `/product/memory/permissions?${memoryWorkspaceQuery(workspaceId)}`), {
+        method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(request), signal: requestOptions?.signal,
+      });
+    },
     async getProjectTrust(workspaceId, requestOptions) {
       const validWorkspaceId = validateProductMemoryWorkspaceId(workspaceId);
       const response = await requestJson<ProductTrustStatus>(

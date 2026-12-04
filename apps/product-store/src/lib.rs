@@ -10,6 +10,7 @@ pub mod attachment_paths;
 mod collaboration;
 mod contracts;
 pub mod cursor;
+mod memory_procedures;
 pub mod ownership;
 pub mod pricing;
 pub mod secret_patterns;
@@ -22,3 +23,4 @@ pub use cursor::{
     ProductCursorError, ProductMessageSearchCursor, ProductSearchCursor, ProductSessionCursor,
     ProductTraceCursorPosition, SESSION_RANK_ARCHIVED, SESSION_RANK_LIVE,
 };
+pub use memory_procedures::*;

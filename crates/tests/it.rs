@@ -32,8 +32,16 @@ mod history_resume;
 mod mcp;
 #[path = "mcp_streamable_http.rs"]
 mod mcp_streamable_http;
+#[path = "memory_invalidation.rs"]
+mod memory_invalidation;
 #[path = "memory_layered.rs"]
 mod memory_layered;
+#[path = "memory_quality.rs"]
+mod memory_quality;
+#[path = "memory_scope.rs"]
+mod memory_scope;
+#[path = "memory_temporal.rs"]
+mod memory_temporal;
 #[path = "memory_tool.rs"]
 mod memory_tool;
 #[path = "model_factory.rs"]
@@ -46,6 +54,8 @@ mod recovery;
 mod request_input_tool;
 #[path = "review.rs"]
 mod review;
+#[path = "session_evidence.rs"]
+mod session_evidence;
 #[path = "stress.rs"]
 mod stress;
 #[path = "tool_safety.rs"]

@@ -633,6 +633,78 @@ where
     let mut shutdown_open = true;
     draw_app(terminal, &mut app.state)?;
 
+    // Memory maintenance for hosts that never run the API tick: one bounded
+    // worker pass per launch, detached so startup never waits on it. The
+    // pass is the convergence path for erasure obligations — the derived
+    // file cleanup and the prose-derivation scan — which the API host drains
+    // every 30 seconds but a pure TUI/CLI user otherwise only reaches
+    // through the manual `rove memory worker`. Extraction is deliberately
+    // not part of it: that needs a provider call, which stays host-driven.
+    // Failure is silent-by-design for a background convenience; the manual
+    // command reports the same work loudly.
+    {
+        let workspace_memory = runtime.config.workspace_bounded_durable_memory_dir().ok();
+        let user_memory = runtime.config.user_memory_durable_dir();
+        // Notes land where `memory.session_dir` resolves — a custom location
+        // outside the durable directory is invisible to the store's default
+        // `<durable>/sessions` guess, so the corpus names it explicitly.
+        let session_notes = runtime.config.memory_session_dir();
+        tokio::task::spawn_blocking(move || {
+            // The workspace store first, then the user-level store. The user
+            // pass scans this workspace's session notes as extra corpus:
+            // copies of global facts live in workspace session notes, so a
+            // scan limited to the user store's own sessions directory would
+            // redact nothing. Other workspaces' notes are only covered by
+            // the API host's fleet-wide tick — the documented host-driven
+            // bound of user-store erasure.
+            let stores: Vec<(std::path::PathBuf, bool)> = workspace_memory
+                .iter()
+                .map(|directory| (directory.clone(), false))
+                .chain(
+                    user_memory
+                        .iter()
+                        .map(|directory| (directory.clone(), true)),
+                )
+                .collect();
+            for (directory, user_store) in stores {
+                let sqlite_enabled =
+                    rove_state::memory::store::sqlite_memory_enabled(&directory).unwrap_or(false);
+                if !sqlite_enabled {
+                    continue;
+                }
+                let pass = rove_state::memory::store::MemoryStore::open(&directory).and_then(
+                    |mut store| {
+                        store.worker_pass_scanning_coverage(
+                            std::slice::from_ref(&session_notes),
+                            if user_store {
+                                rove_state::memory::worker::ErasureCoverage::Partial
+                            } else {
+                                rove_state::memory::worker::ErasureCoverage::Complete
+                            },
+                        )
+                    },
+                );
+                match pass {
+                    Ok(report) if report.completed + report.retried + report.dead_lettered > 0 => {
+                        tracing::info!(
+                            directory = %directory.display(),
+                            completed = report.completed,
+                            "launch memory maintenance pass processed jobs"
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            directory = %directory.display(),
+                            error = %error,
+                            "launch memory maintenance pass failed"
+                        );
+                    }
+                }
+            }
+        });
+    }
+
     // A successor claimed at a previous final turn is durable before the run it
     // reserved exists, so this launch point is where an interrupted start is
     // completed instead of leaving the claim stranded. When nothing is stranded

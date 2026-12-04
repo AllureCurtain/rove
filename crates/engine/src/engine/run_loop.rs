@@ -105,6 +105,10 @@ pub(crate) struct LoopContext<'a> {
     pub steer_lifecycle: Option<SteerLifecycle>,
     /// Durable Tool Artifact authority for this run.
     pub tool_artifacts: Option<Arc<ToolArtifactStore>>,
+    pub session_evidence: Option<rove_state::state::session_evidence::SessionEvidenceSource>,
+    /// The run's memory scope visibility — bound once at run start from the
+    /// session identity and resolved agent selector.
+    pub memory_visibility: rove_state::memory::durable::ScopeVisibility,
     /// Exact Agent snapshot for capability filtering and resume identity.
     pub agent_profile: Option<Arc<AgentRuntimeProfile>>,
     /// Content-free Agent/procedure summary supplied to the Planner.
@@ -122,6 +126,11 @@ pub(crate) struct LoopContext<'a> {
     /// Live child cancel handles for this run's `task` calls, shared with the
     /// embedding so a per-subagent stop can reach exactly one subagent.
     pub subagents: rove_tools::delegate::SubagentRegistry,
+    /// Active memory invalidation state for this run, shared across plan
+    /// steps so a deletion or revocation between two steps is still caught.
+    /// `None` only in hand-built test contexts, which then skip enforcement
+    /// exactly like a workspace without memory.
+    pub memory_guard: Option<Arc<Mutex<crate::context::memory_invalidation::ActiveMemoryGuard>>>,
 }
 
 impl<'a> LoopContext<'a> {
@@ -139,6 +148,8 @@ impl<'a> LoopContext<'a> {
             hooks: self.hooks.clone(),
             cancel_token,
             tool_artifacts: self.tool_artifacts.clone(),
+            session_evidence: self.session_evidence.clone(),
+            memory_visibility: self.memory_visibility.clone(),
             agent_profile: self.agent_profile.clone(),
             run_mode: self.run_mode,
             model: self.model_shared.clone(),
@@ -337,6 +348,48 @@ pub(crate) fn enrich_prompt_metadata(
     metadata
 }
 
+/// Observability text for one invalidation event. Counts and facts only —
+/// never slugs, never memory content: the event lands in the trace, which is
+/// durable evidence the operator did not ask to erase, but it still must not
+/// become a new copy of what they deleted.
+pub(crate) fn memory_invalidation_message(
+    report: &crate::context::memory_invalidation::InvalidationReport,
+) -> String {
+    let mut facts = Vec::new();
+    if report.recall_revoked {
+        // Accurate whether or not a memory section existed to remove: the
+        // visible change may be the correction notice alone.
+        facts.push("automatic memory recall was revoked by the operator".to_string());
+    } else if report.recall_removed {
+        facts.push(
+            "all recalled memory topics were removed; the memory section was dropped".to_string(),
+        );
+    } else if report.recall_updated {
+        facts.push("the durable memory section was refreshed to its current state".to_string());
+    }
+    if report.retrieval_revoked {
+        facts.push(format!(
+            "memory retrieval was revoked; {} tool result(s) redacted",
+            report.redacted_tool_results
+        ));
+    } else if report.redacted_tool_results > 0 {
+        facts.push(format!(
+            "{} memory tool result(s) redacted after topic deletion",
+            report.redacted_tool_results
+        ));
+    }
+    if report.summary_redacted {
+        facts.push(
+            "a session or compaction summary carries redacted spans of deleted memory".to_string(),
+        );
+    }
+    if facts.is_empty() {
+        "the memory correction state visible in the prompt changed".to_string()
+    } else {
+        facts.join("; ")
+    }
+}
+
 pub(crate) fn runtime_guidance(ctx: &LoopContext<'_>) -> Message {
     let descriptors = ctx.descriptors();
     let tool_names = descriptors
@@ -421,6 +474,12 @@ pub(crate) struct RunLoopState {
     pub content_blocks: Vec<rove_models::ContentBlock>,
     pub working_memory: Vec<Message>,
     pub compact_summary: Option<String>,
+    /// Pristine session-summary text as injected into working memory at run
+    /// start. The prompt-visible copy lives inside a system message the
+    /// invalidation repair rewrites per turn, which is why the pristine must
+    /// travel separately: projection re-derives from the original every
+    /// turn, exactly like the compaction summary.
+    pub session_summary: Option<String>,
     pub history: Vec<Message>,
     pub step: u32,
     pub execution_lifecycle: ExecutionLifecycleState,
@@ -482,6 +541,7 @@ pub(crate) fn run_unplanned_loop<'a>(
             content_blocks: state.content_blocks,
             working_memory: state.working_memory,
             compact_summary: state.compact_summary,
+            session_summary: state.session_summary,
             compaction: None,
             pending_steer_ids: Vec::new(),
             initial_total_tokens,
@@ -651,6 +711,9 @@ struct UnplannedKernelHost<'a> {
     content_blocks: Vec<rove_models::ContentBlock>,
     working_memory: Vec<Message>,
     compact_summary: Option<String>,
+    /// Pristine session-summary text, passed to the invalidation projection
+    /// every turn — see `RunLoopState::session_summary`.
+    session_summary: Option<String>,
     compaction: Option<CompactionRuntime>,
     pending_steer_ids: Vec<AcceptedSteer>,
     initial_total_tokens: u64,
@@ -716,6 +779,42 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
             ) {
                 yield KernelBeforeModelTurnItem::Event(event);
             }
+            // Active memory invalidation: before the prompt is assembled,
+            // repair the durable-memory section against the operator's
+            // current decisions and project history through the redaction
+            // lens. Everything here is synchronous and bounded — the probe
+            // is a few syscalls when nothing changed.
+            let invalidation = self.ctx.memory_guard.as_ref().map(|guard| {
+                let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
+                crate::context::memory_invalidation::apply_memory_invalidation(
+                    &mut guard,
+                    &mut self.working_memory,
+                    &[&state.history],
+                    self.compact_summary.as_deref(),
+                    self.session_summary.as_deref(),
+                )
+            });
+            let mut projected_history = None;
+            let mut projected_summary = None;
+            if let Some(application) = invalidation {
+                if application.repaired {
+                    yield KernelBeforeModelTurnItem::Event(StreamEvent::ModelStatus {
+                        status: "memory_invalidation".to_string(),
+                        message: memory_invalidation_message(&application.report),
+                    });
+                }
+                projected_history = application
+                    .projected_histories
+                    .into_iter()
+                    .next()
+                    .flatten();
+                projected_summary = application.projected_compact_summary;
+            }
+            let prompt_history: &[Message] = projected_history.as_deref().unwrap_or(&state.history);
+            // The injected summary is the projection, never the stored bytes:
+            // verbatim copies of deleted memory redact out of what the model
+            // sees while the trace event and checkpoint keep the original —
+            // re-derivation replays the same input to the same redactions.
             let mut turn_working_memory = self.working_memory.clone();
             turn_working_memory.push(runtime_guidance(&self.ctx));
             turn_working_memory.extend(scoped.messages);
@@ -723,8 +822,8 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
             let mut context = self.ctx.context_manager.build_with_checkpoint(
                 &self.user_message,
                 &turn_working_memory,
-                self.compact_summary.as_deref(),
-                &state.history,
+                projected_summary.as_deref().or(self.compact_summary.as_deref()),
+                prompt_history,
             );
             attach_content_blocks(&mut context.messages, &self.content_blocks);
             if context.over_hard_limit {
@@ -737,10 +836,34 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
 
             if context.auto_compaction_needed && context.dropped_history_messages > 0 {
                 let compacted_count = context.dropped_history_messages.min(state.history.len());
+                // The compaction input projects through the erasure-shingle
+                // lens before the summary model ever reads it: structural
+                // projection withdraws memory tool results, but prose copies
+                // of deleted memory are plain text nothing structural
+                // recognizes, and a summary model reading them re-copies them
+                // into fresh prose every time the prefix drops. This is not
+                // live-context rewriting — the transcript is a one-shot
+                // serialization to a separate summarizer, and erased content
+                // must never reach any model. With no shingles outstanding
+                // the projection returns the input unchanged.
+                let compaction_input = self.ctx.memory_guard.as_ref().map_or_else(
+                    || prompt_history[..compacted_count].to_vec(),
+                    |guard| {
+                        let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
+                        guard.project_compaction_input(&prompt_history[..compacted_count])
+                    },
+                );
                 let mut flush_notes = Vec::new();
                 if compacted_count > 0 {
-                    let candidate_notes =
-                        extract_session_memory_notes(&state.history[..compacted_count]);
+                    // Notes extract from the PROJECTED compaction input, never
+                    // the raw history: the session-notes file is a persistent
+                    // copy no scan re-visits (the erasure scan is one-shot per
+                    // deletion and runs before later turns write here), so a
+                    // note snipping verbatim deleted-memory prose would leave
+                    // the erased bytes readable on disk forever — the leak the
+                    // compaction input projection closes for the summary model
+                    // must close for the file too.
+                    let candidate_notes = extract_session_memory_notes(&compaction_input);
                     if !candidate_notes.is_empty()
                         && append_session_notes_to_dir_sync(
                             &self.ctx.memory_paths.session_dir,
@@ -762,7 +885,7 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                 if let Ok(update) = maybe_compact_history(
                     compaction,
                     self.ctx.model,
-                    &state.history[..compacted_count],
+                    &compaction_input,
                     flush_notes,
                     CompactionTrigger::Automatic,
                     chrono::Utc::now(),
@@ -785,12 +908,20 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                 // dropped the history it stands for. Without this the turn goes
                 // out with the history gone and nothing in its place, and the
                 // summary only lands on the next one. PlanReact already
-                // rebuilds here; the two loops now agree.
+                // rebuilds here; the two loops now agree. The summary may be
+                // brand new this turn, so it re-projects through the guard —
+                // cheap on the cache-hit path, correct when it is fresh.
+                let rebuilt_summary = self.ctx.memory_guard.as_ref().and_then(|guard| {
+                    let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
+                    self.compact_summary
+                        .as_deref()
+                        .map(|summary| guard.project_erasure_text(summary))
+                });
                 context = self.ctx.context_manager.build_with_checkpoint(
                     &self.user_message,
                     &turn_working_memory,
-                    self.compact_summary.as_deref(),
-                    &state.history,
+                    rebuilt_summary.as_deref().or(self.compact_summary.as_deref()),
+                    prompt_history,
                 );
                 if context.over_hard_limit {
                     yield KernelBeforeModelTurnItem::Stop {

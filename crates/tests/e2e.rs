@@ -3509,6 +3509,7 @@ async fn engine_honors_configured_session_memory_dir_for_read_and_write() {
     .with_memory_paths(rove_state::memory::paths::MemoryPaths {
         session_dir: session_dir.clone(),
         durable_dir: workspace.state_dir.join("memory"),
+        user_durable_dir: None,
         recall_limit: 8,
     });
     let req = RunRequest {
@@ -3748,6 +3749,7 @@ async fn engine_honors_configured_durable_memory_dir_for_prompt_recall() {
     .with_memory_paths(rove_state::memory::paths::MemoryPaths {
         session_dir: workspace.state_dir.join("memory").join("sessions"),
         durable_dir: durable_dir.clone(),
+        user_durable_dir: None,
         recall_limit: 1,
     });
 

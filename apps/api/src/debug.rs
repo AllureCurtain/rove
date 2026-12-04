@@ -24,6 +24,9 @@ pub struct MemoryTopicResponse {
     pub memory_type: String,
     pub scope: String,
     pub source: String,
+    pub status: String,
+    pub source_kind: String,
+    pub source_ref: Option<String>,
     pub confidence: f32,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
@@ -63,6 +66,8 @@ pub struct RecallHitResponse {
     pub memory_type: String,
     pub scope: String,
     pub confidence: f32,
+    pub status: String,
+    pub source_kind: String,
     pub score: f64,
     pub snippet: Option<String>,
 }
@@ -163,6 +168,12 @@ pub(super) async fn test_recall(
     let opts = RecallOptions {
         type_filter,
         limit: req.limit.clamp(1, 50),
+        // Recall introspection shows what an identityless caller sees:
+        // project/global records only. Scope-bound recall is
+        // identity-dependent by design, so the debug surface cannot
+        // meaningfully preview it without a run identity.
+        visibility: Default::default(),
+        user_memory_dir: None,
     };
     let hits = tokio::task::spawn_blocking(move || {
         recall_with_scores_from_dir_sync(&memory_dir, &query, opts)
@@ -187,6 +198,9 @@ fn memory_topic_response(topic: MemoryTopicInfo) -> MemoryTopicResponse {
         memory_type: topic.memory_type.as_str().to_string(),
         scope: topic.scope.as_str().to_string(),
         source: topic.source,
+        status: topic.status.as_str().to_string(),
+        source_kind: topic.source_kind.as_str().to_string(),
+        source_ref: topic.source_ref,
         confidence: topic.confidence,
         created_at: topic.created_at,
         updated_at: topic.updated_at,
@@ -201,6 +215,8 @@ fn recall_hit_response(hit: RecallHit) -> RecallHitResponse {
         memory_type: hit.memory_type.as_str().to_string(),
         scope: hit.scope.as_str().to_string(),
         confidence: hit.confidence,
+        status: hit.status.as_str().to_string(),
+        source_kind: hit.source_kind.as_str().to_string(),
         score: hit.score,
         snippet: hit.snippet,
     }

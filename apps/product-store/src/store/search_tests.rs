@@ -478,12 +478,9 @@ fn a_snippet_cannot_expose_a_secret_whose_prefix_falls_outside_the_window() {
 }
 
 #[test]
-fn a_secret_token_of_multi_byte_characters_is_clamped_between_characters() {
-    // `token=` followed by 300 repetitions of a two-character CJK word (1800
-    // bytes) and no ASCII separator: this is one unbroken multi-byte run behind
-    // a secret-shaped prefix. The clamp is a *byte* budget, so it has to land on
-    // a character boundary; slicing at the raw offset used to panic here, and
-    // the same helper runs over every message body a snippet is built from.
+fn a_secret_token_of_multi_byte_characters_is_removed_entirely() {
+    // The entire separator-free token is sensitive, including bytes beyond
+    // the old prefix clamp. Redaction must also remain UTF-8 safe.
     let body = format!("token={}", "密码".repeat(300));
 
     let (redacted, count) = crate::secret_patterns::redact_secret_patterns(body);
@@ -497,11 +494,9 @@ fn a_secret_token_of_multi_byte_characters_is_clamped_between_characters() {
         redacted.starts_with("token=[REDACTED:secret_pattern]"),
         "the prefix is preserved and the token body is replaced: {redacted}"
     );
-    assert_eq!(
-        tail,
-        "密码".repeat(215),
-        "the clamp must cut between characters, not through one: 1800 bytes of \
-         token minus the 510-byte clamp leaves 1290 bytes"
+    assert!(
+        tail.is_empty(),
+        "no credential suffix may survive redaction"
     );
 }
 

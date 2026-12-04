@@ -272,6 +272,9 @@ pub fn build_review_engine(
     .with_memory_paths(rove_state::memory::paths::MemoryPaths {
         session_dir: review_workspace.state_dir.join("memory").join("sessions"),
         durable_dir: review_workspace.state_dir.join("memory"),
+        // Review engines are projection surfaces, not conversation runs:
+        // no user memory reaches them regardless of host configuration.
+        user_durable_dir: None,
         recall_limit: 0,
     })
     .with_model_compaction(false, 1)

@@ -1,5 +1,7 @@
-use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
+//! Memory tools routed through runtime-owned workspace and admission boundaries.
+
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
@@ -9,15 +11,23 @@ use serde_json::Value;
 use crate::runtime_context::runtime_tool_services;
 use rove_core::ToolDescriptor;
 use rove_core::{Tool, ToolContext, ToolError, ToolOutput};
-use rove_state::memory::durable::{MemoryScope, MemoryType, parse_frontmatter};
-use rove_state::memory::management::{
-    checked_topic_file, is_valid_memory_topic_slug, management_guard,
-    recover_interrupted_index_replacement, write_memory_index_unlocked,
+use rove_state::memory::admission::{MemorySourceKind, MemoryStatus};
+use rove_state::memory::durable::{
+    MemoryScope, MemoryType, RecallOptions, ScopeVisibility, parse_frontmatter,
+    recall_with_candidates_from_dir_sync,
 };
+use rove_state::memory::evidence::{MAX_EVIDENCE_LINKS, MemoryEvidenceInput};
+use rove_state::memory::management::ManagedMemoryTopicWrite;
+use rove_state::memory::management::{
+    PRODUCT_MEMORY_CONTENT_LIMIT_BYTES, checked_topic_file, is_valid_memory_topic_slug,
+    management_guard, persist_topic_document, recover_interrupted_index_replacement,
+    recover_interrupted_topic_replacements, write_memory_index_unlocked,
+};
+use rove_state::memory::store::{self, MemoryStore};
+use rove_state::state::session_evidence::SessionEvidenceSource;
 
 const MAX_MEMORY_INDEX_LINES: usize = 200;
 const MAX_MEMORY_INDEX_BYTES: usize = 25_000;
-const MAX_TOPIC_SLUG_BYTES: usize = 80;
 const MAX_TOPIC_METADATA_BYTES: usize = 8 * 1_024;
 const MAX_MEMORY_DIRECTORY_ENTRIES: usize = 4_096;
 const MAX_INDEX_METADATA_BYTES: usize = 512;
@@ -42,7 +52,7 @@ impl Tool for SaveMemoryTool {
     fn schema(&self) -> ToolDescriptor {
         ToolDescriptor {
             name: "save_memory".to_string(),
-            description: "Save a durable memory entry that should persist across sessions."
+            description: "Propose a durable memory entry for user confirmation in Settings > Memory. Proposals are candidates and do not enter automatic prompt recall. Optional evidence links select exact UTF-8 byte fragments from current-session search/read results; both session retrieval and proposals must be authorized. Links establish source identity, not truth or user confirmation. Existing confirmed, disputed, or deleted topics cannot be overwritten."
                 .to_string(),
             parameters: serde_json::json!({
                 "type": "object",
@@ -62,9 +72,9 @@ impl Tool for SaveMemoryTool {
                     },
                     "scope": {
                         "type": "string",
-                        "enum": ["global", "project", "session"],
+                        "enum": ["global", "project", "session", "agent"],
                         "default": "project",
-                        "description": "Scope of the memory: global (all projects), project (current project), session (current conversation)"
+                        "description": "Scope of the memory: project (current project, the default), session (this conversation only, bound automatically), agent (this agent profile only, bound automatically), global (all projects)"
                     },
                     "confidence": {
                         "type": "number",
@@ -72,6 +82,32 @@ impl Tool for SaveMemoryTool {
                         "maximum": 1.0,
                         "default": 0.7,
                         "description": "Confidence score 0.0-1.0 for this memory entry"
+                    },
+                    "valid_from": {
+                        "type": "string",
+                        "description": "Optional RFC3339 instant when the fact starts being true, such as 2026-01-01T00:00:00Z. A proposal the operator confirms in Settings, never a silent rewrite; current-fact recall applies it only after confirmation."
+                    },
+                    "valid_until": {
+                        "type": "string",
+                        "description": "Optional RFC3339 instant when the fact stops being true. Must be later than valid_from when both are given."
+                    },
+                    "supersedes": {
+                        "type": "string",
+                        "description": "Optional topic name of the existing memory this fact replaces. The supersession applies only when an operator confirms this proposal."
+                    },
+                    "evidence": {
+                        "type": "array", "minItems": 1, "maxItems": 8,
+                        "description": "Optional current-session provenance. Up to 16 KiB in total; no source text is copied. Copy source_ref, offset, text_sha256 and length (end minus offset) from an exact session_search/session_read window of up to 4096 bytes.",
+                        "items": {
+                            "type": "object", "additionalProperties": false,
+                            "properties": {
+                                "source_ref": {"type":"string", "minLength":1, "maxLength":120},
+                                "offset": {"type":"integer", "minimum":0, "maximum":65536, "default":0},
+                                "length": {"type":"integer", "minimum":1, "maximum":4096},
+                                "text_sha256": {"type":"string", "minLength":64, "maxLength":64, "description":"Lowercase SHA-256 copied from the exact redacted window"}
+                            },
+                            "required": ["source_ref", "length", "text_sha256"]
+                        }
                     }
                 },
                 "required": ["topic", "content", "type"]
@@ -93,22 +129,122 @@ impl Tool for SaveMemoryTool {
         validate_promotion_policy(raw_topic, &content)?;
         let title = display_title(raw_topic);
 
-        let scope = args
-            .get("scope")
-            .and_then(|v| v.as_str())
-            .map(MemoryScope::parse)
-            .unwrap_or_default();
+        // Input scope parsing is strict: a typo must fail loudly rather than
+        // silently widen a memory the model meant to confine into the whole
+        // workspace — fail-open on a confinement field is the wrong direction.
+        let scope = match args.get("scope").and_then(|v| v.as_str()) {
+            None => MemoryScope::default(),
+            Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+                "global" => MemoryScope::Global,
+                "project" => MemoryScope::Project,
+                "session" => MemoryScope::Session,
+                "agent" => MemoryScope::Agent,
+                _ => {
+                    return Err(ToolError::InvalidInput {
+                        reason: format!(
+                            "unknown memory scope '{raw}': expected global, project, session or agent"
+                        ),
+                    });
+                }
+            },
+        };
         let confidence = args
             .get("confidence")
             .and_then(|v| v.as_f64())
             .map(|v| v as f32)
             .unwrap_or(0.7)
             .clamp(0.0, 1.0);
+        let valid_from = optional_valid_time(&args, "valid_from")?;
+        let valid_until = optional_valid_time(&args, "valid_until")?;
+        if let (Some(from), Some(until)) = (&valid_from, &valid_until)
+            && from >= until
+        {
+            return Err(ToolError::InvalidInput {
+                reason: "memory valid_until must be later than valid_from".to_string(),
+            });
+        }
+        let supersedes = match args.get("supersedes").and_then(|value| value.as_str()) {
+            None => None,
+            Some(raw) if raw.trim().is_empty() => None,
+            Some(raw) => Some(normalize_topic(raw)?),
+        };
+        if supersedes.as_deref() == Some(slug.as_str()) {
+            return Err(ToolError::InvalidInput {
+                reason: "a memory cannot supersede itself".to_string(),
+            });
+        }
+        // Scope bindings are runtime facts: the model chooses the scope but
+        // never supplies the identity it binds to — the same authority
+        // posture as session evidence. A bound scope with no binding
+        // available is refused: writing it unbound would make it fail-closed
+        // invisible everywhere, and the operator cannot remediate a record
+        // that was never written.
+        let visibility = memory_visibility(ctx);
+        let scope_session = if scope == MemoryScope::Session {
+            Some(
+                visibility
+                    .session_id
+                    .clone()
+                    .ok_or_else(|| ToolError::InvalidInput {
+                        reason: "session-scoped memory requires an active session identity"
+                            .to_string(),
+                    })?,
+            )
+        } else {
+            None
+        };
+        let scope_agent = if scope == MemoryScope::Agent {
+            Some(
+                visibility
+                    .agent
+                    .clone()
+                    .ok_or_else(|| ToolError::InvalidInput {
+                        reason: "agent-scoped memory requires a resolved agent identity"
+                            .to_string(),
+                    })?,
+            )
+        } else {
+            None
+        };
 
-        let memory_dir = memory_dir(ctx)?;
+        let services = runtime_tool_services(ctx)?;
+        let memory_dir = if scope == MemoryScope::Global {
+            services
+                .memory_paths
+                .user_durable_dir
+                .clone()
+                .ok_or_else(|| ToolError::InvalidInput {
+                    reason: "global-scoped memory requires a resolved user data root".to_string(),
+                })?
+        } else {
+            services.memory_paths.durable_dir.clone()
+        };
+        let evidence = match args.get("evidence") {
+            None => None,
+            Some(value) => {
+                if !value
+                    .as_array()
+                    .is_some_and(|items| (1..=MAX_EVIDENCE_LINKS).contains(&items.len()))
+                {
+                    return Err(invalid_evidence());
+                }
+                let fragments: Vec<MemoryEvidenceInput> =
+                    serde_json::from_value(value.clone()).map_err(|_| invalid_evidence())?;
+                if fragments.is_empty() || fragments.len() > MAX_EVIDENCE_LINKS {
+                    return Err(invalid_evidence());
+                }
+                Some((crate::session_evidence::source(ctx)?, fragments))
+            }
+        };
+        let has_evidence = evidence.is_some();
         let now = Utc::now().to_rfc3339();
         let saved_slug = slug.clone();
+        let source_ref = format!("tool_call:{}", ctx.call_id);
+        let initialize_user_store = scope == MemoryScope::Global;
         tokio::task::spawn_blocking(move || {
+            if initialize_user_store && !store::sqlite_memory_enabled(&memory_dir)? {
+                rove_state::memory::store::migrate_memory(&memory_dir, true)?;
+            }
             save_memory_topic_sync(
                 &memory_dir,
                 MemoryTopicWrite {
@@ -118,13 +254,26 @@ impl Tool for SaveMemoryTool {
                     scope,
                     confidence,
                     now: &now,
+                    source_ref: &source_ref,
                     content: &content,
+                    supersedes: supersedes.as_deref(),
+                    valid_from: valid_from.as_deref(),
+                    valid_until: valid_until.as_deref(),
+                    scope_session: scope_session.as_deref(),
+                    scope_agent: scope_agent.as_deref(),
+                    evidence,
                 },
             )
         })
         .await
         .map_err(memory_task_failed)?
-        .map_err(execution_failed)?;
+        .map_err(|error| {
+            if has_evidence {
+                crate::session_evidence::map_error(error)
+            } else {
+                execution_failed(error)
+            }
+        })?;
 
         Ok(ToolOutput::text(format!("saved memory: {slug}")))
     }
@@ -150,7 +299,7 @@ impl Tool for UpdateMemoryIndexTool {
     fn schema(&self) -> ToolDescriptor {
         ToolDescriptor {
             name: "reindex_memory".to_string(),
-            description: "Rebuild the durable memory index from saved topic files.".to_string(),
+            description: "Repair durable memory navigation and derived topic views from the current authoritative store.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {}
@@ -215,19 +364,122 @@ impl Tool for ReadMemoryTopicTool {
     async fn execute(&self, args: Value, ctx: &ToolContext<'_>) -> Result<ToolOutput, ToolError> {
         let raw_name = required_string(&args, "name")?;
         let slug = normalize_topic(raw_name)?;
-        let topic_path = memory_dir(ctx)?.join("topics").join(format!("{slug}.md"));
-
-        let content = tokio::fs::read_to_string(topic_path).await.map_err(|err| {
-            if err.kind() == ErrorKind::NotFound {
-                ToolError::InvalidInput {
-                    reason: format!("memory topic not found: {slug}"),
-                }
-            } else {
-                execution_failed(err)
-            }
+        let services = runtime_tool_services(ctx)?;
+        let memory_dir = services.memory_paths.durable_dir.clone();
+        let user_dir = services.memory_paths.user_durable_dir.clone();
+        let visibility = memory_visibility(ctx);
+        let requested_slug = slug.clone();
+        let content = tokio::task::spawn_blocking(move || {
+            rove_state::memory::durable::read_topic_with_user_fallback_sync(
+                &memory_dir,
+                &requested_slug,
+                &visibility,
+                user_dir.as_deref(),
+            )
+        })
+        .await
+        .map_err(memory_task_failed)?
+        .map_err(execution_failed)?
+        .ok_or_else(|| ToolError::InvalidInput {
+            reason: format!("memory topic not found: {slug}"),
         })?;
 
         Ok(ToolOutput::text(content))
+    }
+}
+
+/// Search memory topics while preserving their admission state in the result.
+pub struct SearchMemoryTool;
+
+impl SearchMemoryTool {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Default for SearchMemoryTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait]
+impl Tool for SearchMemoryTool {
+    fn schema(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            name: "memory_search".to_string(),
+            description: "Search durable memory. Results include admission status; use read_memory to inspect a result before relying on it."
+                .to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Short query describing the memory to find"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 20,
+                        "default": 8
+                    }
+                },
+                "required": ["query"]
+            }),
+            destructive: false,
+            parallel_safe: true,
+            capability_id: Some("memory.search".to_string()),
+            capability: None,
+        }
+    }
+
+    async fn execute(&self, args: Value, ctx: &ToolContext<'_>) -> Result<ToolOutput, ToolError> {
+        let query = required_string(&args, "query")?.trim().to_string();
+        if query.is_empty() || query.len() > 4_096 || query.chars().any(char::is_control) {
+            return Err(ToolError::InvalidInput {
+                reason: "memory search query must be non-empty and at most 4096 bytes".to_string(),
+            });
+        }
+        let limit = match args.get("limit") {
+            None => 8,
+            Some(value) => value
+                .as_u64()
+                .filter(|value| (1..=20).contains(value))
+                .map(|value| value as usize)
+                .ok_or_else(|| ToolError::InvalidInput {
+                    reason: "memory search limit must be an integer from 1 to 20".to_string(),
+                })?,
+        };
+        let services = runtime_tool_services(ctx)?;
+        let memory_dir = services.memory_paths.durable_dir.clone();
+        let user_dir = services.memory_paths.user_durable_dir.clone();
+        let visibility = memory_visibility(ctx);
+        let hits = tokio::task::spawn_blocking(move || {
+            recall_with_candidates_from_dir_sync(
+                &memory_dir,
+                &query,
+                RecallOptions {
+                    type_filter: None,
+                    limit,
+                    visibility,
+                    user_memory_dir: user_dir,
+                },
+            )
+        })
+        .await
+        .map_err(memory_task_failed)?
+        .map_err(execution_failed)?;
+
+        if hits.is_empty() {
+            return Ok(ToolOutput::text("No matching durable memory topics."));
+        }
+        let mut output =
+            String::from("Memory search results (inspect status before relying on a result):\n");
+        for hit in hits {
+            output.push_str(&hit.search_line());
+            output.push('\n');
+        }
+        Ok(ToolOutput::text(output))
     }
 }
 
@@ -240,6 +492,15 @@ struct IndexEntry {
 
 fn memory_dir(ctx: &ToolContext<'_>) -> Result<PathBuf, ToolError> {
     Ok(runtime_tool_services(ctx)?.memory_paths.durable_dir.clone())
+}
+
+/// The run's scope visibility, attached by the engine per run. A host that
+/// never attaches one is an identityless caller: project/global only — the
+/// fail-closed direction, since widened visibility can never be a default.
+fn memory_visibility(ctx: &ToolContext<'_>) -> ScopeVisibility {
+    ctx.extension::<ScopeVisibility>()
+        .map(|visibility| (*visibility).clone())
+        .unwrap_or_default()
 }
 
 async fn rebuild_memory_index(memory_dir: &Path) -> Result<(), ToolError> {
@@ -257,14 +518,69 @@ struct MemoryTopicWrite<'a> {
     scope: MemoryScope,
     confidence: f32,
     now: &'a str,
+    source_ref: &'a str,
     content: &'a str,
+    supersedes: Option<&'a str>,
+    valid_from: Option<&'a str>,
+    valid_until: Option<&'a str>,
+    scope_session: Option<&'a str>,
+    scope_agent: Option<&'a str>,
+    evidence: Option<(SessionEvidenceSource, Vec<MemoryEvidenceInput>)>,
 }
 
 fn save_memory_topic_sync(memory_dir: &Path, topic: MemoryTopicWrite<'_>) -> std::io::Result<()> {
+    if let Some((source, fragments)) = &topic.evidence {
+        if !source.matches_memory_directory(memory_dir) {
+            return Err(std::io::Error::new(
+                ErrorKind::PermissionDenied,
+                "memory evidence authority mismatch",
+            ));
+        }
+        source.propose_memory(
+            ManagedMemoryTopicWrite {
+                slug: topic.slug.into(),
+                title: topic.title.into(),
+                memory_type: topic.memory_type,
+                scope: topic.scope,
+                confidence: topic.confidence,
+                description: String::new(),
+                content: topic.content.into(),
+                supersedes: topic.supersedes.map(str::to_string),
+                valid_from: topic.valid_from.map(str::to_string),
+                valid_until: topic.valid_until.map(str::to_string),
+                scope_session: topic.scope_session.map(str::to_string),
+                scope_agent: topic.scope_agent.map(str::to_string),
+            },
+            topic.source_ref.into(),
+            fragments,
+        )?;
+        return Ok(());
+    }
     let _guard = management_guard()?;
+    if store::sqlite_memory_enabled(memory_dir)? {
+        MemoryStore::open(memory_dir)?.propose(
+            ManagedMemoryTopicWrite {
+                slug: topic.slug.into(),
+                title: topic.title.into(),
+                memory_type: topic.memory_type,
+                scope: topic.scope,
+                confidence: topic.confidence,
+                description: String::new(),
+                content: topic.content.into(),
+                supersedes: topic.supersedes.map(str::to_string),
+                valid_from: topic.valid_from.map(str::to_string),
+                valid_until: topic.valid_until.map(str::to_string),
+                scope_session: topic.scope_session.map(str::to_string),
+                scope_agent: topic.scope_agent.map(str::to_string),
+            },
+            topic.source_ref.into(),
+        )?;
+        return Ok(());
+    }
     let topics_dir = memory_dir.join("topics");
     fs::create_dir_all(&topics_dir)?;
     recover_interrupted_index_replacement(memory_dir)?;
+    recover_interrupted_topic_replacements(memory_dir)?;
 
     let topics_metadata = fs::symlink_metadata(&topics_dir)?;
     if topics_metadata.file_type().is_symlink() || !topics_metadata.is_dir() {
@@ -283,49 +599,90 @@ fn save_memory_topic_sync(memory_dir: &Path, topic: MemoryTopicWrite<'_>) -> std
     }
 
     let existing_topic = checked_topic_file(memory_dir, topic.slug)?;
-    let created_at = existing_topic
+    let existing_document = existing_topic
         .as_deref()
-        .map(read_topic_metadata_prefix)
-        .transpose()?
-        .and_then(|existing| parse_frontmatter(&existing).get("created_at").cloned())
+        .map(|path| {
+            let mut document = Vec::new();
+            File::open(path)?
+                .take((PRODUCT_MEMORY_CONTENT_LIMIT_BYTES + MAX_TOPIC_METADATA_BYTES + 1) as u64)
+                .read_to_end(&mut document)?;
+            if document.len() > PRODUCT_MEMORY_CONTENT_LIMIT_BYTES + MAX_TOPIC_METADATA_BYTES {
+                return Err(std::io::Error::new(
+                    ErrorKind::InvalidData,
+                    "memory topic exceeds its supported size",
+                ));
+            }
+            Ok(document)
+        })
+        .transpose()?;
+    let existing_metadata = existing_document
+        .as_ref()
+        .map(|document| String::from_utf8_lossy(document))
+        .map(|document| parse_frontmatter(&document))
+        .unwrap_or_default();
+    if existing_topic.is_some()
+        && existing_metadata
+            .get("status")
+            .and_then(|value| MemoryStatus::parse(value))
+            != Some(MemoryStatus::Candidate)
+    {
+        return Err(std::io::Error::new(
+            ErrorKind::PermissionDenied,
+            "only candidate memory topics may be updated by a model; confirmed and deleted topics are protected",
+        ));
+    }
+    let created_at = existing_metadata
+        .get("created_at")
+        .cloned()
         .unwrap_or_else(|| topic.now.to_string());
+    let temporal = [
+        ("supersedes", topic.supersedes),
+        ("valid_from", topic.valid_from),
+        ("valid_until", topic.valid_until),
+        ("scope_session", topic.scope_session),
+        ("scope_agent", topic.scope_agent),
+    ]
+    .iter()
+    .filter_map(|(key, value)| value.map(|value| format!("{key}: {value}\n")))
+    .collect::<String>();
     let topic_document = format!(
-        "---\ntitle: {}\ntype: {}\nscope: {}\nsource: llm_tool\nconfidence: {:.2}\ncreated_at: {created_at}\nupdated_at: {}\n---\n\n{}\n",
+        "---\ntitle: {}\ntype: {}\nscope: {}\nsource: llm_tool\nsource_kind: {}\nsource_ref: {}\nstatus: {}\nconfidence: {:.2}\n{temporal}created_at: {created_at}\nupdated_at: {}\n---\n\n{}\n",
         topic.title,
         topic.memory_type.as_str(),
         topic.scope.as_str(),
+        MemorySourceKind::ModelInference.as_str(),
+        topic.source_ref,
+        MemoryStatus::Candidate.as_str(),
         topic.confidence,
         topic.now,
         topic.content,
     );
 
-    match existing_topic {
-        Some(topic_path) => {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .open(topic_path)?;
-            file.write_all(topic_document.as_bytes())?;
-            file.sync_all()?;
-        }
-        None => {
-            let topic_path = canonical_topics.join(format!("{}.md", topic.slug));
-            let mut file = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(topic_path)?;
-            file.write_all(topic_document.as_bytes())?;
-            file.sync_all()?;
-        }
-    }
+    persist_topic_document(
+        memory_dir,
+        topic.slug,
+        topic_document.as_bytes(),
+        existing_document.as_deref(),
+    )?;
 
     rebuild_memory_index_unlocked(memory_dir)
 }
 
+fn invalid_evidence() -> ToolError {
+    ToolError::InvalidInput {
+        reason: "invalid memory evidence fragments or budget".into(),
+    }
+}
+
 fn rebuild_memory_index_sync(memory_dir: &Path) -> std::io::Result<()> {
     let _guard = management_guard()?;
+    if store::sqlite_memory_enabled(memory_dir)? {
+        MemoryStore::open(memory_dir)?.rebuild_views()?;
+        return Ok(());
+    }
     fs::create_dir_all(memory_dir)?;
     recover_interrupted_index_replacement(memory_dir)?;
+    recover_interrupted_topic_replacements(memory_dir)?;
     rebuild_memory_index_unlocked(memory_dir)
 }
 
@@ -397,6 +754,13 @@ fn rebuild_memory_index_unlocked(memory_dir: &Path) -> std::io::Result<()> {
             ));
         }
         let fm = parse_frontmatter(&content);
+        if fm
+            .get("status")
+            .and_then(|value| MemoryStatus::parse(value))
+            == Some(MemoryStatus::Tombstone)
+        {
+            continue;
+        }
         let title = bounded_index_metadata(
             &fm.get("title")
                 .cloned()
@@ -502,51 +866,29 @@ fn required_string<'a>(args: &'a Value, field: &str) -> Result<&'a str, ToolErro
         })
 }
 
-/// Normalize a topic name to a filesystem-safe slug.
-///
-/// Supports CJK and other Unicode characters by allowing any alphanumeric Unicode
-/// character (using Unicode-aware `is_alphanumeric()` instead of ASCII-only).
-/// Spaces, hyphens, and underscores become dashes. Path-traversal characters are rejected.
+/// Normalize a topic name to a filesystem-safe slug through the single shared
+/// definition in the state crate. The active-context invalidation projection
+/// links `read_memory` call arguments back to slugs through the same mapping,
+/// so the two must never drift.
 fn normalize_topic(raw: &str) -> Result<String, ToolError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.contains("..")
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-    {
-        return Err(unsafe_topic_error());
-    }
+    rove_state::memory::management::normalize_memory_topic_name(raw).ok_or_else(unsafe_topic_error)
+}
 
-    let mut slug = String::new();
-    let mut pending_dash = false;
-    for ch in trimmed.chars() {
-        if ch.is_alphanumeric() {
-            // Unicode-aware: accepts CJK, Latin, Cyrillic, etc.
-            if pending_dash && !slug.is_empty() {
-                slug.push('-');
-            }
-            for lower_ch in ch.to_lowercase() {
-                if lower_ch.is_alphanumeric() {
-                    slug.push(lower_ch);
-                }
-            }
-            pending_dash = false;
-        } else if matches!(ch, ' ' | '-' | '_') {
-            if !slug.is_empty() {
-                pending_dash = true;
-            }
-        } else {
-            // Disallow punctuation/symbols that are not safe for filenames
-            // (but allow CJK and other alphanumeric which pass is_alphanumeric above).
-            return Err(unsafe_topic_error());
-        }
+/// Parse an optional RFC3339 valid-time argument into the canonical UTC
+/// micros form the store's lexicographic comparisons require. Absent and
+/// empty mean unbounded; present-but-unparseable is rejected rather than
+/// silently dropped, because a dropped bound would recall a time-limited
+/// fact forever.
+fn optional_valid_time(args: &Value, key: &str) -> Result<Option<String>, ToolError> {
+    match args.get(key).and_then(|value| value.as_str()) {
+        None => Ok(None),
+        Some(raw) if raw.trim().is_empty() => Ok(None),
+        Some(raw) => rove_state::memory::record::canonical_valid_time(raw)
+            .map(Some)
+            .ok_or_else(|| ToolError::InvalidInput {
+                reason: format!("memory {key} must be an RFC3339 timestamp; got {raw}"),
+            }),
     }
-
-    if slug.is_empty() || slug.len() > MAX_TOPIC_SLUG_BYTES {
-        return Err(unsafe_topic_error());
-    }
-
-    Ok(slug)
 }
 
 fn validate_content(raw: &str) -> Result<String, ToolError> {
@@ -558,6 +900,11 @@ fn validate_content(raw: &str) -> Result<String, ToolError> {
     if raw.contains('\0') {
         return Err(ToolError::InvalidInput {
             reason: "memory content may not contain NUL bytes".to_string(),
+        });
+    }
+    if raw.len() > PRODUCT_MEMORY_CONTENT_LIMIT_BYTES {
+        return Err(ToolError::InvalidInput {
+            reason: "memory content must be at most 65536 bytes".to_string(),
         });
     }
     Ok(raw.trim_end().to_string())
@@ -635,6 +982,14 @@ fn unsafe_topic_error() -> ToolError {
 }
 
 fn execution_failed(err: std::io::Error) -> ToolError {
+    if err.kind() == ErrorKind::PermissionDenied
+        && err.to_string()
+            == "memory purpose is not authorized; an operator can update Memory permissions"
+    {
+        return ToolError::PermissionDenied {
+            reason: "this memory purpose is not authorized".to_string(),
+        };
+    }
     ToolError::ExecutionFailed {
         reason: err.to_string(),
     }
@@ -689,7 +1044,14 @@ mod tests {
                     scope: MemoryScope::Project,
                     confidence: 0.7,
                     now: "2026-07-27T00:00:00Z",
+                    source_ref: "tool_call:test",
                     content: "writers serialize through one guard",
+                    supersedes: None,
+                    valid_from: None,
+                    valid_until: None,
+                    scope_session: None,
+                    scope_agent: None,
+                    evidence: None,
                 },
             )
         });

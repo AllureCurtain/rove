@@ -2,6 +2,7 @@
 
 pub mod compaction;
 pub mod manager;
+pub mod memory_invalidation;
 
 pub use compaction::*;
 pub use manager::*;

@@ -52,6 +52,9 @@ pub(crate) struct PlanLoopState {
     pub content_blocks: Vec<rove_models::ContentBlock>,
     pub working_memory: Vec<Message>,
     pub compact_summary: Option<String>,
+    /// Pristine session-summary text, forwarded into every step runner so
+    /// the invalidation projection re-derives from the original each turn.
+    pub session_summary: Option<String>,
     pub history: Vec<Message>,
     pub plan: Option<TaskPlan>,
     pub step_ledger: StepLedgerState,
@@ -753,6 +756,7 @@ pub(crate) fn run_planned_loop<'a>(
                 working_memory: state.working_memory.clone(),
                 procedure_messages: procedure_context.messages.clone(),
                 compact_summary: state.compact_summary.take(),
+                session_summary: state.session_summary.clone(),
                 history: std::mem::take(&mut state.history),
                 compaction: compaction.clone(),
                 accepted_steer_ids,

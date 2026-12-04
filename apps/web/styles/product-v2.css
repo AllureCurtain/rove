@@ -5531,6 +5531,35 @@ html[data-work-panel-resizing] .product-app-frame[data-ui-version="v2"] .product
   text-wrap: balance;
 }
 
+.product-app-frame[data-ui-version="v2"] .memory-permission-row {
+  display: flex;
+  align-items: flex-start;
+  border: 1px solid var(--v2-border);
+  border-radius: var(--v2-radius-sm);
+  background: var(--v2-surface-raised);
+  padding: 9px 11px;
+}
+
+.product-app-frame[data-ui-version="v2"] .memory-permission-row label {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  color: var(--v2-ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] .memory-permission-row input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 1px 0 0;
+  padding: 0;
+  accent-color: var(--cp-accent);
+}
+
 .product-app-frame[data-ui-version="v2"] .settings-segmented {
   gap: 2px;
   border-color: var(--v2-border);

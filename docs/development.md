@@ -18,7 +18,39 @@ cd apps/web && pnpm install --frozen-lockfile && cd ../..
 cp .env.example .env    # only needed for real-provider integration runs
 ```
 
-No database initialization: both SQLite databases are created and migrated on first open.
+Run-index and ProductStore databases are created and migrated on first open. Experimental durable-memory SQLite authority requires explicit operator migration.
+
+## Experimental memory storage maintenance
+
+Use the selected workspace's resolved `memory_durable_dir` (`rove state paths`) and stop other rove processes before converting. Preserve an offline copy of that memory directory if rollback to an older binary may be needed. Commands honor the runtime's `--trust-project` configuration override and require no provider key or network:
+
+```bash
+rove -C /path/to/workspace memory status
+rove -C /path/to/workspace memory migrate          # read-only preview
+rove -C /path/to/workspace memory migrate --apply  # explicit one-way activation
+rove -C /path/to/workspace memory repair           # re-publish derived Markdown
+rove -C /path/to/workspace memory worker           # drain erasure jobs and execute due extraction once
+rove -C /path/to/workspace memory worker --redrive-dead   # return dead-lettered jobs to pending first
+rove -C /path/to/workspace memory provenance database --limit 20  # revision/source metadata only
+rove -C /path/to/workspace memory permissions      # inspect operator-managed purposes
+rove -C /path/to/workspace memory set-permissions --expected-revision 0 --automatic-recall true --tool-retrieval false --model-proposals false --session-retrieval false
+```
+
+Pass `--user` to any `memory` subcommand to operate on the operator's user-level memory store (shared across all workspaces, at the user data root) instead of the selected workspace's store: `rove memory --user status`, `rove memory --user permissions`, `rove memory --user worker`. The user-store worker drains erasure jobs only — extraction is workspace-scoped by definition. `memory --user migrate --apply` initializes the store explicitly; the first global-scoped write otherwise initializes it automatically, which is safe because no legacy user-memory format exists.
+
+Build `rove-cli`, then run `python3 scripts/memory-sqlite-smoke.py /absolute/path/to/target/debug/rove` to verify preview/apply, concurrent-process idempotency, authority loss, explicit project trust and symlink escape rejection in disposable roots.
+
+The migration scans regular `topics/*.md` files rather than the truncated navigation index (4,096 topics, 32 MiB aggregate, 72 KiB/document and 64 KiB/body). Invalid metadata/UTF-8, unsafe paths or unsupported databases fail explicitly. Memory maintenance rejects configured `..` path components before normalization; use a normalized path so maintenance and runtime resolve the same store. A preview requiring legacy replacement recovery fails without modifying files; use the existing `reindex_memory` operation to recover first. An interrupted import is transactional and can resume with `--apply`. Existing unknown, corrupt or newer databases are never overwritten. Ready imports are idempotent.
+
+After activation, SQLite schema version 8 stores five separate, default-deny purposes: automatic recall into new prompts, model-initiated search/read, model proposals, current-session evidence search/read, and background extraction. Update them only through Settings → Memory, the operator API, or `memory set-permissions` with the current revision from `memory permissions`; stale writes fail. An existing version-1 store reports that an explicit schema upgrade is required during `memory migrate` preview; rerun `memory migrate --apply` to upgrade it, which begins with all purposes off. Version-2 upgrades preserve their existing three grants and add session retrieval disabled. Version-3 upgrades add linked-message exclusions, and version-4 upgrades add the worker queue, neither changing grants, their revision, the memory epoch or record bytes; all require explicit `memory migrate --apply`. The version-4 upgrade also enqueues retroactive erasure cleanup for every pre-existing tombstone. Omitting `--session-retrieval` from an old operator command preserves its stored value. The upgrade from version 5 adds background extraction disabled; later migrations add temporal and procedure data without granting model use. Omitting `--background-extraction` preserves its stored value. When all five purposes are off, people can still inspect, create, edit, and delete topics through Settings and the Product API. Legacy Markdown storage is shown as unmanaged and keeps its prior behavior until explicitly converted; the permissions API cannot silently activate storage.
+
+Deletion has been two-phase since schema version 5: the tombstone, content/revision erasure and exclusion hashes commit in one transaction together with a durable erasure job, and the worker later removes the derived topic file. The API host runs a bounded worker pass every 30 seconds, rotating through at most 32 product workspaces per tick so larger fleets cannot starve; `memory worker` runs the same pass manually. Jobs lease for 120 seconds, retry with capped exponential backoff (5 seconds doubling to at most 600), fence completion on their claim attempt, and dead-letter after 8 attempts — inspect the queue through `memory status`, clear filesystem obstructions, then `memory worker --redrive-dead` (redriving never rewinds the attempt counter, so a redriven job's next failure settles it again). Erasure removes only the regular derived file or a symlink occupant; a foreign directory dead-letters for operator intervention instead of recursive deletion, and both the inline drain and repair converge on absence rather than republishing a tombstone stub. A kill mid-pass replays idempotent work. A partial global workspace scan stays pending without consuming the ordinary retry budget; only a complete bounded host corpus may finish global cleanup.
+
+Schema version 6 adds operator-authorized background extraction. Enabling the `background_extraction` purpose (Settings or `memory set-permissions --background-extraction true`) lets the worker scan runs created after the grant, project bounded redacted transcripts, and invoke the workspace's configured model once per run to propose memory candidates. Enabling is forward-only consent per consent period: pre-existing history is never swept, and revoking either the extraction or the model-proposals purpose deletes uncommitted jobs and the scan watermark in the revocation transaction, so re-enabling re-seeds forward-only rather than sweeping the revoked window. Runs still in flight when scanned are enqueued and requeued until they terminate (dead-lettering after roughly a day and a half); nothing is ever stranded behind a parked run. Candidates keep `status: candidate` and always need human confirmation; evidence fragments are verified verbatim against the redacted transcript before admission, duplicates equal after whitespace normalization are refused, and execution re-checks both grants so the model is never spent when admission is impossible. The model send has real provider cost: at most 4 jobs per pass and 4 candidates per run. Extraction opens a fresh store handle per queue phase, so the memory barrier never outlives a provider call. The `fake` model answers the empty shape, so offline runs exercise the pipeline without a provider.
+
+After activation, do not remove `memory.sqlite`/`SQLITE_AUTHORITY` or edit Markdown to change facts. Reads use SQLite, and `memory repair`/`reindex_memory` overwrites views from it. Automatic reads never revert to files on a database error. `memory status` returns only counters and backend metadata. Publication failures retain durable jobs and return committed writes successfully; inspect `pending_views`, remove the filesystem obstruction, then repair. Revisions are capped at 128 per identity (deletion remains available at the cap); slugs including tombstones are capped at 4,096. Revoking a purpose blocks subsequent controlled operations and reprojects attributed memory before the next model request. Canonical conversations, traces, artifacts, provider caches and backups remain unchanged; already transmitted requests cannot be retracted.
+
+There is no live downgrade. Restore the **whole pre-migration directory** from an offline backup with every rove process stopped to return to the pre-migration state; this loses subsequent SQLite changes and restores that backup's deletion state. Never mix a snapshot's Markdown with another database or run an older binary against the converted directory. Tests use disposable synthetic directories; this task does not migrate the operator's real memory.
 
 ## Environment variables
 
@@ -132,28 +164,45 @@ Before committing:
 - Commit message format `type(scope): subject`, where type is `feat|fix|docs|refactor|test|build|ci|chore` and scope is `runtime|api|web|cli|...`. The subject states the observable outcome; one commit does one thing.
 - One PR delivers one independently verifiable capability; describe scope and non-goals in the body (template `.github/PULL_REQUEST_TEMPLATE.md`). Merge with rebase merge — it is the only merge method enabled on the repository and keeps main linear; a PR's commits must therefore be split by logical step, not left as WIP/fixup noise. If a branch accumulated cleanup commits, squash them into place with `git rebase -i main` before pushing — whatever remains lands verbatim on main.
 - Review: small changes may be self-reviewed; safety-related changes, shared runtime boundaries, or cross-package behavior with uncertainty require a blind review by a fresh session — give it the requirements, acceptance criteria, and repo location, but not the implementation approach.
-- Worktree Rust builds share the root `target/` directory instead of growing
-  a multi-GB build cache per worktree. The mechanism is an untracked
-  `.cargo/config.toml` at the repository root holding an **absolute**
-  `build.target-dir` that names the root `target/`:
+- Worktree Rust builds: **target directories must not be shared across
+  checkouts whose workspace crates diverge in content.** Cargo keys workspace
+  path-dependencies by crate name and version, not by checkout path, so two
+  worktrees produce colliding artifact hashes; the freshness check then reads
+  dep-info files whose paths are relative to the *building* package, so a
+  stale artifact written by checkout A passes as fresh in checkout B whenever
+  A's rebuild is newer than B's sources — and the build silently links the
+  wrong crate content. Observed in practice as phantom `unresolved import`
+  errors and, worse, as tests passing against another branch's code. This is
+  not a theoretical hazard.
 
-  ```toml
-  # .cargo/config.toml (repository root, gitignored, not copied into worktrees)
-  [build]
-  target-dir = "/absolute/path/to/rove/target"
-  ```
+  The correct protocol:
 
-  Use an absolute path, not `"target"`: a relative `target-dir` is resolved
-  against the *invoking* directory, so inside a worktree it would collapse to
-  the worktree's own `target/` and silently undo the sharing. Cargo's ancestor
-  config search reaches the root file from any directory inside the
-  repository, including `.worktrees/<topic>`. Keep the file untracked — a
-  committed copy inside each worktree would resolve per-worktree and win as
-  the closer config. On a fresh machine, recreate it or set `CARGO_TARGET_DIR`
-  to the root `target/`. Sharing only stays cheap while every worktree builds
-  the same feature set and profile; a different feature resolution produces a
-  different crate hash, so variant `.rlib`s accumulate and are never cleaned —
-  keep worktrees on one feature set and clean `target/` on the normal cadence.
+  - A worktree that only builds code identical to the main checkout (a pure
+    docs branch, or a branch whose every Rust crate matches main byte for
+    byte) may share the root `target/` through the untracked root
+    `.cargo/config.toml` mechanism — an absolute `build.target-dir` naming the
+    root `target/`, exactly as before.
+  - Any worktree whose Rust crate content diverges from other active
+    checkouts **must** carry its own closer `.cargo/config.toml` pointing at
+    its own target directory:
+
+    ```toml
+    # .worktrees/<topic>/.cargo/config.toml (untracked; worktrees are gitignored)
+    [build]
+    target-dir = "/absolute/path/to/rove/.worktrees/<topic>/target"
+    ```
+
+    A closer config always wins over the root one. The first build recompiles
+    dependencies (tens of minutes, a few hundred MB); that is the price of
+    correctness. When the worktree is removed its target directory goes with
+    it, so the disk cost is bounded by the number of *active* diverging
+    worktrees.
+  - When in doubt, isolate. Sharing that cross-links one artifact can invert
+    a validation result without any visible error.
+  - On a fresh machine, recreate the root config or set `CARGO_TARGET_DIR` to
+    the root `target/`. A committed `.cargo/config.toml` inside a worktree
+    would resolve per-worktree and silently undo sharing for non-diverging
+    branches, so both configs stay untracked.
 
 - Immediately after merging, clean up the branch and worktree:
 
@@ -234,12 +283,8 @@ For restart recovery, run `restart-prepare`, kill and restart the API process, t
 
 ## Command hook regression
 
-Project command hooks are exercised by `cargo test -p rove-engine command_hooks --lib`, `cargo test -p rove-app-bootstrap command_hooks --lib`, and `cargo test -p rove-integration-tests --test it command_hooks`. The native process fixture requires the platform shell sandbox (Seatbelt on macOS, bubblewrap on Linux); it does not bypass a sandbox that cannot start. Use canonical `TMPDIR=/private/tmp` on macOS. Commands, approval refusal, pre/post ordering, failure, timeout, cancellation, configuration trust, per-kernel tool budget reservation, native batch identity, trace/checkpoint recovery and delegated Agent permissions are covered without provider credentials. Parent/child aggregate budget enforcement remains a separate follow-up.
+Project command hooks are exercised by `cargo test -p rove-engine command_hooks --lib`, `cargo test -p rove-app-bootstrap command_hooks --lib`, and `cargo test -p rove-integration-tests --test it command_hooks`. The native process fixture requires the platform shell sandbox (Seatbelt on macOS, bubblewrap on Linux); it does not bypass a sandbox that cannot start. Use canonical `TMPDIR=/private/tmp` on macOS. Commands, approval refusal, pre/post ordering, failure, timeout, cancellation, configuration trust, per-kernel tool budget reservation, native batch identity, trace/checkpoint recovery and delegated Agent permissions are covered without provider credentials. Parent/child aggregate budgets are reserved before dispatch; `cargo test -p rove-engine concurrent_children_share_the_parent_remaining_tool_budget --lib` covers concurrent child sharing.
 
-
-## Next.js loopback proxy validation
-
-The development/production Next server may normalize its internal request URL to `localhost` even when the browser opens `127.0.0.1` or `[::1]`. The proxy validates the original Host as an exact loopback authority on the same listening port, then compares Origin to that authority. Forwarded headers cannot supply this authority. `pnpm exec vitest run lib/rove-api-proxy.test.ts` covers aliases, malformed authorities and same-site cross-origin requests. Real browser acceptance must use the actual Next host in addition to direct Request fixtures.
 ## Web retrieval checks
 
 `TMPDIR=/private/tmp cargo test -p rove-tools web_fetch --lib` exercises hostile URLs, reserved/mixed DNS answers, credentials, response bounds, content validation and cancellation without public network requests. `cargo test -p rove-app-bootstrap web_fetch --lib` verifies trusted project files cannot broaden operator policy. Collaboration role tests cover write versus fetch capability separation. Loopback response fixtures test the response reader only; production transport still requires pinned public HTTPS. The OS resolver uses bounded blocking jobs whose permits survive cancellation, so a stalled OS lookup can delay shutdown, but cannot create unbounded resolver workers.
@@ -256,3 +301,12 @@ Run `rove --cwd /path/to/project approval-rules list` to print the current works
 Run `TMPDIR=/private/tmp cargo test -p rove-state workspace_checkpoints --lib`, `cargo test -p rove-engine --test workspace_checkpoint_contract`, and `cargo test -p rove-cli checkpoints --lib` on macOS with canonical temporary storage. The Engine contract executes the existing delete/move/patch/shell tools and verifies restart rollback, post-run hook coverage, dropped-stream refusal and live background-process refusal. Storage checks cover conflict preflight, directory replacement and permission ordering, credential exclusion, linked paths, retention, and restartable discard. API historical-fork tests also cover the shared completed-source validator now used by CLI.
 
 Checkpoint data lives at `<user-data>/workspaces/<workspace-key>/workspace-checkpoints/`, outside model-writable workspace paths. `rove --cwd /project revert <run-id>` previews JSON; `--apply <fingerprint>` applies that preview. `checkpoints list` and `checkpoints discard <run-id> [--acknowledge-incomplete]` maintain snapshots; `fork <run-id> "next task" [--json]` executes a new session from verified history. Deterministic embedders with no user-state roots keep snapshots disabled unless they explicitly attach a store.
+
+## Memory completion validation
+
+Run `TMPDIR=/private/tmp cargo test -p rove-integration-tests --test it memory_quality -- --nocapture` for the four-arm deterministic task fixture. It uses the real Engine, SQLite memory tools and published-procedure hydration with the same visible-content-driven fake model. Reported input/output bytes cover message contents, not the full provider request or tool schemas; provider tokens and charges are zero. This fixture checks context routing and task completion, not real-model quality or monetary savings. The sanitized results and process-smoke evidence are in `evidence/pilot/2026-12-04-memory-completion/`.
+
+
+## Next.js loopback proxy validation
+
+The development/production Next server may normalize its internal request URL to `localhost` even when the browser opens `127.0.0.1` or `[::1]`. The proxy validates the original Host as an exact loopback authority on the same listening port, then compares Origin to that authority. Forwarded headers cannot supply this authority. `pnpm exec vitest run lib/rove-api-proxy.test.ts` covers aliases, malformed authorities and same-site cross-origin requests. Real browser acceptance must use the actual Next host in addition to direct Request fixtures.

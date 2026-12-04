@@ -42,8 +42,16 @@ fn prompt_memory_loads_relevant_durable_recall_and_session_summary() {
     )
     .unwrap();
 
-    let memory =
-        load_prompt_memory_sync(&workspace, session_id, None, "state index project", 1).unwrap();
+    let memory = load_prompt_memory_sync(
+        &workspace,
+        session_id,
+        None,
+        "state index project",
+        1,
+        Default::default(),
+        None,
+    )
+    .unwrap();
 
     let durable = memory.durable_index.unwrap();
     assert!(durable.contains("Project Facts"));
@@ -74,6 +82,8 @@ fn prompt_memory_resume_summary_takes_precedence_over_session_file() {
         Some("resume summary wins"),
         "current task",
         8,
+        Default::default(),
+        None,
     )
     .unwrap();
 
@@ -96,7 +106,9 @@ fn durable_recall_returns_none_when_query_has_no_relevant_topic() {
     )
     .unwrap();
 
-    let recalled = recall_durable_memory_sync(&workspace, "unrelated weather", 8).unwrap();
+    let recalled =
+        recall_durable_memory_sync(&workspace, "unrelated weather", 8, Default::default(), None)
+            .unwrap();
 
     assert_eq!(recalled, None);
 }

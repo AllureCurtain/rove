@@ -1,7 +1,7 @@
 # Desktop plan — making the Tauri host a real product
 
 Status: in-house feature/build work **done** as of 2026-11-14 (PRs #96–#102);
-macOS acceptance PASS. Remaining work needs machines or certificates the
+macOS installed acceptance PASS on 2026-11-14. On 2026-12-04, PR #168 at `50be841` passed Desktop clippy/tests and Ubuntu, Windows and macOS bundle builds (Actions run `47298872692`), as well as native Windows workspace-boundary contracts (CI run `47298872409`). These are packaging gates; they do not complete installed Windows/Linux acceptance or signing. Remaining work needs machines or certificates the
 owner must supply — see "Needs a real OS" / "Needs outside resources".
 
 ## What exists today (do not re-scope)
