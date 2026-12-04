@@ -46,6 +46,7 @@ use rove_state::memory::layered::load_prompt_memory_from_paths_sync;
 use rove_state::memory::paths::MemoryPaths;
 use rove_state::state::tool_artifacts::ToolArtifactStore;
 use rove_state::state::trace::TraceWriter;
+use rove_state::state::workspace_checkpoints::{CheckpointLease, WorkspaceCheckpointStore};
 use rove_state::task_state::{RunRequest, TaskState};
 use rove_tools::hooks::{HookRegistry, PostRunHookContext, RunSummary};
 use rove_tools::mcp_proxy::{McpLifecycleFact, McpRuntimeState, McpServerRuntimeSnapshot};
@@ -229,6 +230,7 @@ pub struct Engine {
     input_provider: Option<Arc<dyn UserInputProvider>>,
     hooks: HookRegistry,
     memory_paths: MemoryPaths,
+    workspace_checkpoints: Option<WorkspaceCheckpointStore>,
     model_compaction_enabled: bool,
     compaction_failure_threshold: u32,
     agent_runtime: AgentRuntime,
@@ -348,6 +350,7 @@ impl Engine {
             input_provider: None,
             hooks: HookRegistry::with_default_post_run_hooks(),
             memory_paths,
+            workspace_checkpoints: None,
             model_compaction_enabled: false,
             compaction_failure_threshold: 3,
             agent_runtime,
@@ -360,6 +363,11 @@ impl Engine {
 
     pub fn with_hooks(mut self, hooks: HookRegistry) -> Self {
         self.hooks = hooks;
+        self
+    }
+
+    pub fn with_workspace_checkpoints(mut self, store: WorkspaceCheckpointStore) -> Self {
+        self.workspace_checkpoints = Some(store);
         self
     }
 
@@ -851,6 +859,7 @@ impl Engine {
             agent_profile: stream_agent_profile,
             inner: Box::pin(stream! {
                 let mut run_summary = RunSummary::new(user_message.clone());
+                let mut workspace_checkpoint: Option<CheckpointLease> = None;
 
                 // Derive model-visible history items
                 // once, at the durable write choke point. Every event that
@@ -899,22 +908,37 @@ impl Engine {
                             append_trace(&mut history_projector, &trace_writer, &dropped, review_mode);
                             yield dropped;
                         }
-                        let event = StreamEvent::RunCompleted {
-                            reason: reason.clone(),
-                            output: output.clone(),
-                        };
-                        append_trace(&mut history_projector, &trace_writer, &event, review_mode);
-                        yield event;
+                        if self.workspace_checkpoints.is_none() || workspace_checkpoint.is_some() {
                         self.run_post_run_hooks(CompletedRunContext {
                             session_id,
                             job_id,
                             run_id,
-                            reason,
-                            output,
+                            reason: reason.clone(),
+                            output: output.clone(),
                             summary: run_summary.clone(),
                             cancel_token: stream_cancel.clone(),
                         })
                         .await;
+                        }
+                        if let Some(lease) = workspace_checkpoint.take() {
+                            let result = if self.environment.processes().checkpoint_quiescent().await {
+                                tokio::task::spawn_blocking(move || lease.finish()).await
+                                    .map_err(|_| "workspace checkpoint worker failed".to_string())
+                                    .and_then(|result| result.map_err(|error| error.to_string()))
+                            } else {
+                                drop(lease);
+                                Err("background processes prevented a complete workspace checkpoint".to_string())
+                            };
+                            let event = StreamEvent::ModelStatus {
+                                status: if result.is_ok() { "workspace_checkpoint_ready" } else { "workspace_checkpoint_unavailable" }.to_string(),
+                                message: result.err().unwrap_or_else(|| "Durable workspace checkpoint saved".to_string()),
+                            };
+                            append_trace(&mut history_projector, &trace_writer, &event, review_mode);
+                            yield event;
+                        }
+                        let event = StreamEvent::RunCompleted { reason, output };
+                        append_trace(&mut history_projector, &trace_writer, &event, review_mode);
+                        yield event;
                         return;
                     }};
                 }
@@ -934,6 +958,22 @@ impl Engine {
                 };
                 append_trace(&mut history_projector, &trace_writer, &start_event, review_mode);
                 yield start_event;
+
+                if let Some(store) = self.workspace_checkpoints.clone() {
+                    match tokio::task::spawn_blocking(move || store.begin(run_id, session_id)).await {
+                        Ok(Ok(lease)) => {
+                            if let Some(message) = lease.unavailable.clone() {
+                                yield_traced!(StreamEvent::ModelStatus {
+                                    status: "workspace_checkpoint_unavailable".to_string(), message,
+                                });
+                            }
+                            workspace_checkpoint = Some(lease);
+                        }
+                        _ => {
+                            complete_run!(TerminationReason::Error, Some("Workspace checkpoint coordination failed before execution".to_string()));
+                        }
+                    }
+                }
 
                 for fact in mcp_lifecycle_facts {
                     let event = match fact {

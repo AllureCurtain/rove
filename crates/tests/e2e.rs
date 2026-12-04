@@ -2242,46 +2242,28 @@ async fn post_run_hook_wait_is_cancelled_before_stream_closes() {
     };
     let cancel = CancellationToken::new();
     let mut stream = engine.run_with_cancel(req, None, cancel.clone());
-
-    let mut saw_terminal_event = false;
-    while let Some(event) = tokio::time::timeout(Duration::from_secs(2), stream.next())
-        .await
-        .expect("stream should reach a terminal event")
-    {
-        if matches!(
-            event,
-            StreamEvent::RunCompleted {
-                reason: TerminationReason::Final,
-                ..
-            }
-        ) {
-            saw_terminal_event = true;
-            break;
+    let until_hook = async {
+        while let Some(event) = stream.next().await {
+            assert!(
+                !matches!(event, StreamEvent::RunCompleted { .. }),
+                "terminal completion must include post-run hook finalization"
+            );
         }
-    }
-
-    assert!(
-        saw_terminal_event,
-        "run should complete before post-run hooks"
-    );
-    let next = stream.next();
-    futures::pin_mut!(next);
+        panic!("stream closed before the post-run hook was cancelled");
+    };
     tokio::select! {
-        _ = entered.notified() => {
-            cancel.cancel();
-        }
-        result = &mut next => {
-            panic!("stream should wait for post-run hook before closing, got {result:?}");
-        }
-        _ = tokio::time::sleep(Duration::from_secs(2)) => {
-            panic!("post-run hook should start after the terminal event");
-        }
+        _ = entered.notified() => {},
+        _ = until_hook => {},
+        _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("post-run hook did not start"),
     }
-
-    let completed = tokio::time::timeout(Duration::from_secs(2), next)
+    cancel.cancel();
+    let events = tokio::time::timeout(Duration::from_secs(2), stream.collect::<Vec<_>>())
         .await
         .expect("cancelled post-run hook should let the stream close promptly");
-    assert!(completed.is_none());
+    assert!(matches!(
+        events.last(),
+        Some(StreamEvent::RunCompleted { .. })
+    ));
 }
 
 #[tokio::test]

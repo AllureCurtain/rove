@@ -250,3 +250,9 @@ The process-only variables `ROVE_WEB_FETCH_ENABLED` (default `true`) and `ROVE_W
 ## Inspecting operator approval rules
 
 Run `rove --cwd /path/to/project approval-rules list` to print the current workspace's active and invalidated rules as JSON, or `rove --cwd /path/to/project approval-rules revoke <id>` to remove one. These commands cannot create rules: creation requires a live operator approval. Deterministic library configurations without user-state roots keep scoped rules disabled.
+
+## Durable workspace checkpoint validation
+
+Run `TMPDIR=/private/tmp cargo test -p rove-state workspace_checkpoints --lib`, `cargo test -p rove-engine --test workspace_checkpoint_contract`, and `cargo test -p rove-cli checkpoints --lib` on macOS with canonical temporary storage. The Engine contract executes the existing delete/move/patch/shell tools and verifies restart rollback, post-run hook coverage, dropped-stream refusal and live background-process refusal. Storage checks cover conflict preflight, directory replacement and permission ordering, credential exclusion, linked paths, retention, and restartable discard. API historical-fork tests also cover the shared completed-source validator now used by CLI.
+
+Checkpoint data lives at `<user-data>/workspaces/<workspace-key>/workspace-checkpoints/`, outside model-writable workspace paths. `rove --cwd /project revert <run-id>` previews JSON; `--apply <fingerprint>` applies that preview. `checkpoints list` and `checkpoints discard <run-id> [--acknowledge-incomplete]` maintain snapshots; `fork <run-id> "next task" [--json]` executes a new session from verified history. Deterministic embedders with no user-state roots keep snapshots disabled unless they explicitly attach a store.

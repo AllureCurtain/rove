@@ -17,7 +17,7 @@ pub mod user_state;
 
 pub use assembly::{
     EngineOptions, ReviewEngineOptions, build_engine, build_engine_with_registry,
-    build_review_engine,
+    build_review_engine, workspace_checkpoint_store,
 };
 pub use config::{
     AgentConfig, ApiConfig, AppConfig, AppConfigOverrides, ConfigSourceSummary, MemoryConfig,

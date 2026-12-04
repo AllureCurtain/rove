@@ -4677,6 +4677,7 @@ dependencies = [
 name = "rove-engine"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "async-stream",
  "async-trait",
  "chrono",
@@ -4843,6 +4844,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "fs2",
+ "ignore",
  "insta",
  "rove-agents",
  "rove-core",
@@ -4858,6 +4860,7 @@ dependencies = [
  "tokio",
  "tracing",
  "ulid",
+ "winapi-util",
 ]
 
 [[package]]

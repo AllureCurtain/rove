@@ -1,3 +1,5 @@
+//! Canonical workspace roots and filesystem identity.
+
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -145,6 +147,41 @@ fn validate_task_workspace_name(name: &str) -> anyhow::Result<&str> {
         anyhow::bail!("invalid task workspace name: {name}");
     }
     Ok(trimmed)
+}
+
+pub fn workspace_identity_digest(root: &Path, kind: WorkspaceKind) -> String {
+    let metadata = std::fs::metadata(root).ok();
+    let mut identity = format!("{}|{kind:?}", canonical_root_key(root));
+    if let Some(metadata) = metadata {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            identity.push_str(&format!("|{}|{}", metadata.dev(), metadata.ino()));
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            identity.push_str(&format!("|{}", metadata.creation_time()));
+        }
+        #[cfg(not(any(unix, windows)))]
+        identity.push_str(&format!(
+            "|{}",
+            metadata
+                .created()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default()
+        ));
+    }
+    crate::prompt_metadata::stable_hash(&identity)
+}
+
+pub fn canonical_root_key(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    #[cfg(windows)]
+    let text = text.strip_prefix("//?/").unwrap_or(&text).to_lowercase();
+    text
 }
 
 #[cfg(test)]

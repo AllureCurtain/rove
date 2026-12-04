@@ -76,6 +76,11 @@ pub fn build_engine_with_registry(
     let environment = options
         .environment
         .unwrap_or_else(|| local_environment(options.workspace));
+    let checkpoints = if environment.identity().adapter == "local" {
+        workspace_checkpoint_store(options.config, options.workspace)?
+    } else {
+        None
+    };
     let execution_policy =
         options
             .config
@@ -153,6 +158,9 @@ pub fn build_engine_with_registry(
     if let Some(input_provider) = options.input_provider {
         engine = engine.with_input_provider(input_provider);
     }
+    if let Some(checkpoints) = checkpoints {
+        engine = engine.with_workspace_checkpoints(checkpoints);
+    }
     if let Some(approval_provider) = options.approval_provider {
         let provider = if let Some(store) =
             crate::approval_rules::ApprovalRuleStore::for_config(options.config)?
@@ -168,6 +176,23 @@ pub fn build_engine_with_registry(
     }
 
     Ok(engine)
+}
+
+pub fn workspace_checkpoint_store(
+    config: &AppConfig,
+    workspace: &Workspace,
+) -> anyhow::Result<Option<rove_state::state::workspace_checkpoints::WorkspaceCheckpointStore>> {
+    let Some(roots) = &config.user_state_roots else {
+        return Ok(None);
+    };
+    let layout = roots.workspace_layout(&workspace.root);
+    layout.ensure()?;
+    Ok(Some(
+        rove_state::state::workspace_checkpoints::WorkspaceCheckpointStore::new(
+            workspace,
+            layout.workspace_dir.join("workspace-checkpoints"),
+        ),
+    ))
 }
 
 /// Options identifying one Review run's engine.

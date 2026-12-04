@@ -1199,33 +1199,7 @@ fn digest_workspace_file(workspace_root: &Path, path: Option<&Path>) -> Option<S
     Some(stable_hash(&String::from_utf8_lossy(&bytes)))
 }
 
-pub fn workspace_identity_digest(root: &Path, kind: WorkspaceKind) -> String {
-    let metadata = std::fs::metadata(root).ok();
-    let mut identity = format!("{}|{kind:?}", canonical_root_key(root));
-    if let Some(metadata) = metadata {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            identity.push_str(&format!("|{}|{}", metadata.dev(), metadata.ino()));
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            identity.push_str(&format!("|{}", metadata.creation_time()));
-        }
-        #[cfg(not(any(unix, windows)))]
-        identity.push_str(&format!(
-            "|{}",
-            metadata
-                .created()
-                .ok()
-                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                .map(|duration| duration.as_nanos())
-                .unwrap_or_default()
-        ));
-    }
-    stable_hash(&identity)
-}
+pub use rove_foundation::root::{canonical_root_key, workspace_identity_digest};
 
 pub fn resolve_project_trust_record(
     record: Option<&ProjectTrustRecord>,
@@ -1301,13 +1275,6 @@ fn canonical_directory(path: &Path) -> anyhow::Result<PathBuf> {
         anyhow::bail!("{} is not a directory", canonical.display());
     }
     Ok(canonical)
-}
-
-pub fn canonical_root_key(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
-    #[cfg(windows)]
-    let text = text.strip_prefix("//?/").unwrap_or(&text).to_lowercase();
-    text
 }
 
 fn operator_state_base() -> Option<PathBuf> {
