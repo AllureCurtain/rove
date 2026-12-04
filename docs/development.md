@@ -245,3 +245,8 @@ The development/production Next server may normalize its internal request URL to
 `TMPDIR=/private/tmp cargo test -p rove-tools web_fetch --lib` exercises hostile URLs, reserved/mixed DNS answers, credentials, response bounds, content validation and cancellation without public network requests. `cargo test -p rove-app-bootstrap web_fetch --lib` verifies trusted project files cannot broaden operator policy. Collaboration role tests cover write versus fetch capability separation. Loopback response fixtures test the response reader only; production transport still requires pinned public HTTPS. The OS resolver uses bounded blocking jobs whose permits survive cancellation, so a stalled OS lookup can delay shutdown, but cannot create unbounded resolver workers.
 
 The process-only variables `ROVE_WEB_FETCH_ENABLED` (default `true`) and `ROVE_WEB_FETCH_ALLOWED_HOSTS` (comma-separated exact hosts, default unrestricted public HTTPS) configure retrieval for all surfaces assembled from that configuration. No project-file override is accepted.
+
+
+## Inspecting operator approval rules
+
+Run `rove --cwd /path/to/project approval-rules list` to print the current workspace's active and invalidated rules as JSON, or `rove --cwd /path/to/project approval-rules revoke <id>` to remove one. These commands cannot create rules: creation requires a live operator approval. Deterministic library configurations without user-state roots keep scoped rules disabled.

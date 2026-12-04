@@ -389,3 +389,43 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
+
+
+describe("live scoped approval availability", () => {
+  const snapshot = {
+    job_id: "job-1", run_id: "run-1", status: "running", event_count: 1,
+    events: [], pending_approvals: [], pending_inputs: [],
+  };
+  it.each([false, true])("reconciles live approval capability (child: %s) and forwards the operator choice", async (child) => {
+    client.fetchJobState.mockResolvedValue(snapshot);
+    const dispatch = vi.fn();
+    const controller = createRunController(dispatch);
+    await controller.attach("job-1", "run-1");
+    const waiting = { ...snapshot, event_count: 2, pending_approvals: [{
+      call_id: "call-1", name: "run_shell", args: { command: "cargo test" }, reason: "approval", supports_rules: true,
+    }] };
+    client.fetchJobState.mockResolvedValue(waiting);
+    const source = client.openJobStream.mock.results.at(-1)!.value as FakeEventSource;
+    const event = { type: "tool_call_approval_needed", call_id: "call-1", name: "run_shell", args: {}, reason: "approval" };
+    source.emit(child ? "subagent_event" : "tool_call_approval_needed", child ? { type: "subagent_event", parent_call_id: "parent", event } : event, "2");
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledWith({ type: "job_state_synced", state: waiting }));
+    client.submitApproval.mockResolvedValue({ ...snapshot, event_count: 3 });
+    const rule = { scope: "session" as const, command_prefix: "cargo test" };
+    await controller.approve("job-1", "call-1", "approve", "run-1", rule);
+    expect(client.submitApproval).toHaveBeenCalledWith("job-1", "call-1", "approve", rule);
+  });
+  it("discards live approval refresh after focus changes", async () => {
+    client.fetchJobState.mockResolvedValue(snapshot);
+    const dispatch = vi.fn();
+    const controller = createRunController(dispatch);
+    await controller.attach("job-1");
+    const pending = deferred<typeof snapshot>();
+    client.fetchJobState.mockReturnValue(pending.promise);
+    const source = client.openJobStream.mock.results.at(-1)!.value as FakeEventSource;
+    source.emit("tool_call_approval_needed", { type: "tool_call_approval_needed", call_id: "call-1" }, "2");
+    controller.close(); dispatch.mockClear();
+    pending.resolve({ ...snapshot, event_count: 2 });
+    await Promise.resolve();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+});

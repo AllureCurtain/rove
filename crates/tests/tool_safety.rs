@@ -912,3 +912,101 @@ async fn composed_schemas_guard_registry_and_executor_before_side_effects() {
         .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test]
+async fn scoped_rules_obey_never_and_session_identity_in_the_shared_engine() {
+    use rove_app_bootstrap::approval_rules::{ApprovalRuleStore, RuleApprovalProvider};
+    use rove_app_bootstrap::{AppConfig, UserStateRoots};
+    use rove_foundation::approval_rules::{ApprovalRuleChoice, ApprovalRuleScope};
+    use rove_foundation::types::{
+        ApprovalDecision, PendingToolApproval, ToolApprovalProvider, ToolApprovalRequest,
+    };
+    struct RejectProvider;
+    #[async_trait]
+    impl ToolApprovalProvider for RejectProvider {
+        async fn begin_approval(
+            &self,
+            _: ToolApprovalRequest,
+        ) -> Result<PendingToolApproval, ToolError> {
+            Ok(PendingToolApproval::new(async { ApprovalDecision::Reject }))
+        }
+    }
+    for (policy, same_session, outside, expected) in [
+        (ApprovalPolicy::Ask, true, false, true),
+        (ApprovalPolicy::Never, true, false, false),
+        (ApprovalPolicy::Ask, false, false, false),
+        (ApprovalPolicy::Ask, true, true, false),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("work");
+        std::fs::create_dir(&root).unwrap();
+        let workspace = Workspace::detect(&root).unwrap();
+        let mut config = AppConfig::default();
+        config.source_summary.workspace_root = workspace.root.clone();
+        config.user_state_roots = Some(UserStateRoots::from_root(temp.path().join("operator")));
+        let rules = ApprovalRuleStore::for_config(&config).unwrap().unwrap();
+        let session_id = SessionId::new();
+        rules
+            .grant(
+                &ToolApprovalRequest {
+                    session_id: Some(session_id),
+                    rule_grant: None,
+                    call_id: CallId::new(),
+                    name: "write_file".into(),
+                    args: serde_json::json!({}),
+                    reason: "operator".into(),
+                },
+                &ApprovalRuleChoice {
+                    scope: ApprovalRuleScope::Session,
+                    command_prefix: None,
+                },
+            )
+            .unwrap();
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(FsWriteTool::new(workspace.root.clone())));
+        let path = if outside {
+            "../outside.txt"
+        } else {
+            "result.txt"
+        };
+        let call =
+            serde_json::json!({"tool":"write_file","args":{"path":path,"content":"allowed"}})
+                .to_string();
+        let engine = Engine::with_workspace(
+            Box::new(FakeModelClient::new(vec![call, "done".into()])),
+            registry,
+            ContextManager::new("fixture".into()),
+            EngineConfig::new(4, false),
+            workspace.clone(),
+            policy,
+        )
+        .with_approval_provider(Arc::new(RuleApprovalProvider {
+            store: rules,
+            inner: Arc::new(RejectProvider),
+        }));
+        let store = StateStore::new(&workspace.state_dir);
+        let run = store
+            .start_run(
+                if same_session {
+                    session_id
+                } else {
+                    SessionId::new()
+                },
+                rove_foundation::types::JobId::new(),
+                RunId::new(),
+            )
+            .unwrap();
+        let trace = run.run_dir.join("trace.jsonl");
+        run_oneshot(&engine, "test authorization".into(), run, None, &store).await;
+        assert_eq!(root.join("result.txt").exists(), expected);
+        assert!(!temp.path().join("outside.txt").exists());
+        let trace = std::fs::read_to_string(trace).unwrap();
+        assert_eq!(
+            trace.contains("approval_rule_applied"),
+            policy == ApprovalPolicy::Ask && same_session
+        );
+        if expected {
+            assert!(!trace.contains("tool_call_approval_needed"));
+        }
+    }
+}

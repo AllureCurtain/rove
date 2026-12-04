@@ -127,6 +127,7 @@ pub(crate) struct LoopContext<'a> {
 impl<'a> LoopContext<'a> {
     pub(crate) fn tool_turn_context(&self, cancel_token: CancellationToken) -> ToolTurnContext<'a> {
         ToolTurnContext {
+            session_id: Some(self.session_id),
             registry: self.registry,
             workspace: self.workspace,
             environment: self.environment.clone(),

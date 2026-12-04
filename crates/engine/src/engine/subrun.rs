@@ -371,6 +371,7 @@ struct SubagentKernelHost {
 impl SubagentKernelHost {
     fn tool_turn_context(&self, cancel_token: CancellationToken) -> ToolTurnContext<'_> {
         ToolTurnContext {
+            session_id: self.approval.session_id,
             registry: &self.registry,
             workspace: &self.services.workspace,
             environment: Arc::clone(&self.services.environment),
@@ -598,6 +599,7 @@ mod tests {
             registry,
             fixture_services(workspace),
             SubRunApprovalParts {
+                session_id: None,
                 approval_decision: ApprovalDecision::Approve,
                 approval_provider: None,
                 hooks: HookRegistry::default(),

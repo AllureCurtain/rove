@@ -258,12 +258,31 @@ fn map_modal_key_event(
     }
 
     match modal {
-        InteractionModalView::Approval { call_id, .. } => {
+        InteractionModalView::Approval {
+            call_id,
+            supports_rules,
+            ..
+        } => {
             if event.kind != KeyEventKind::Press {
                 return None;
             }
 
             match (event.code, event.modifiers) {
+                (KeyCode::F(key @ (6 | 7)), modifiers)
+                    if *supports_rules
+                        && (modifiers == KeyModifiers::NONE
+                            || modifiers == KeyModifiers::CONTROL) =>
+                {
+                    Some(TuiAction::AllowScopedInteraction {
+                        call_id: *call_id,
+                        scope: if key == 6 {
+                            rove_foundation::approval_rules::ApprovalRuleScope::Session
+                        } else {
+                            rove_foundation::approval_rules::ApprovalRuleScope::Project
+                        },
+                        command_prefix: modifiers == KeyModifiers::CONTROL,
+                    })
+                }
                 (KeyCode::Char(ch), KeyModifiers::NONE | KeyModifiers::SHIFT)
                     if ch.eq_ignore_ascii_case(&'y') =>
                 {
@@ -341,6 +360,7 @@ mod tests {
 
     fn approval_modal(call_id: CallId) -> InteractionModalView {
         InteractionModalView::Approval {
+            supports_rules: false,
             call_id,
             name: "write_file".to_string(),
             args: serde_json::json!({"path":"out.txt"}),

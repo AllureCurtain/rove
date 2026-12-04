@@ -154,7 +154,17 @@ pub fn build_engine_with_registry(
         engine = engine.with_input_provider(input_provider);
     }
     if let Some(approval_provider) = options.approval_provider {
-        engine = engine.with_approval_provider(approval_provider);
+        let provider = if let Some(store) =
+            crate::approval_rules::ApprovalRuleStore::for_config(options.config)?
+        {
+            Arc::new(crate::approval_rules::RuleApprovalProvider {
+                store,
+                inner: approval_provider,
+            }) as Arc<dyn ToolApprovalProvider>
+        } else {
+            approval_provider
+        };
+        engine = engine.with_approval_provider(provider);
     }
 
     Ok(engine)

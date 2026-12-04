@@ -59,6 +59,24 @@ pub fn reduce(state: &mut TuiState, action: TuiAction) -> Vec<TuiEffect> {
         }
         TuiAction::PrepareApproval { call_id } => prepare_approval(state, call_id),
         TuiAction::ApproveInteraction { call_id } => resolve_approval(state, call_id, true),
+        TuiAction::AllowScopedInteraction {
+            call_id,
+            scope,
+            command_prefix,
+        } => {
+            if !state.interaction_key_mode.is_available()
+                || !matches!(state.modal.as_ref(), Some(InteractionModalView::Approval { call_id: current, supports_rules: true, .. }) if *current == call_id)
+            {
+                return Vec::new();
+            }
+            state.modal = None;
+            state.approval_confirmation = None;
+            vec![TuiEffect::Dispatch(TerminalAction::AllowScopedTool {
+                call_id,
+                scope,
+                command_prefix,
+            })]
+        }
         TuiAction::RejectInteraction { call_id } => resolve_approval(state, call_id, false),
         TuiAction::SubmitInteraction { input_id } => resolve_input(state, input_id),
         TuiAction::OpenSessionPicker => open_session_picker(state),
@@ -314,6 +332,7 @@ pub fn reduce(state: &mut TuiState, action: TuiAction) -> Vec<TuiEffect> {
         TuiAction::Terminal(TerminalAction::SubmitPrompt(_)) => Vec::new(),
         TuiAction::Terminal(
             TerminalAction::ApproveTool { .. }
+            | TerminalAction::AllowScopedTool { .. }
             | TerminalAction::RejectTool { .. }
             | TerminalAction::SubmitInput { .. },
         ) => Vec::new(),
@@ -932,6 +951,7 @@ mod tests {
 
     fn approval_modal(call_id: CallId) -> InteractionModalView {
         InteractionModalView::Approval {
+            supports_rules: false,
             call_id,
             name: "write_file".to_string(),
             args: serde_json::json!({"path":"out.txt"}),

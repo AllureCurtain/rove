@@ -22,6 +22,11 @@ pub enum TuiAction {
     ApproveInteraction {
         call_id: CallId,
     },
+    AllowScopedInteraction {
+        call_id: CallId,
+        scope: rove_foundation::approval_rules::ApprovalRuleScope,
+        command_prefix: bool,
+    },
     RejectInteraction {
         call_id: CallId,
     },

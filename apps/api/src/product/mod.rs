@@ -4,6 +4,7 @@
 //! browser migration coordination, and canonical-event transcript projection.
 
 pub(crate) mod annotations;
+pub(crate) mod approval_rules;
 pub(crate) mod artifacts;
 pub(crate) mod attachments;
 pub(crate) mod authorizations;

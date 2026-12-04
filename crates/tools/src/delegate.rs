@@ -174,6 +174,7 @@ pub enum SubRunError {
 /// own `ToolTurnContext` when it builds the spawner.
 #[derive(Clone)]
 pub struct SubRunApprovalParts {
+    pub session_id: Option<rove_foundation::types::SessionId>,
     pub approval_decision: rove_foundation::types::ApprovalDecision,
     pub approval_provider: Option<Arc<dyn rove_foundation::types::ToolApprovalProvider>>,
     pub hooks: HookRegistry,

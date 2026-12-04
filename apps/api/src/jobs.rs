@@ -399,12 +399,46 @@ pub(crate) async fn submit_approval(
 ) -> Result<Json<JobStateResponse>, ApiError> {
     let req = json_body(body, "bad_request", INVALID_APPROVAL_BODY_MESSAGE)?;
     let record = find_job(&state, job_id).await?;
-    let pending = record
-        .pending_approvals
-        .lock()
-        .await
-        .remove(&call_id)
+    let mut pending_guard = record.pending_approvals.lock().await;
+    let pending = pending_guard
+        .get(&call_id)
         .ok_or_else(|| ApiError::not_found("pending approval not found"))?;
+    if pending.tx.is_closed() || record.cancel_token.is_cancelled() {
+        pending_guard.remove(&call_id);
+        drop(pending_guard);
+        state_store_for_record(&record)
+            .index
+            .record_approval_decision_async(
+                call_id,
+                "cancelled".into(),
+                "job_responder_lost".into(),
+            )
+            .await
+            .map_err(|_| ApiError::internal("could not persist cancelled approval"))?;
+        return Err(ApiError::conflict(
+            "approval is no longer awaiting a response",
+        ));
+    }
+    if let Some(choice) = &req.rule {
+        if req.decision != ApprovalDecision::Approve {
+            return Err(ApiError::bad_request(
+                "only an approval can create an allow rule",
+            ));
+        }
+        pending
+            .request
+            .rule_grant
+            .as_ref()
+            .ok_or_else(|| ApiError::conflict("scoped approval rules are unavailable"))?
+            .grant(choice)
+            .map_err(|_| {
+                ApiError::bad_request("approval rule is invalid or could not be stored")
+            })?;
+    }
+    let pending = pending_guard
+        .remove(&call_id)
+        .expect("pending entry checked under lock");
+    drop(pending_guard);
     let index = state_store_for_record(&record).index;
     index
         .record_approval_decision_async(

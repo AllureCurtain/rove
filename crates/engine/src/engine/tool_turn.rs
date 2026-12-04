@@ -170,6 +170,7 @@ pub(crate) fn defer_tool_turn(
 
 #[derive(Clone)]
 pub(crate) struct ToolTurnContext<'a> {
+    pub session_id: Option<rove_foundation::types::SessionId>,
     pub registry: &'a ToolRegistry,
     pub workspace: &'a Workspace,
     pub environment: Arc<dyn ExecutionEnvironment>,
@@ -307,6 +308,8 @@ impl<'a> ToolTurnContext<'a> {
         args: &serde_json::Value,
     ) -> Result<PendingToolApproval, ToolError> {
         let request = ToolApprovalRequest {
+            session_id: self.session_id,
+            rule_grant: None,
             call_id,
             name: name.to_string(),
             args: args.clone(),
@@ -422,6 +425,7 @@ impl<'a> ToolTurnContext<'a> {
                     run_mode: self.run_mode,
                 },
                 SubRunApprovalParts {
+                    session_id: self.session_id,
                     approval_decision: self.approval_decision,
                     approval_provider: self.approval_provider.clone(),
                     hooks: self.hooks.clone(),
@@ -669,16 +673,23 @@ pub(crate) fn run_tool_turn<'a>(
                         pending = ctx.begin_approval(call.call_id, &call.name, &call.args) => pending,
                     };
                     if let Ok(pending_approval) = pending_approval {
-                        yield ToolTurnItem::Event(StreamEvent::ModelStatus {
-                            status: "waiting_for_approval".to_string(),
-                            message: "Waiting for tool approval".to_string(),
-                        });
-                        yield ToolTurnItem::Event(StreamEvent::ToolCallApprovalNeeded {
-                            call_id: call.call_id,
-                            name: call.name.clone(),
-                            args: event_args(ctx.run_mode, &call.args),
-                            reason: APPROVAL_REASON.to_string(),
-                        });
+                        if let Some(rule_id) = pending_approval.rule_id() {
+                            yield ToolTurnItem::Event(StreamEvent::ModelStatus {
+                                status: "approval_rule_applied".into(),
+                                message: format!("Tool {} permitted by operator approval rule {rule_id}", call.call_id),
+                            });
+                        } else {
+                            yield ToolTurnItem::Event(StreamEvent::ModelStatus {
+                                status: "waiting_for_approval".to_string(),
+                                message: "Waiting for tool approval".to_string(),
+                            });
+                            yield ToolTurnItem::Event(StreamEvent::ToolCallApprovalNeeded {
+                                call_id: call.call_id,
+                                name: call.name.clone(),
+                                args: event_args(ctx.run_mode, &call.args),
+                                reason: APPROVAL_REASON.to_string(),
+                            });
+                        }
                         tokio::select! {
                             biased;
                             _ = ctx.cancel_token.cancelled() => {
@@ -756,16 +767,23 @@ pub(crate) fn run_tool_turn<'a>(
                                 pending = ctx.begin_approval(call.call_id, &call.name, &call.args) => pending,
                             };
                             if let Ok(pending_approval) = pending_approval {
-                                yield ToolTurnItem::Event(StreamEvent::ModelStatus {
-                                    status: "waiting_for_approval".to_string(),
-                                    message: "Waiting for tool approval".to_string(),
-                                });
-                                yield ToolTurnItem::Event(StreamEvent::ToolCallApprovalNeeded {
-                                    call_id: call.call_id,
-                                    name: call.name.clone(),
-                                    args: event_args(ctx.run_mode, &call.args),
-                                    reason: APPROVAL_REASON.to_string(),
-                                });
+                                if let Some(rule_id) = pending_approval.rule_id() {
+                                    yield ToolTurnItem::Event(StreamEvent::ModelStatus {
+                                        status: "approval_rule_applied".into(),
+                                        message: format!("Tool {} permitted by operator approval rule {rule_id}", call.call_id),
+                                    });
+                                } else {
+                                    yield ToolTurnItem::Event(StreamEvent::ModelStatus {
+                                        status: "waiting_for_approval".to_string(),
+                                        message: "Waiting for tool approval".to_string(),
+                                    });
+                                    yield ToolTurnItem::Event(StreamEvent::ToolCallApprovalNeeded {
+                                        call_id: call.call_id,
+                                        name: call.name.clone(),
+                                        args: event_args(ctx.run_mode, &call.args),
+                                        reason: APPROVAL_REASON.to_string(),
+                                    });
+                                }
                                 tokio::select! {
                                     biased;
                                     _ = ctx.cancel_token.cancelled() => {
@@ -1118,6 +1136,7 @@ mod tests {
         memory: &'a MemoryPaths,
     ) -> ToolTurnContext<'a> {
         ToolTurnContext {
+            session_id: None,
             registry,
             workspace,
             memory_paths: memory,
@@ -1403,6 +1422,7 @@ mod tests {
             },
         ];
         let base = ToolTurnContext {
+            session_id: None,
             registry: &registry,
             workspace: &workspace,
             environment: local_environment(&workspace),
@@ -1449,6 +1469,7 @@ mod tests {
             },
         ));
         let ctx = ToolTurnContext {
+            session_id: None,
             registry: &registry,
             workspace: &workspace,
             environment: local_environment(&workspace),
@@ -1492,6 +1513,7 @@ mod tests {
         let memory_paths = MemoryPaths::from_workspace(&workspace, 8);
         let registry = ToolRegistry::new();
         let ctx = ToolTurnContext {
+            session_id: None,
             registry: &registry,
             workspace: &workspace,
             environment: local_environment(&workspace),
@@ -1546,6 +1568,7 @@ mod tests {
         }));
         let call_id = CallId::new();
         let ctx = ToolTurnContext {
+            session_id: None,
             registry: &registry,
             workspace: &workspace,
             environment: local_environment(&workspace),

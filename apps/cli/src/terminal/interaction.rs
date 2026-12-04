@@ -303,6 +303,8 @@ mod tests {
 
     fn approval_request() -> ToolApprovalRequest {
         ToolApprovalRequest {
+            session_id: None,
+            rule_grant: None,
             call_id: CallId::new(),
             name: "write_file".to_string(),
             args: serde_json::json!({"path": "result.txt"}),
@@ -519,6 +521,8 @@ mod tests {
         let stale = providers
             .approval_provider
             .begin_approval(ToolApprovalRequest {
+                session_id: None,
+                rule_grant: None,
                 call_id: stale_id,
                 ..approval_request()
             })
@@ -530,6 +534,8 @@ mod tests {
         let live = providers
             .approval_provider
             .begin_approval(ToolApprovalRequest {
+                session_id: None,
+                rule_grant: None,
                 call_id: live_id,
                 ..approval_request()
             })
@@ -609,6 +615,8 @@ mod tests {
         let approval = providers
             .approval_provider
             .begin_approval(ToolApprovalRequest {
+                session_id: None,
+                rule_grant: None,
                 call_id: approval_id,
                 ..approval_request()
             })

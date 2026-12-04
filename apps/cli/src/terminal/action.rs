@@ -4,9 +4,21 @@ use rove_foundation::types::CallId;
 pub enum TerminalAction {
     SubmitPrompt(String),
     CancelRun,
-    ApproveTool { call_id: CallId },
-    RejectTool { call_id: CallId },
-    SubmitInput { input_id: CallId, answer: String },
+    ApproveTool {
+        call_id: CallId,
+    },
+    AllowScopedTool {
+        call_id: CallId,
+        scope: rove_foundation::approval_rules::ApprovalRuleScope,
+        command_prefix: bool,
+    },
+    RejectTool {
+        call_id: CallId,
+    },
+    SubmitInput {
+        input_id: CallId,
+        answer: String,
+    },
     ResumeLatest,
     ResumeRun(String),
     ShowStatus,

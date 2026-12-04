@@ -1,4 +1,6 @@
 "use client";
+import type { ApprovalRuleChoice } from "../lib/rove-types";
+
 
 import {
   ActivityLogIcon,
@@ -269,14 +271,14 @@ export function RoveWorkbench() {
     }
   }
 
-  async function handleApproval(tool: ToolCallView, decision: "approve" | "reject") {
+  async function handleApproval(tool: ToolCallView, decision: "approve" | "reject", rule?: ApprovalRuleChoice) {
     if (!state.activeJobId || approvalBusy || !tool.pendingApproval) {
       return;
     }
 
     setApprovalBusy(tool.id);
     try {
-      const jobState = await submitApproval(state.activeJobId, tool.id, decision);
+      const jobState = await submitApproval(state.activeJobId, tool.id, decision, rule);
       dispatch({
         type: "approval_decision",
         callId: tool.id,

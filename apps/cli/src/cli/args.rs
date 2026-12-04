@@ -81,6 +81,11 @@ pub enum CliApprovalPolicy {
 
 #[derive(Clone, Debug, Subcommand)]
 pub enum Command {
+    /// Inspect or revoke operator-owned scoped allow rules.
+    ApprovalRules {
+        #[command(subcommand)]
+        command: ApprovalRulesCommand,
+    },
     /// Print the effective runtime configuration.
     DumpConfig,
     /// Start the full-screen terminal interface.
@@ -240,6 +245,12 @@ pub enum StateCommand {
 pub enum CliStateConflictPolicy {
     KeepTarget,
     BackupTarget,
+}
+
+#[derive(Clone, Debug, Subcommand)]
+pub enum ApprovalRulesCommand {
+    List,
+    Revoke { id: String },
 }
 
 #[derive(Clone, Debug, Subcommand)]

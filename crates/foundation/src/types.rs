@@ -155,6 +155,8 @@ pub enum TerminationReason {
 /// Approval request sent from core to an interface before a destructive tool runs.
 #[derive(Debug, Clone)]
 pub struct ToolApprovalRequest {
+    pub session_id: Option<SessionId>,
+    pub rule_grant: Option<std::sync::Arc<dyn crate::approval_rules::ApprovalRuleGrant>>,
     pub call_id: CallId,
     pub name: String,
     pub args: serde_json::Value,
@@ -164,6 +166,7 @@ pub struct ToolApprovalRequest {
 /// A registered approval request whose interface decision can be awaited
 /// after Core publishes the canonical approval event.
 pub struct PendingToolApproval {
+    rule_id: Option<String>,
     response: Pin<Box<dyn Future<Output = ApprovalDecision> + Send + 'static>>,
 }
 
@@ -173,8 +176,20 @@ impl PendingToolApproval {
         F: Future<Output = ApprovalDecision> + Send + 'static,
     {
         Self {
+            rule_id: None,
             response: Box::pin(response),
         }
+    }
+
+    pub fn approved_by_rule(rule_id: String) -> Self {
+        Self {
+            rule_id: Some(rule_id),
+            response: Box::pin(async { ApprovalDecision::Approve }),
+        }
+    }
+
+    pub fn rule_id(&self) -> Option<&str> {
+        self.rule_id.as_deref()
     }
 
     pub async fn resolve(self) -> ApprovalDecision {

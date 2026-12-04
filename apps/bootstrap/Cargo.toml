@@ -32,6 +32,9 @@ thiserror.workspace = true
 tempfile.workspace = true
 walkdir.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+winapi-util.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 rove-engine.workspace = true

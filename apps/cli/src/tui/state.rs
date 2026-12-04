@@ -359,6 +359,7 @@ impl InteractionKeyMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InteractionModalView {
     Approval {
+        supports_rules: bool,
         call_id: CallId,
         name: String,
         args: serde_json::Value,
@@ -901,6 +902,7 @@ mod tests {
         let approval_id = CallId::new();
         let input_id = CallId::new();
         let approval = InteractionModalView::Approval {
+            supports_rules: false,
             call_id: approval_id,
             name: "write_file".to_string(),
             args: serde_json::json!({"path":"out.txt"}),

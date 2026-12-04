@@ -513,6 +513,7 @@ mod tests {
 
         let approval_state = TuiState {
             modal: Some(InteractionModalView::Approval {
+                supports_rules: false,
                 call_id: CallId::new(),
                 name: "write_file".to_string(),
                 args: serde_json::json!({
@@ -597,6 +598,7 @@ mod tests {
     #[test]
     fn approval_modal_renders_complete_decision_context_at_120_by_40() {
         let modal = InteractionModalView::Approval {
+            supports_rules: false,
             call_id: CallId::new(),
             name: "WRITE_MARKER_工具写入".to_string(),
             args: serde_json::json!({
@@ -629,6 +631,7 @@ mod tests {
     fn function_key_mode_exposes_the_non_text_confirmation_boundary() {
         let call_id = CallId::new();
         let approval = InteractionModalView::Approval {
+            supports_rules: false,
             call_id,
             name: "write_file".to_string(),
             args: serde_json::json!({"path":"out.txt"}),
@@ -669,6 +672,7 @@ mod tests {
     #[test]
     fn approval_modal_clears_its_overlay_and_does_not_leak_at_60_by_20() {
         let modal = InteractionModalView::Approval {
+            supports_rules: false,
             call_id: CallId::new(),
             name: "MODAL_ONLY_MARKER_删除工具".to_string(),
             args: serde_json::json!({"target": "临时文件", "recursive": true}),
@@ -731,6 +735,7 @@ mod tests {
     #[test]
     fn modal_layout_is_bounded_and_tiny_viewports_do_not_panic() {
         let approval = InteractionModalView::Approval {
+            supports_rules: false,
             call_id: CallId::new(),
             name: "write_file".to_string(),
             args: serde_json::json!({"path": "out.txt"}),

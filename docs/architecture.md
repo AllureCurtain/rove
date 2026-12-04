@@ -176,3 +176,10 @@ The API ownership lock precedes reading/creating the private `api-token` next to
 ### Public web tool boundary
 
 `rove-tools::web_fetch` owns public HTTPS address validation, pinned transport, resource bounds and untrusted text projection. `rove-app-bootstrap` loads the operator-owned process policy and registers the same tool for CLI/API/Desktop assembly. Configuration-free registry helpers used by deterministic benchmarks keep web retrieval disabled. Collaboration roles expose the `network.http.fetch` capability independently of file writes and shell. No new event stream or provider-specific execution path is introduced.
+
+
+### Operator approval rules
+
+`rove-foundation::approval_rules` owns the shared scope/choice/rule contracts and pending-request grant handle. Bootstrap wraps each configured approval provider with `RuleApprovalProvider`, using `<user-data>/workspaces/<storage-key>/approval-rules.json` (version 1, ≤256 rules/256 KiB) and an exclusive lock plus atomic replacement. It binds rules to the workspace filesystem identity, effective tool/hook configuration and effective MCP/hook capability digests. This operator store is outside the writable workspace; links, invalid documents and busy storage fail closed.
+
+A pending interface receives only a handle to stage a validated choice. The wrapper's response future exclusively owns the staged choice, so dropping even an unpolled pending approval expires the handle. After a live `Approve`, the wrapper commits synchronously before returning approval; persistence failure yields rejection. API SQLite failure, stale UI responses and cancellation cannot independently publish a rule. Session identity flows through the same Engine tool-turn context into inline delegates; durable child sessions retain their own identity. Matched rules emit an existing `ModelStatus` with `approval_rule_applied`, while execution still passes through the shared Executor and its Never/capability/safety gates. Product API routes only inspect/revoke this shared store and never create a parallel authorization mechanism.

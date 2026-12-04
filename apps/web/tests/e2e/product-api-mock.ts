@@ -3606,6 +3606,7 @@ async function fulfillJobState(
       ? [
           {
             call_id: "call-approval-1",
+            supports_rules: true,
             name: "write_file",
             args: { path: "notes.md" },
             reason: "destructive tool requires explicit approval",

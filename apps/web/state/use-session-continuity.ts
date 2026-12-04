@@ -1,4 +1,6 @@
 "use client";
+import type { ApprovalRuleChoice } from "../lib/rove-types";
+
 
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 
@@ -1353,7 +1355,7 @@ export function useSessionContinuity({
   }, [runState.activeJobId]);
 
   const approve = useCallback(
-    async (tool: ToolCallView, decision: "approve" | "reject") => {
+    async (tool: ToolCallView, decision: "approve" | "reject", rule?: ApprovalRuleChoice) => {
       const { activeSession: session, runState: state } = approvalContextRef.current;
       const controller = controllerRef.current;
       const currentTool = state.tools.find((item) => item === tool);
@@ -1374,7 +1376,7 @@ export function useSessionContinuity({
           current.runState.activeRunId === state.activeRunId;
       };
       try {
-        await controller.approve(state.activeJobId, tool.id, decision, state.activeRunId);
+        await controller.approve(state.activeJobId, tool.id, decision, state.activeRunId, rule);
         if (isCurrent()) void refreshStatusesRef.current();
       } catch (error) {
         if (isCurrent() && !isRunControllerInactive(error)) {
