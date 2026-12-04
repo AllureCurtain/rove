@@ -25,6 +25,7 @@ Updated: 2026-12-04
     - [x] Scoped approvals (#110): operator-owned session/project tool and literal-prefix rules, CLI/TUI/Web grant choices and revocation. Fresh review fixed effective MCP/workspace identity and cancelled-grant boundaries; 122 Engine + 591 app units, shared runtime/API negative contracts, 1,271 Web tests and 243 production browser tests passed. Evidence: `evidence/pilot/2026-12-04-scoped-approval/VALIDATION.md`.
     - Remaining: durable whole-turn rollback (#111/#116).
   - [x] Focus the session title after the deliberate drawer close commits, so a busy browser cannot focus an inert pane; hover peeks retain their focus behavior.
+  - [x] Wait for the server-confirmed theme write before the hosted-API test reloads; optimistic paint alone is not persistence evidence.
   - [x] Apply the final transcript anchor correction even when a busy frame arrives after its deadline, while retaining immediate user gesture takeover; deterministic 350ms stalled-frame regression passes. Accessibility scans wait for nonempty route metadata.
   - [x] Keep same-session attachment previews mounted through terminal transcript reconciliation; deterministic delayed-message regression and browser-timed pagination layout fixtures.
   - [ ] Complete the experimental memory series with Web procedure review, combined regression validation and measured task-quality/cost fixtures; validate durable collaboration on real tasks when the configured provider is usable.

@@ -453,8 +453,17 @@ test.describe("real API product shell integration", () => {
       await page.goto("/settings/about");
       await expect(page.getByRole("heading", { name: "About" })).toBeVisible();
       await page.goto("/settings/general");
+      const themeSaved = page.waitForResponse(
+        (response) =>
+          response.request().method() === "PUT" &&
+          new URL(response.url()).pathname === "/api/product/preferences" &&
+          response.request().postDataJSON().theme === "dark",
+      );
       await page.getByRole("button", { name: "Dark", exact: true }).click();
       await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+      const themeResponse = await themeSaved;
+      expect(themeResponse.ok()).toBe(true);
+      expect((await themeResponse.json()).theme).toBe("dark");
       await page.reload();
       await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
 
