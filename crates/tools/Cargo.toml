@@ -12,6 +12,7 @@ futures.workspace = true
 globset.workspace = true
 icu_normalizer.workspace = true
 icu_casemap.workspace = true
+percent-encoding.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 rove-agents.workspace = true

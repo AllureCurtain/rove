@@ -61,6 +61,7 @@ keyring = "4.1.6"
 insta = "1"
 jsonschema = { version = "0.64.1", default-features = false }
 jsonschema-regex = "0.64.1"
+percent-encoding = "2.3.2"
 pretty_assertions = "1"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29", "unstable-rendered-line-info"] }
 regex = "1"

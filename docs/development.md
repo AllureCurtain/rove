@@ -240,3 +240,8 @@ Project command hooks are exercised by `cargo test -p rove-engine command_hooks 
 ## Next.js loopback proxy validation
 
 The development/production Next server may normalize its internal request URL to `localhost` even when the browser opens `127.0.0.1` or `[::1]`. The proxy validates the original Host as an exact loopback authority on the same listening port, then compares Origin to that authority. Forwarded headers cannot supply this authority. `pnpm exec vitest run lib/rove-api-proxy.test.ts` covers aliases, malformed authorities and same-site cross-origin requests. Real browser acceptance must use the actual Next host in addition to direct Request fixtures.
+## Web retrieval checks
+
+`TMPDIR=/private/tmp cargo test -p rove-tools web_fetch --lib` exercises hostile URLs, reserved/mixed DNS answers, credentials, response bounds, content validation and cancellation without public network requests. `cargo test -p rove-app-bootstrap web_fetch --lib` verifies trusted project files cannot broaden operator policy. Collaboration role tests cover write versus fetch capability separation. Loopback response fixtures test the response reader only; production transport still requires pinned public HTTPS. The OS resolver uses bounded blocking jobs whose permits survive cancellation, so a stalled OS lookup can delay shutdown, but cannot create unbounded resolver workers.
+
+The process-only variables `ROVE_WEB_FETCH_ENABLED` (default `true`) and `ROVE_WEB_FETCH_ALLOWED_HOSTS` (comma-separated exact hosts, default unrestricted public HTTPS) configure retrieval for all surfaces assembled from that configuration. No project-file override is accepted.

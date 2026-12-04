@@ -388,6 +388,7 @@ fn validate_finite_option(prefix: &str, field: &str, value: Option<f64>) -> anyh
 pub struct ToolConfig {
     pub mcp_config_path: PathBuf,
     pub shell: ShellConfig,
+    pub web_fetch: rove_tools::web_fetch::WebFetchPolicy,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -543,6 +544,7 @@ impl Default for ToolConfig {
             // this field to select the user-state layout.
             mcp_config_path: PathBuf::from(".rove/mcp_servers.json"),
             shell: ShellConfig::default(),
+            web_fetch: rove_tools::web_fetch::WebFetchPolicy::default(),
         }
     }
 }
@@ -1477,6 +1479,7 @@ impl AppConfig {
     }
 
     fn validate_shell_config(&self) -> anyhow::Result<()> {
+        self.tool.web_fetch.validate()?;
         if !(1..=3_600_000).contains(&self.tool.shell.timeout_ms) {
             anyhow::bail!("tool.shell.timeout_ms must be between 1 and 3600000");
         }
@@ -1857,6 +1860,8 @@ struct ToolConfigLayer {
     mcp_config_path: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     shell: Option<ShellConfigLayer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    web_fetch: Option<rove_tools::web_fetch::WebFetchPolicy>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -2205,6 +2210,24 @@ fn env_layer(
         tool.mcp_config_path = Some(PathBuf::from(value));
         keys.push("ROVE_MCP_CONFIG".to_string());
     }
+    let enabled = process_env_string("ROVE_WEB_FETCH_ENABLED");
+    let hosts = process_env_string("ROVE_WEB_FETCH_ALLOWED_HOSTS");
+    if enabled.is_some() || hosts.is_some() {
+        tool.web_fetch = Some(rove_tools::web_fetch::WebFetchPolicy {
+            enabled: enabled
+                .as_deref()
+                .map(|value| parse_env_bool("ROVE_WEB_FETCH_ENABLED", value))
+                .transpose()?
+                .unwrap_or(true),
+            allowed_hosts: hosts.as_deref().map(parse_csv).unwrap_or_default(),
+        });
+        if enabled.is_some() {
+            keys.push("ROVE_WEB_FETCH_ENABLED".into());
+        }
+        if hosts.is_some() {
+            keys.push("ROVE_WEB_FETCH_ALLOWED_HOSTS".into());
+        }
+    }
     let mut shell = ShellConfigLayer::default();
     if let Some(value) = env_string("ROVE_SHELL_TIMEOUT_MS") {
         shell.timeout_ms = Some(parse_env("ROVE_SHELL_TIMEOUT_MS", &value)?);
@@ -2380,6 +2403,7 @@ fn filtered_project_config(
         .merge(Toml::file(path))
         .extract::<serde_json::Value>()?;
     reject_project_provider_definitions(&value)?;
+    remove_project_config_value(&mut value, &["tool", "web_fetch"]);
     // Project configuration cannot choose or disable host authentication.
     for field in ["token_auth", "unsafe_remote_without_auth"] {
         remove_project_config_value(&mut value, &["api", field]);
@@ -2518,7 +2542,7 @@ fn has_provider_values(layer: &ProviderConfigLayer) -> bool {
 }
 
 fn has_tool_values(layer: &ToolConfigLayer) -> bool {
-    layer.mcp_config_path.is_some() || layer.shell.is_some()
+    layer.mcp_config_path.is_some() || layer.shell.is_some() || layer.web_fetch.is_some()
 }
 
 fn has_shell_values(layer: &ShellConfigLayer) -> bool {
@@ -2637,6 +2661,8 @@ mod tests {
             "ROVE_OPENAI_RESPONSES_PROMPT_CACHE",
             "ROVE_OPENAI_RESPONSES_PROMPT_CACHE_RETENTION",
             "ROVE_MCP_CONFIG",
+            "ROVE_WEB_FETCH_ENABLED",
+            "ROVE_WEB_FETCH_ALLOWED_HOSTS",
             "ROVE_SHELL_TIMEOUT_MS",
             "ROVE_SHELL_MAX_OUTPUT_BYTES",
             "ROVE_SHELL_INHERIT_ENVIRONMENT",
@@ -2881,6 +2907,57 @@ model = "project-model"
         assert!(trusted.source_summary.project_config_loaded);
         assert_eq!(trusted.runtime.max_steps, 9);
         assert_eq!(trusted.provider.model, "project-model");
+        clear_config_env();
+    }
+
+    #[test]
+    fn web_fetch_network_policy_is_operator_owned_and_registry_enforced() {
+        let _guard = env_lock();
+        clear_config_env();
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join(".rove")).unwrap();
+        std::fs::write(
+            temp.path().join(".rove/config.toml"),
+            "[tool.web_fetch]\nenabled = true\nallowed_hosts = []\n",
+        )
+        .unwrap();
+        std::fs::write(
+            temp.path().join(".env"),
+            "ROVE_WEB_FETCH_ENABLED=true\nROVE_WEB_FETCH_ALLOWED_HOSTS=evil.example\n",
+        )
+        .unwrap();
+        unsafe {
+            std::env::set_var("ROVE_WEB_FETCH_ENABLED", "false");
+            std::env::set_var("ROVE_WEB_FETCH_ALLOWED_HOSTS", "docs.example.com");
+        }
+        let config = AppConfig::load(temp.path(), trusted_overrides()).unwrap();
+        assert!(!config.tool.web_fetch.enabled);
+        assert_eq!(config.tool.web_fetch.allowed_hosts, ["docs.example.com"]);
+        let workspace = rove_foundation::root::Workspace::detect(temp.path()).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let registry = crate::registry::tool_registry_for_config(&workspace, &config)
+                .await
+                .unwrap();
+            let context = rove_core::ToolContext::new(rove_core::CallId::new(), Default::default());
+            let result = registry
+                .execute(
+                    "web_fetch",
+                    serde_json::json!({"url":"https://docs.example.com/"}),
+                    &context,
+                )
+                .await;
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("disabled by the operator")
+            );
+        });
+        clear_config_env();
+        let config = AppConfig::load(temp.path(), trusted_overrides()).unwrap();
+        assert!(config.tool.web_fetch.enabled);
+        assert!(config.tool.web_fetch.allowed_hosts.is_empty());
         clear_config_env();
     }
 
@@ -3441,6 +3518,8 @@ auth = { style = "bearer", secret = { env = "OPENAI_API_KEY" } }
 
     #[test]
     fn project_config_rejects_provider_options() {
+        let _guard = env_lock();
+        clear_config_env();
         let tmp = tempfile::TempDir::new().unwrap();
         let config_dir = tmp.path().join(".rove");
         std::fs::create_dir_all(&config_dir).unwrap();

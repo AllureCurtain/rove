@@ -24,5 +24,6 @@ pub mod search;
 pub mod shell;
 #[doc(hidden)]
 pub mod tool_input;
+pub mod web_fetch;
 
 pub use executor::Executor;
