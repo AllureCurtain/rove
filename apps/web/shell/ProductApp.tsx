@@ -95,6 +95,10 @@ import {
 } from "../chat/annotations";
 import { SettingsShell, selectedProfileIsRemote } from "../settings/SettingsShell";
 import { ProviderTrustPrompt } from "../settings/ProviderTrustPrompt";
+import {
+  parseRoveInternalLink,
+  type RoveInternalLink,
+} from "../product-v2/RichText";
 import { NotificationInbox } from "./toast/NotificationInbox";
 import { ToastProvider, useToast } from "./toast/ToastProvider";
 import { useBackgroundFailureToasts } from "./toast/use-background-failure-toasts";
@@ -1923,6 +1927,14 @@ function ServerProductApp({ draftStore }: {
     return true;
   }
 
+  function openInternalCitation(link: RoveInternalLink): void {
+    // Prepare the real resource tab without covering the response by opening a
+    // previously closed panel. Wiki & Knowledge source routes are wired here;
+    // Canvas routes follow in PR #187.
+    if (link.kind === "wiki") panel.openWikiPage(link.id, null, false);
+    else if (link.kind === "source") panel.openKnowledgeSource(link.id, null, false);
+  }
+
   if (server.bootState.status !== "ready") {
     return (
       <div className="product-root">
@@ -1947,7 +1959,19 @@ function ServerProductApp({ draftStore }: {
   }
 
   return (
-    <div className="product-root">
+    <div
+      className="product-root"
+      onClickCapture={(event) => {
+        const target = event.target;
+        const anchor = target instanceof Element
+          ? target.closest<HTMLAnchorElement>("a[href]")
+          : null;
+        const citation = parseRoveInternalLink(anchor?.getAttribute("href") ?? "");
+        if (!citation) return;
+        event.preventDefault();
+        openInternalCitation(citation);
+      }}
+    >
       {/* The page-level bar only exists outside the console: the boot and
           settings surfaces keep it, while the console itself is three columns
           whose chrome lives in the column headers (design §3.2). */}

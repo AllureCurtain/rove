@@ -8,7 +8,9 @@ import {
   defaultWorkPanelTabs,
   moveWorkPanelTab,
   openWorkPanelFileTab,
+  openWorkPanelKnowledgeSourceTab,
   openWorkPanelSubtaskTab,
+  openWorkPanelWikiPageTab,
   openWorkPanelTab,
   parseStoredWorkPanelTabs,
   replaceWorkPanelTab,
@@ -348,5 +350,57 @@ describe("workPanelTabStep", () => {
     expect(workPanelTabStep({ key: "Tab" }, 0, 3)).toBeNull();
     expect(workPanelTabStep({ key: "ArrowLeft" }, 0, 0)).toBeNull();
     expect(workPanelTabStep({ key: "ArrowLeft" }, -1, 3)).toBeNull();
+  });
+});
+
+describe("Knowledge work-panel resources", () => {
+  test("uses stable host-owned IDs and reuses resource tabs", () => {
+    let state = openWorkPanelWikiPageTab(defaultWorkPanelTabs(), "page-a");
+    state = openWorkPanelKnowledgeSourceTab(state, "source-a");
+    expect(state.tabs.map((tab) => tab.id)).toEqual([
+      "changes",
+      "wiki:page-a",
+      "source:source-a",
+    ]);
+    const reopened = openWorkPanelWikiPageTab(state, "page-a");
+    expect(reopened.tabs).toHaveLength(state.tabs.length);
+    expect(reopened.activeId).toBe("wiki:page-a");
+  });
+
+  test("round-trips resource identity and drops malformed resource tabs", () => {
+    let state = openWorkPanelWikiPageTab(defaultWorkPanelTabs(), "page-one");
+    state = openWorkPanelKnowledgeSourceTab(state, "source-one");
+    expect(parseStoredWorkPanelTabs(serializeWorkPanelTabs(state))).toEqual(state);
+    const malformed = JSON.stringify({
+      tabs: [
+        { kind: "wiki" },
+        { kind: "wiki", resourceId: "page-one" },
+        { kind: "knowledge_source" },
+        { kind: "knowledge_source", resourceId: "source-one" },
+      ],
+      activeId: "wiki:page-one",
+    });
+    expect(parseStoredWorkPanelTabs(malformed)).toEqual({
+      tabs: [
+        { id: "wiki:page-one", kind: "wiki", resourceId: "page-one" },
+        { id: "source:source-one", kind: "knowledge_source", resourceId: "source-one" },
+      ],
+      activeId: "wiki:page-one",
+    });
+  });
+
+  test("close and keyboard reorder preserve resource identity", () => {
+    let state = openWorkPanelWikiPageTab(defaultWorkPanelTabs(), "page-a");
+    state = openWorkPanelKnowledgeSourceTab(state, "source-a");
+    const moved = moveWorkPanelTab(state, "wiki:page-a", 2);
+    expect(moved.tabs.map((tab) => tab.id)).toEqual([
+      "changes",
+      "source:source-a",
+      "wiki:page-a",
+    ]);
+    expect(moved.activeId).toBe("source:source-a");
+    const closed = closeWorkPanelTab(moved, "source:source-a");
+    expect(closed.activeId).toBe("wiki:page-a");
+    expect(closed.tabs.some((tab) => tab.id === "source:source-a")).toBe(false);
   });
 });

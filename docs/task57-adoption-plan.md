@@ -1,6 +1,6 @@
 # Task 57 Selective Adoption Plan
 
-Status: Batch 1, 2, 3a, 3b (Storage + API + Web), 4a, 4b (API), 5a, 5b (Storage + API) complete; Web UI Batches 4b and 5b remaining.
+Status: Batch 1, 2, 3a, 3b, 4a, 4b, 5a, 5b (Storage + API) complete; Web UI Batch 5b remaining.
 
 ## Baseline & Review Findings
 
@@ -41,7 +41,7 @@ The five Task 57 submissions in `coding_task_57` were built against an earlier b
 
 - **Batch 4a (Done in `feature/task57-knowledge-store`)**: Ported `bolide`'s multi-workspace `crates/state/src/knowledge.rs` and `knowledge_store.rs` plus `StateIndex` migrations `007–009` (`workspace_knowledge_wiki`, `knowledge_pending_links`, `knowledge_watch_directories`) while keeping `main`'s runtime index queries and memory schema v8 intact.
 - **Batch 4b API & Scheduler (Done in `feature/task57-workbench-api`)**: Ported `bolide`'s `apps/api/src/product/{knowledge,knowledge_scheduler,knowledge_tools,knowledge_watch}.rs`, wired scheduler startup and terminal reconciliation, fixed `PUT /product/preferences` (`config.toml` profile upsert instead of `404`), fixed `product_session_execution_config` (`config.toml` `default_profile` fallback with `CAP_PROVIDER_CREDENTIALS` trust gate instead of `409`), and hooked `reconcile_knowledge_for_abandoned_session` into follow-up abandonment so KB jobs never stay stuck in `status: "running"`.
-- **Batch 4b Web (Remaining — Knowledge UI)**: Combine `bolide`'s Knowledge settings and inspector panes with `aecium`'s Chinese Wiki UI (`KnowledgeLibrary.tsx`, `wiki-links.ts`), fixing `bolide`'s mixed English labels and long-path right-edge clipping in the source list.
+- **Batch 4b Web (Done in `feature/task57-knowledge-web`)**: Ported `KnowledgeSettings.tsx`, `knowledge-settings-model.ts`, `ProjectTrustSettings.tsx` `selectionTouched` fix, `WikiPagePane.tsx`, `KnowledgeSourcePane.tsx`, `RichText` `rove:(wiki|source)/...` citation handling, `work-panel-tabs` / `RunInspector` resource tabs, full `zh-CN` / `en-US` copy, and fixed mixed English labels plus long-path right-edge clipping in `.knowledge-settings-source`.
 
 ### Batch 5 — Interactive Canvas & Diagram Preview
 

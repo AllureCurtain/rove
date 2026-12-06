@@ -41,6 +41,8 @@ import { ArtifactPanel } from "./ArtifactPanel";
 import { DiffPanel } from "./DiffPanel";
 import { FileViewerPane } from "./FileViewerPane";
 import { InspectorEmpty } from "./InspectorEmpty";
+import { KnowledgeSourcePane } from "./KnowledgeSourcePane";
+import { WikiPagePane } from "./WikiPagePane";
 import { MessageEvidence } from "./MessageEvidence";
 import { SessionAuthorizationPanel } from "./SessionAuthorizationPanel";
 import { FilesPanel } from "./FilesPanel";
@@ -66,7 +68,9 @@ import {
   defaultWorkPanelTabs,
   moveWorkPanelTab,
   openWorkPanelFileTab,
+  openWorkPanelKnowledgeSourceTab,
   openWorkPanelPreviewTab,
+  openWorkPanelWikiPageTab,
   openWorkPanelTab,
   replaceWorkPanelTab,
   workPanelTabStep,
@@ -209,6 +213,14 @@ export function RunInspector({
       setFallbackTabs((state) => openWorkPanelPreviewTab(state, path));
       setFallbackTarget({ kind: "preview", path });
     }
+  };
+  const openWikiPage = (pageId: string) => {
+    if (panel) panel.openWikiPage(pageId);
+    else setFallbackTabs((state) => openWorkPanelWikiPageTab(state, pageId));
+  };
+  const openKnowledgeSource = (sourceId: string) => {
+    if (panel) panel.openKnowledgeSource(sourceId);
+    else setFallbackTabs((state) => openWorkPanelKnowledgeSourceTab(state, sourceId));
   };
 
   const tabButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -565,6 +577,31 @@ export function RunInspector({
             icon={<GlobeIcon />}
             title={t("inspector.previewUnavailable")}
             body={t("inspector.previewNoWorkspace")}
+          />
+        );
+      case "wiki":
+        return workspaceId && tab.resourceId ? (
+          <WikiPagePane
+            workspaceId={workspaceId}
+            pageId={tab.resourceId}
+            onOpenPage={openWikiPage}
+            onOpenSource={openKnowledgeSource}
+          />
+        ) : (
+          <InspectorEmpty
+            icon={<FileTextIcon />}
+            title={t("inspector.wikiUnavailableTitle")}
+            body={t("inspector.wikiUnavailableBody")}
+          />
+        );
+      case "knowledge_source":
+        return workspaceId && tab.resourceId ? (
+          <KnowledgeSourcePane workspaceId={workspaceId} sourceId={tab.resourceId} />
+        ) : (
+          <InspectorEmpty
+            icon={<FileIcon />}
+            title={t("inspector.knowledgeSourceUnavailableTitle")}
+            body={t("inspector.knowledgeSourceUnavailableBody")}
           />
         );
       case "changes":
@@ -1099,6 +1136,10 @@ export function workPanelTabLabel(
       return t("inspector.tabSubagents");
     case "subtask":
       return tab.taskLabel ?? "子任务";
+    case "wiki":
+      return tab.resourceId ?? t("inspector.tabWiki");
+    case "knowledge_source":
+      return tab.resourceId ?? t("inspector.tabKnowledgeSource");
     case "status":
       return t("inspector.tabStatus");
   }
@@ -1113,10 +1154,12 @@ function workPanelTabIcon(kind: WorkPanelTabKind): ReactNode {
       return <ExclamationTriangleIcon aria-hidden="true" />;
     case "status":
       return <ActivityLogIcon aria-hidden="true" />;
-    case "files":
-      return <FileIcon aria-hidden="true" />;
     case "file":
+    case "wiki":
       return <FileTextIcon aria-hidden="true" />;
+    case "files":
+    case "knowledge_source":
+      return <FileIcon aria-hidden="true" />;
     case "preview":
       return <GlobeIcon aria-hidden="true" />;
     case "changes":
