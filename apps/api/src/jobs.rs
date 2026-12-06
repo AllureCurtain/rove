@@ -761,6 +761,7 @@ pub(crate) async fn prepare_generic_job_launch(
         attachment_storage: None,
         product_model_config: None,
         run_model_snapshot: None,
+        followup_control_id: None,
     });
     let engine = match assemble_job_engine(
         state,

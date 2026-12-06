@@ -291,6 +291,14 @@ pub(crate) async fn run_job_supervisor(
     };
 
     crate::collaboration::on_job_finished(&state, &record, &public_terminal, runtime_durable).await;
+    if let Err(error) = product::knowledge::reconcile_knowledge_terminal(&record).await {
+        tracing::warn!(
+            job_id = %record.job_id,
+            run_id = %record.run_id,
+            error = %error,
+            "Knowledge terminal reconciliation failed"
+        );
+    }
 
     // The turn boundary just wrote the durable directory facts (the session's
     // status/outcome and any successor claim), so wake the product event stream
@@ -1052,6 +1060,14 @@ pub(crate) async fn recover_job_supervisor_panic(
         tracing::warn!(job_id = %record.job_id, "product turn recovery panicked");
     }
     crate::collaboration::on_job_finished(state, record, &terminal, false).await;
+    if let Err(error) = product::knowledge::reconcile_knowledge_terminal(record).await {
+        tracing::warn!(
+            job_id = %record.job_id,
+            run_id = %record.run_id,
+            error = %error,
+            "Knowledge terminal reconciliation failed during supervisor recovery"
+        );
+    }
     state.notify_product_events();
     let terminal_published = {
         let status = record.status.lock().await;

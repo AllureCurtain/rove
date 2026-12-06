@@ -25,6 +25,13 @@ impl ApiError {
     }
 
     pub(crate) fn agent_engine_assembly(error: &anyhow::Error) -> Self {
+        if let Some(error) = error.downcast_ref::<Self>() {
+            return Self {
+                status: error.status,
+                code: error.code,
+                message: error.message.clone(),
+            };
+        }
         if let Some(error) = error.downcast_ref::<SelectorError>() {
             return Self {
                 status: StatusCode::BAD_REQUEST,
@@ -250,6 +257,14 @@ impl From<ProductStoreError> for ApiError {
         }
     }
 }
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ApiError {}
 
 impl axum::response::IntoResponse for ApiError {
     fn into_response(self) -> axum::response::Response {

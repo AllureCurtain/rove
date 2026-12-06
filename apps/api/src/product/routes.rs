@@ -1049,6 +1049,23 @@ pub(crate) async fn update_product_preferences(
     body: Result<Json<UpdateProductPreferencesRequest>, JsonRejection>,
 ) -> Result<Json<ProductPreferences>, ApiError> {
     let request = product_json(body)?;
+    if let Some(profile_id) = request
+        .provider_selection
+        .as_ref()
+        .and_then(|selection| selection.profile_id.as_ref())
+    {
+        let catalog = state.provider_catalog().await?;
+        let profile = super::provider_catalog::get(&catalog, profile_id)?;
+        state
+            .product_store()?
+            .upsert_provider_catalog_identity(
+                &profile.id,
+                &profile.label,
+                profile.provider_type,
+                &profile.catalog_revision,
+            )
+            .await?;
+    }
     let preferences = state.product_store()?.update_preferences(request).await?;
     state.notify_product_events();
     Ok(Json(preferences))
@@ -1219,9 +1236,9 @@ pub(crate) async fn create_product_session_message(
         false
     };
     let live = live_candidate.as_ref().filter(|_| live_is_active);
-    let service = super::message_adapter::service(store.clone());
-    let content = request.content.clone();
-    let attachments: Vec<rove_engine::conversation::MessageAttachmentRef> = request
+    // Preserve the neutral message domain's legacy validation/error codes even
+    // though the product-specific workbench intent needs a direct store write.
+    let attachment_refs: Vec<rove_engine::conversation::MessageAttachmentRef> = request
         .attachments
         .iter()
         .map(
@@ -1231,33 +1248,13 @@ pub(crate) async fn create_product_session_message(
             },
         )
         .collect();
-    let mutation = service
-        .send(
-            session_id.as_str(),
-            rove_engine::conversation::SendMessageCommand {
-                content,
-                idempotency_key: request.idempotency_key.clone(),
-                session_state: match live {
-                    Some(_) => rove_engine::conversation::SessionDeliveryState::Active,
-                    None => rove_engine::conversation::SessionDeliveryState::Idle,
-                },
-                target_run_id: live.map(|record| record.run_id),
-                attachments,
-            },
-        )
-        .await
+    rove_engine::conversation::validate_message_attachments(&attachment_refs)
         .map_err(super::message_adapter::map_domain_error)?;
-    let already_exists = mutation.replayed;
-    let message = store
-        .get_message(
-            &session_id,
-            &mutation
-                .message
-                .id
-                .parse()
-                .map_err(|_| ApiError::bad_request("invalid message id"))?,
-        )
-        .await?;
+    // Product-only Skill/knowledge intent is part of the message's durable
+    // identity. Call the ProductStore directly so that text, attachments and
+    // workbench context commit in one transaction; the neutral runtime message
+    // command deliberately has no product-specific payload to drop here.
+    let (message, already_exists) = store.create_message(&session_id, request).await?;
     if !already_exists && message.status == ProductMessageStatus::Queued {
         if let Some(record) = live {
             crate::queue_or_publish_product_control_event(

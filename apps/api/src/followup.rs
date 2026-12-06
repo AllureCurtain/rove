@@ -65,6 +65,18 @@ async fn reconcile_collaboration_start(state: &ApiState, session_id: &ProductSes
     }
 }
 
+async fn reconcile_knowledge_start(state: &ApiState, session_id: &ProductSessionId) {
+    if let Err(error) =
+        product::knowledge::reconcile_knowledge_for_abandoned_session(state, session_id).await
+    {
+        tracing::warn!(
+            product_session_id = %session_id,
+            error = %error,
+            "failed to reconcile unstarted Knowledge attempt after abandoned launch"
+        );
+    }
+}
+
 /// The exact user message and image blocks one queued follow-up contributes to
 /// the model request.
 ///
@@ -117,6 +129,8 @@ pub(crate) async fn compose_message_for_model(
 /// makes the loss visible — the session moves to `needs_attention` and the
 /// message keeps its reason until the user revokes or confirms it.
 pub(crate) async fn abandon_failed_followup_start(
+    state: &ApiState,
+    product_session_id: &ProductSessionId,
     store: &Arc<dyn ProductStore>,
     claim_id: &ProductTurnClaimId,
     control_id: &ProductControlId,
@@ -131,7 +145,10 @@ pub(crate) async fn abandon_failed_followup_start(
             phase = phase,
             "failed to abandon automatic follow-up turn: {error}"
         );
+        return;
     }
+    reconcile_knowledge_start(state, product_session_id).await;
+    state.notify_product_events();
 }
 
 /// Release a claimed successor whose start failed in a way a later attempt may
@@ -182,6 +199,7 @@ pub(crate) async fn requeue_failed_followup_start(
             return;
         }
         reconcile_collaboration_start(state, product_session_id).await;
+        reconcile_knowledge_start(state, product_session_id).await;
         state.notify_product_events();
         return;
     }

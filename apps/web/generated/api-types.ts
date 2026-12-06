@@ -897,6 +897,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/product/sessions/{session_id}/canvases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_product_session_canvases"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/product/sessions/{session_id}/compact": {
         parameters: {
             query?: never;
@@ -1169,6 +1185,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/product/sessions/{session_id}/skill-drafts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_product_skill_drafts"];
+        put?: never;
+        post: operations["create_product_skill_draft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/sessions/{session_id}/skill-snapshots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_product_skill_snapshots"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/sessions/{session_id}/skill-snapshots/{skill_ref}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_product_skill_snapshot"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/product/sessions/{session_id}/steers": {
         parameters: {
             query?: never;
@@ -1259,6 +1323,38 @@ export interface paths {
         get: operations["get_product_session_usage"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/skill-drafts/{skill_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_product_skill_draft"];
+        put: operations["update_product_skill_draft"];
+        post?: never;
+        delete: operations["delete_product_skill_draft"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/skill-drafts/{skill_id}/save": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["save_product_skill_draft"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1457,6 +1553,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/product/workspaces/{workspace_id}/canvases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_product_workspace_canvases"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/canvases/{canvas_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_product_canvas"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/canvases/{canvas_id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["export_product_canvas"];
+        put?: never;
+        post: operations["save_product_canvas_export"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/canvases/{canvas_id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_product_canvas_versions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/canvases/{canvas_id}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_product_canvas_version"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/product/workspaces/{workspace_id}/files": {
         parameters: {
             query?: never;
@@ -1530,6 +1706,294 @@ export interface paths {
         };
         get: operations["preview_workspace_file"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/knowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_knowledge_dashboard"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/knowledge/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_knowledge_jobs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/knowledge/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_knowledge_job"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/knowledge/jobs/{job_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["resume_knowledge_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/knowledge/navigation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["knowledge_navigation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/knowledge/pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_knowledge_pages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/knowledge/pages/{page_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_knowledge_page"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/knowledge/pages/{page_id}/links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_knowledge_page_links"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/knowledge/pages/{page_id}/path": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["move_knowledge_page"];
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/knowledge/process": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["process_knowledge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/knowledge/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["search_knowledge"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/knowledge/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_knowledge_settings"];
+        put: operations["set_knowledge_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/knowledge/sources/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["import_knowledge_source"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/knowledge/sources/linked": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["link_knowledge_source"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/knowledge/sources/{source_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_knowledge_source"];
+        put?: never;
+        post?: never;
+        delete: operations["delete_knowledge_source"];
+        options?: never;
+        head?: never;
+        patch: operations["update_knowledge_source"];
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/knowledge/sources/{source_id}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["replace_knowledge_source_content"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/knowledge/sources/{source_id}/raw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["download_knowledge_source"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/knowledge/watch-directories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_knowledge_watch_directories"];
+        put: operations["set_knowledge_watch_directories"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1628,6 +2092,70 @@ export interface paths {
         put?: never;
         post?: never;
         delete: operations["close_product_preview"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_product_skills"];
+        put?: never;
+        post: operations["create_product_skill"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/skills/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["import_product_skill"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/skills/{scope}/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_product_skill"];
+        put: operations["update_product_skill"];
+        post?: never;
+        delete: operations["delete_product_skill"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/workspaces/{workspace_id}/skills/{scope}/{name}/enabled": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["set_product_skill_enabled"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1890,6 +2418,135 @@ export interface components {
             /** Format: int32 */
             tool_failures: number;
         };
+        /** @description One whitelisted canvas block. `kind` selects the wire representation. */
+        CanvasBlock: {
+            delta?: string | null;
+            id: string;
+            /** @enum {string} */
+            kind: "metric";
+            label: string;
+            tone?: null | components["schemas"]["CanvasMetricTone"];
+            value: string;
+        } | {
+            columns: string[];
+            id: string;
+            /** @enum {string} */
+            kind: "comparison";
+            rows: components["schemas"]["CanvasComparisonRow"][];
+        } | {
+            chart_type: components["schemas"]["CanvasChartType"];
+            id: string;
+            /** @enum {string} */
+            kind: "chart";
+            labels: string[];
+            series: components["schemas"]["CanvasChartSeries"][];
+        } | {
+            entries: components["schemas"]["CanvasTimelineEntry"][];
+            id: string;
+            /** @enum {string} */
+            kind: "timeline";
+        } | {
+            evidence_ids?: string[];
+            id: string;
+            /** @enum {string} */
+            kind: "evidence_gallery";
+        } | {
+            format: components["schemas"]["CanvasTextFormat"];
+            id: string;
+            /** @enum {string} */
+            kind: "text";
+            text: string;
+        };
+        /** @description One named numeric chart series. */
+        CanvasChartSeries: {
+            name: string;
+            values: number[];
+        };
+        /**
+         * @description Supported chart geometries. Rendering is intentionally outside this module.
+         * @enum {string}
+         */
+        CanvasChartType: "bar" | "line";
+        /** @description One comparison row. Cell count must equal the parent block's column count. */
+        CanvasComparisonRow: {
+            cells: string[];
+        };
+        /** @description A complete canvas at one optimistic-concurrency version. */
+        CanvasDocument: {
+            blocks?: components["schemas"]["CanvasBlock"][];
+            evidence?: components["schemas"]["CanvasEvidence"][];
+            /** Format: int32 */
+            schema_version: number;
+            summary?: string | null;
+            title: string;
+            /** Format: int64 */
+            version: number;
+        };
+        /** @description A stable, opaque reference supporting a canvas without embedding a resource. */
+        CanvasEvidence: {
+            excerpt?: string | null;
+            id: string;
+            kind: components["schemas"]["CanvasEvidenceKind"];
+            label: string;
+            /** @description Opaque to the canvas. It is not a URL and is never dereferenced here. */
+            reference: string;
+        };
+        /**
+         * @description The resource namespaces a canvas evidence reference may name.
+         * @enum {string}
+         */
+        CanvasEvidenceKind: "wiki_page" | "knowledge_source" | "workspace_file" | "subtask";
+        /**
+         * @description Presentation-independent tone for a metric; no color is part of the contract.
+         * @enum {string}
+         */
+        CanvasMetricTone: "neutral" | "positive" | "negative" | "warning";
+        /** @description Current catalog metadata for one canvas. */
+        CanvasRecord: {
+            canvas_id: string;
+            created_at: string;
+            created_by_run_id?: string | null;
+            /** Format: int64 */
+            current_version: number;
+            product_session_id: string;
+            title: string;
+            updated_at: string;
+            workspace_id: string;
+        };
+        /**
+         * @description A full canvas snapshot together with its current catalog record.
+         *
+         *     `version.version` always equals `document.version`. When an older version is
+         *     selected, `canvas.current_version` still reports the latest stored version.
+         */
+        CanvasResponse: {
+            canvas: components["schemas"]["CanvasRecord"];
+            document: components["schemas"]["CanvasDocument"];
+            version: components["schemas"]["CanvasVersionMetadata"];
+        };
+        /**
+         * @description Text is either plain data or bounded markdown data, never an HTML field.
+         * @enum {string}
+         */
+        CanvasTextFormat: "plain" | "markdown";
+        /** @description One timeline item. Evidence IDs refer to the document's evidence collection. */
+        CanvasTimelineEntry: {
+            /** Format: date */
+            date: string;
+            description: string;
+            evidence_ids?: string[];
+            title: string;
+        };
+        /** @description Metadata for one immutable canvas snapshot. */
+        CanvasVersionMetadata: {
+            canvas_id: string;
+            change_summary: string;
+            created_at: string;
+            created_by_call_id?: string | null;
+            created_by_run_id?: string | null;
+            /** Format: int64 */
+            version: number;
+        };
         /** @enum {string} */
         CapabilityMutationClass: "read_only" | "mutating";
         CollaborationUsage: {
@@ -2140,6 +2797,15 @@ export interface components {
             product_session_id: components["schemas"]["ProductSessionId"];
             prompt: string;
             schedule: components["schemas"]["ProductTaskSchedule"];
+        };
+        DeleteKnowledgeSourceResponse: {
+            deleted: boolean;
+            source_id: string;
+            /**
+             * @description Always true for linked sources. Deletion only removes Knowledge metadata
+             *     and derived content; it never removes the workspace file.
+             */
+            workspace_file_preserved: boolean;
         };
         /**
          * @description Whether semantic plan ambiguity may invoke the model evaluator.
@@ -2514,6 +3180,177 @@ export interface components {
             /** Format: int64 */
             seq: number;
         };
+        KnowledgeDashboardResponse: {
+            groups: components["schemas"]["KnowledgeSourceGroupView"][];
+            jobs: components["schemas"]["WikiJobDetail"][];
+            navigation: components["schemas"]["WikiNavigationSection"][];
+            pages: components["schemas"]["KnowledgePageDescriptor"][];
+            partial: boolean;
+            settings: components["schemas"]["WorkspaceKnowledgeSettings"];
+            watch_directories: string[];
+            workspace_id: components["schemas"]["ProductWorkspaceId"];
+        };
+        KnowledgeDiscoveryIssue: {
+            code: string;
+            path?: string | null;
+            reason: string;
+            source_id?: string | null;
+        };
+        KnowledgeDiscoveryReport: {
+            changed_source_ids: string[];
+            deleted_source_ids: string[];
+            diagnostics: components["schemas"]["KnowledgeDiscoveryIssue"][];
+            new_source_ids: string[];
+        };
+        /** @enum {string} */
+        KnowledgeExtractionState: "pending" | "ready" | "error";
+        KnowledgeExtractionView: {
+            error_code?: string | null;
+            error_message?: string | null;
+            parser: string;
+            source_hash: string;
+            source_id: string;
+            /** Format: int64 */
+            source_revision: number;
+            status: components["schemas"]["KnowledgeExtractionState"];
+            text?: string | null;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        KnowledgeJobsResponse: {
+            has_more: boolean;
+            jobs: components["schemas"]["WikiJobDetail"][];
+        };
+        KnowledgeLinkWindow: {
+            backlinks: components["schemas"]["WikiBacklink"][];
+            backlinks_has_more: boolean;
+            next_backlink?: string | null;
+            next_outgoing?: string | null;
+            next_unresolved_outgoing?: string | null;
+            outgoing: components["schemas"]["WikiLink"][];
+            outgoing_has_more: boolean;
+            partial: boolean;
+            unresolved_outgoing: components["schemas"]["WikiLink"][];
+            unresolved_outgoing_has_more: boolean;
+        };
+        KnowledgeLinksResponse: {
+            links: components["schemas"]["KnowledgeLinkWindow"];
+            page_id: string;
+            page_key: string;
+        };
+        KnowledgeManifestItem: {
+            source_id: string;
+            /** Format: int64 */
+            source_revision: number;
+            source_sha256: string;
+        };
+        KnowledgeNavigationResponse: {
+            sections: components["schemas"]["WikiNavigationSection"][];
+        };
+        /**
+         * @description Body-free page metadata used by list, navigation, search, and tool results.
+         *     The Markdown body appears only in an explicit page read.
+         */
+        KnowledgePageDescriptor: {
+            key: string;
+            page_id: string;
+            path: string;
+            /** Format: int64 */
+            revision: number;
+            section: string;
+            source_ids: string[];
+            summary: string;
+            tags: string[];
+            title: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        KnowledgePageListEntry: {
+            backlinks: components["schemas"]["WikiBacklink"][];
+            links: components["schemas"]["KnowledgeLinkWindow"];
+            outgoing: components["schemas"]["WikiLink"][];
+            page: components["schemas"]["KnowledgePageDescriptor"];
+            unresolved_outgoing: components["schemas"]["WikiLink"][];
+        };
+        KnowledgePageResponse: {
+            backlinks: components["schemas"]["WikiBacklink"][];
+            links: components["schemas"]["KnowledgeLinkWindow"];
+            outgoing: components["schemas"]["WikiLink"][];
+            page: components["schemas"]["WikiPage"];
+            unresolved_outgoing: components["schemas"]["WikiLink"][];
+        };
+        KnowledgePagesResponse: {
+            has_more: boolean;
+            pages: components["schemas"]["KnowledgePageListEntry"][];
+        };
+        KnowledgeProcessResponse: {
+            attempt?: null | components["schemas"]["WikiJobAttempt"];
+            discovery: components["schemas"]["KnowledgeDiscoveryReport"];
+            job: components["schemas"]["WikiJobDetail"];
+            manifest: components["schemas"]["KnowledgeManifestItem"][];
+            manifest_sha256: string;
+            message_id?: null | components["schemas"]["ProductControlId"];
+            /**
+             * @description Item-local linked-file scan failures. They never imply deletion and never
+             *     prevent other readable dirty sources from creating a processing session.
+             */
+            scan_errors: components["schemas"]["KnowledgeScanIssue"][];
+            session?: null | components["schemas"]["KnowledgeSessionLink"];
+        };
+        KnowledgeScanIssue: {
+            code: string;
+            reason: string;
+            source_id: string;
+        };
+        KnowledgeSearchHit: {
+            page: components["schemas"]["KnowledgePageDescriptor"];
+            snippet: string;
+        };
+        KnowledgeSearchResponse: {
+            hits: components["schemas"]["KnowledgeSearchHit"][];
+            /** Format: int32 */
+            limit: number;
+        };
+        KnowledgeSessionLink: {
+            api_path: string;
+            session_id: components["schemas"]["ProductSessionId"];
+            title: string;
+        };
+        KnowledgeSourceDetailResponse: {
+            extraction?: null | components["schemas"]["KnowledgeExtractionView"];
+            source: components["schemas"]["KnowledgeSourceView"];
+        };
+        /** @description Stable diagnostics and the exact processing lineage for one failed source. */
+        KnowledgeSourceFailure: {
+            attempt_id?: string | null;
+            code: string;
+            item_id?: string | null;
+            job_id?: string | null;
+            reason: string;
+            run_id?: string | null;
+            session_id?: string | null;
+        };
+        KnowledgeSourceGroupView: {
+            group: components["schemas"]["WikiSourceGroup"];
+            sources: components["schemas"]["KnowledgeSourceView"][];
+        };
+        KnowledgeSourceView: {
+            dirty: boolean;
+            failure?: null | components["schemas"]["KnowledgeSourceFailure"];
+            source: components["schemas"]["WikiSource"];
+        };
+        KnowledgeWatchDirectoriesResponse: {
+            paths: string[];
+        };
+        LinkKnowledgeSourceRequest: {
+            display_name?: string | null;
+            group_name?: string | null;
+            /**
+             * @description Existing workspace-relative regular file. Absolute paths and traversal
+             *     are refused before any filesystem operation.
+             */
+            path: string;
+        };
         ListBenchRunsResponse: {
             runs: components["schemas"]["BenchRunSummary"][];
         };
@@ -2631,6 +3468,9 @@ export interface components {
             status: string;
             title: string;
             updated_at?: string | null;
+        };
+        MoveKnowledgePageRequest: {
+            path: string;
         };
         /**
          * @description The HTTP-visible onboarding body — the only Product payload that carries a
@@ -2853,6 +3693,13 @@ export interface components {
          * @enum {string}
          */
         ProcedureTrust: "builtin_trusted" | "workspace_trusted" | "user_installed" | "external_untrusted";
+        ProcessKnowledgeRequest: {
+            group_name?: string | null;
+            /** Format: int32 */
+            limit?: number | null;
+            /** @description Empty means every currently dirty source, optionally within `group_name`. */
+            source_ids?: string[];
+        };
         ProductAgentRuntimeInfo: {
             allow_remediation_procedures: boolean;
             /** Format: int32 */
@@ -2988,6 +3835,44 @@ export interface components {
              *     panel only claims to show recent history.
              */
             truncated: boolean;
+        };
+        ProductCanvasExportResponse: {
+            canvas_id: string;
+            change_summary: string;
+            /**
+             * Format: int64
+             * @description Durable workspace.file_op sequence for a save; a committed file remains
+             *     honestly reported if recording that derived directory fact failed.
+             */
+            event_seq?: number | null;
+            /** @description Escaped, self-contained HTML carried in JSON, never as product HTML. */
+            html: string;
+            /** @description Present only after the explicit save-to-workspace route succeeds. */
+            path?: string | null;
+            preview_content_type: string;
+            /**
+             * @description Pass this exact path to CreateProductPreviewRequest on the existing
+             *     isolated-origin preview endpoint. No product-origin HTML URL is issued.
+             */
+            preview_path?: string | null;
+            /** @description Safe download-style basename, independent of the workspace write path. */
+            suggested_filename: string;
+            title: string;
+            /** Format: int64 */
+            version: number;
+        };
+        ProductCanvasVersionsResponse: {
+            canvas_id: string;
+            /** Format: int64 */
+            current_version: number;
+            has_more: boolean;
+            next_cursor?: string | null;
+            versions: components["schemas"]["CanvasVersionMetadata"][];
+        };
+        ProductCanvasesResponse: {
+            canvases: components["schemas"]["CanvasRecord"][];
+            product_session_id?: null | components["schemas"]["ProductSessionId"];
+            workspace_id: components["schemas"]["ProductWorkspaceId"];
         };
         /** @enum {string} */
         ProductConnectionStatus: "connected";
@@ -4312,6 +5197,146 @@ export interface components {
             next_cursor?: string | null;
             sessions: components["schemas"]["ProductSession"][];
         };
+        /** @description Complete editable Skill source. The file service owns all physical paths. */
+        ProductSkillBundle: {
+            body: string;
+            description: string;
+            name: string;
+            references?: string[];
+            resources?: components["schemas"]["ProductSkillResourceInput"][];
+            tags?: string[];
+            title?: string | null;
+            version?: string | null;
+        };
+        ProductSkillDetail: {
+            body: string;
+            resources: components["schemas"]["ProductSkillResourceContent"][];
+            skill: components["schemas"]["ProductSkillView"];
+        };
+        ProductSkillDraftListResponse: {
+            drafts: components["schemas"]["ProductSkillDraftView"][];
+            has_more?: boolean;
+            next_cursor?: string | null;
+        };
+        ProductSkillDraftSaveRequest: {
+            enable?: boolean;
+            overwrite?: boolean;
+            scope: components["schemas"]["ProductSkillScope"];
+        };
+        ProductSkillDraftSaveResponse: {
+            draft: components["schemas"]["ProductSkillDraftView"];
+            skill: components["schemas"]["ProductSkillDetail"];
+        };
+        /**
+         * @description Draft body retains optional metadata in `resources_json` through a private
+         *     versioned envelope; old drafts containing a bare resource array remain readable.
+         */
+        ProductSkillDraftView: {
+            body: string;
+            created_at: string;
+            description: string;
+            id: string;
+            name: string;
+            references: string[];
+            resources: components["schemas"]["ProductSkillResourceInput"][];
+            session_id: components["schemas"]["ProductSessionId"];
+            status: components["schemas"]["SkillDraftStatus"];
+            tags: string[];
+            title?: string | null;
+            updated_at: string;
+            version?: string | null;
+            workspace_id: components["schemas"]["ProductWorkspaceId"];
+        };
+        ProductSkillEnableRequest: {
+            enabled: boolean;
+        };
+        ProductSkillListResponse: {
+            skills: components["schemas"]["ProductSkillView"][];
+            workspace_id: components["schemas"]["ProductWorkspaceId"];
+        };
+        ProductSkillResourceContent: {
+            content: string;
+            content_hash: string;
+            media_type?: string | null;
+            path: string;
+        };
+        /** @description One UTF-8 resource in a create/import/draft bundle. */
+        ProductSkillResourceInput: {
+            content: string;
+            media_type?: string | null;
+            path: string;
+        };
+        /** @description Resource descriptor returned without resource content in the initial run prompt. */
+        ProductSkillResourceMetadata: {
+            byte_length: number;
+            content_hash: string;
+            media_type?: string | null;
+            path: string;
+        };
+        /**
+         * @description Serializable scope used by management routes.
+         * @enum {string}
+         */
+        ProductSkillScope: "global" | "workspace";
+        ProductSkillSnapshotListResponse: {
+            next_cursor?: string | null;
+            session_id: components["schemas"]["ProductSessionId"];
+            snapshots: components["schemas"]["ProductSkillSnapshotSummary"][];
+        };
+        /** @description Historical metadata: attachment and actual load accounting, never body text. */
+        ProductSkillSnapshotSummary: {
+            attached_at: string;
+            binding_reason: string;
+            body_bytes: number;
+            content_hash: string;
+            /** Format: int64 */
+            load_count: number;
+            loaded_at?: string | null;
+            name: string;
+            resource_count: number;
+            run_id: string;
+            session_id: components["schemas"]["ProductSessionId"];
+            skill_ref: string;
+            source_label: string;
+            version: string;
+        };
+        /** @description Body-free metadata returned by list/detail routes. */
+        ProductSkillSummary: {
+            content_hash: string;
+            description: string;
+            eligible: boolean;
+            ineligibility_codes: string[];
+            name: string;
+            references: string[];
+            skill_ref: string;
+            source_path: string;
+            tags: string[];
+            title: string;
+            trust: string;
+            version: string;
+        };
+        /** @description One managed Skill and its current activation blockers. */
+        ProductSkillView: {
+            blocked_reason?: string | null;
+            enabled: boolean;
+            error?: string | null;
+            resources: components["schemas"]["ProductSkillResourceMetadata"][];
+            skill_ref: string;
+            summary?: null | components["schemas"]["ProductSkillSummary"];
+        };
+        /** @description Create/import/update JSON bundle. Physical paths are never accepted. */
+        ProductSkillWriteRequest: {
+            body: string;
+            description: string;
+            name: string;
+            overwrite?: boolean;
+            references?: string[];
+            resources?: components["schemas"]["ProductSkillResourceInput"][];
+            scope: components["schemas"]["ProductSkillScope"];
+            tags?: string[];
+            title?: string | null;
+            version?: string | null;
+        };
         /** @enum {string} */
         ProductStoreStatus: "ready" | "unavailable";
         /**
@@ -4904,12 +5929,27 @@ export interface components {
             /** @example done */
             status: string;
         };
+        SaveProductCanvasExportRequest: {
+            /**
+             * Format: int64
+             * @description Immutable version to save. Omit for the current version.
+             */
+            version?: number | null;
+        };
         /**
          * @description How sensitive an artifact's bytes are, which drives retention and whether a
          *     payload may be projected at all.
          * @enum {string}
          */
         Sensitivity: "normal" | "sensitive";
+        SetKnowledgeSettingsRequest: {
+            auto_enabled: boolean;
+            /** Format: int32 */
+            interval_seconds: number;
+        };
+        SetKnowledgeWatchDirectoriesRequest: {
+            paths: string[];
+        };
         /**
          * @description Whole-set replace for one session's tags.
          *
@@ -4927,6 +5967,24 @@ export interface components {
          * @enum {string}
          */
         SideEffect: "read_only" | "writes_workspace" | "writes_external_state" | "deletes_data" | "restarts_service" | "sends_notification";
+        /** @enum {string} */
+        SkillDraftStatus: "draft" | "saved";
+        SkillRunSnapshot: {
+            attached_at: string;
+            binding_reason: string;
+            body: string;
+            content_hash: string;
+            /** Format: int64 */
+            load_count: number;
+            loaded_at?: string | null;
+            name: string;
+            resources_json: string;
+            run_id: string;
+            session_id: components["schemas"]["ProductSessionId"];
+            skill_ref: string;
+            source_label: string;
+            version: string;
+        };
         StartBenchRunRequest: {
             profile?: string;
             suite: string;
@@ -5738,6 +6796,11 @@ export interface components {
             protocol: string;
             response_id?: string | null;
         };
+        UpdateKnowledgeSourceRequest: {
+            display_name?: string | null;
+            group_name?: string | null;
+            path?: string | null;
+        };
         UpdateProductMcpServerRequest: {
             args?: string[];
             command?: string | null;
@@ -5860,6 +6923,213 @@ export interface components {
             id: string;
             label: string;
         };
+        /** @description The incoming view of a [`WikiLink`]. */
+        WikiBacklink: {
+            source_key: string;
+            source_page_id: string;
+            target_key: string;
+        };
+        /**
+         * @description One batch of source-extraction work in a workspace.
+         *
+         *     Runtime session/run provenance belongs to individual batch attempts, not to
+         *     the batch as a whole, because a resumed batch can have several attempts.
+         */
+        WikiJob: {
+            /** Format: date-time */
+            created_at: string;
+            error_code?: string | null;
+            error_message?: string | null;
+            /** Format: date-time */
+            finished_at?: string | null;
+            /** Format: int64 */
+            finished_items: number;
+            job_id: string;
+            /** Format: date-time */
+            started_at?: string | null;
+            status: components["schemas"]["WikiJobStatus"];
+            /** Format: int64 */
+            total_items: number;
+            /** Format: date-time */
+            updated_at: string;
+            workspace_id: string;
+        };
+        /** @description One execution or resume attempt for an entire batch job. */
+        WikiJobAttempt: {
+            attempt_id: string;
+            /** Format: int32 */
+            attempt_number: number;
+            /** Format: date-time */
+            created_at: string;
+            error_code?: string | null;
+            error_message?: string | null;
+            /** Format: date-time */
+            finished_at?: string | null;
+            job_id: string;
+            run_id?: string | null;
+            session_id?: string | null;
+            /** Format: date-time */
+            started_at?: string | null;
+            status: components["schemas"]["WikiJobStatus"];
+        };
+        /** @description A batch job with all source items and batch-level execution attempts. */
+        WikiJobDetail: {
+            attempts: components["schemas"]["WikiJobAttempt"][];
+            items: components["schemas"]["WikiJobItem"][];
+            job: components["schemas"]["WikiJob"];
+        };
+        /** @description One source fingerprint pinned to a batch job. */
+        WikiJobItem: {
+            /** Format: int32 */
+            attempt_count: number;
+            /** Format: date-time */
+            created_at: string;
+            error_code?: string | null;
+            error_message?: string | null;
+            /** Format: date-time */
+            finished_at?: string | null;
+            item_id: string;
+            job_id: string;
+            source_hash: string;
+            source_id: string;
+            /** Format: int64 */
+            source_revision: number;
+            /** Format: date-time */
+            started_at?: string | null;
+            status: components["schemas"]["WikiJobStatus"];
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /**
+         * @description Shared lifecycle for batch extraction jobs, their items, and their attempts.
+         * @enum {string}
+         */
+        WikiJobStatus: "queued" | "running" | "done" | "failed" | "interrupted" | "cancelled" | "skipped";
+        /**
+         * @description A directed Wiki edge. Identity is `(source_key, target_key)`; `source_page_id`
+         *     is carried for catalog checks and backlink projection.
+         */
+        WikiLink: {
+            source_key: string;
+            source_page_id: string;
+            target_key: string;
+        };
+        /** @description One page in semantic navigation. */
+        WikiNavigationEntry: {
+            key: string;
+            page_id: string;
+            /** @description Current display location only; never used as navigation identity. */
+            path: string;
+            section: string;
+            summary: string;
+            tags: string[];
+            title: string;
+        };
+        /** @description A deterministic semantic section containing page entries. */
+        WikiNavigationSection: {
+            entries: components["schemas"]["WikiNavigationEntry"][];
+            name: string;
+        };
+        /**
+         * @description A durable Wiki page.
+         *
+         *     Both `page_id` and `key` are stable across path moves. `key` is the public,
+         *     linkable identity; `page_id` is the opaque catalog identity. Tags are flat
+         *     strings, and `metadata` is deliberately string-valued so persistence and
+         *     rendering remain deterministic without a schema-specific JSON convention.
+         */
+        WikiPage: {
+            body_markdown: string;
+            /** Format: date-time */
+            created_at: string;
+            key: string;
+            metadata: {
+                [key: string]: string;
+            };
+            page_id: string;
+            path: string;
+            /** Format: int64 */
+            revision: number;
+            section: string;
+            source_ids: string[];
+            summary: string;
+            tags: string[];
+            title: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /**
+         * @description Metadata and extraction progress for one workspace-local source.
+         *
+         *     `path` is workspace-relative and is display/provenance metadata, not page
+         *     identity. `current_*` describes the latest observed source revision;
+         *     `processed_*` describes the revision successfully or unsuccessfully handled
+         *     by the recorded parser. Neither is inferred from a page path.
+         */
+        WikiSource: {
+            /** Format: int64 */
+            byte_size: number;
+            /** Format: date-time */
+            created_at: string;
+            current_hash: string;
+            /** Format: int64 */
+            current_revision: number;
+            display_name: string;
+            error_code?: string | null;
+            error_message?: string | null;
+            format: components["schemas"]["WikiSourceFormat"];
+            group_name: string;
+            media_kind: components["schemas"]["WikiSourceMediaKind"];
+            parser: string;
+            path: string;
+            /** Format: date-time */
+            processed_at?: string | null;
+            processed_hash?: string | null;
+            /** Format: int64 */
+            processed_revision?: number | null;
+            /** @description Server-observed SHA-256, conventionally `sha256:` followed by hex. */
+            sha256: string;
+            source_id: string;
+            status: components["schemas"]["WikiSourceStatus"];
+            storage_kind: components["schemas"]["WikiSourceStorageKind"];
+            /** Format: date-time */
+            updated_at: string;
+            workspace_id: string;
+        };
+        /**
+         * @description The source's extracted representation, independent of its media container.
+         * @enum {string}
+         */
+        WikiSourceFormat: "markdown" | "plain_text" | "html" | "json" | "csv" | "tsv" | "pdf" | "binary";
+        /** @description A named collection of sources in one workspace. */
+        WikiSourceGroup: {
+            /** Format: date-time */
+            created_at: string;
+            display_name: string;
+            group_name: string;
+            /** Format: date-time */
+            updated_at: string;
+            workspace_id: string;
+        };
+        /**
+         * @description Broad source media kind used for extraction and presentation decisions.
+         * @enum {string}
+         */
+        WikiSourceMediaKind: "document" | "image" | "audio" | "video" | "archive" | "binary";
+        /**
+         * @description Lifecycle of a source and its extracted Wiki content.
+         * @enum {string}
+         */
+        WikiSourceStatus: "pending" | "extracting" | "ready" | "needs_attention" | "failed" | "interrupted" | "deleted";
+        /**
+         * @description Where the source's authoritative bytes live.
+         *
+         *     Managed sources are backed by workspace-state storage; linked sources refer
+         *     to an external file under the workspace boundary. Raw-read behavior must not
+         *     treat a linked source's path as proof that managed bytes exist.
+         * @enum {string}
+         */
+        WikiSourceStorageKind: "managed" | "linked";
         /**
          * @description Provider/protocol-bound call identity.  It is never used as a Runtime
          *     approval or artifact identity.
@@ -5875,6 +7145,17 @@ export interface components {
          * @enum {string}
          */
         WorkspaceKind: "folder" | "repo" | "task";
+        /**
+         * @description Scheduler-owned settings for one workspace. Missing rows use disabled
+         *     defaults rather than creating an implicit source or scheduling work.
+         */
+        WorkspaceKnowledgeSettings: {
+            auto_enabled: boolean;
+            /** Format: int32 */
+            interval_seconds: number;
+            last_scan_at?: string | null;
+            workspace_id: components["schemas"]["ProductWorkspaceId"];
+        };
     };
     responses: never;
     parameters: never;
@@ -10041,6 +11322,65 @@ export interface operations {
             };
         };
     };
+    list_product_session_canvases: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product session id */
+                session_id: components["schemas"]["ProductSessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Canvases owned by this exact product session */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductCanvasesResponse"];
+                };
+            };
+            /** @description Product session not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Canvas ownership binding is corrupt */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Canvas store operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
     compact_product_session: {
         parameters: {
             query?: never;
@@ -11262,6 +12602,114 @@ export interface operations {
             };
         };
     };
+    list_product_skill_drafts: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                session_id: components["schemas"]["ProductSessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Session-workspace Skill drafts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductSkillDraftListResponse"];
+                };
+            };
+        };
+    };
+    create_product_skill_draft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProductSkillBundle"];
+            };
+        };
+        responses: {
+            /** @description Validated session-bound Skill draft */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductSkillDraftView"];
+                };
+            };
+        };
+    };
+    list_product_skill_snapshots: {
+        parameters: {
+            query?: {
+                /** @description Restrict inspection to one actual runtime run. */
+                run_id?: string;
+                /** @description Opaque keyset cursor from a previous history page. */
+                cursor?: string;
+                /** @description Projected history page size, 1..=200; default 50. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                session_id: components["schemas"]["ProductSessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Bounded historical Skill attachment/load metadata */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductSkillSnapshotListResponse"];
+                };
+            };
+        };
+    };
+    get_product_skill_snapshot: {
+        parameters: {
+            query?: {
+                /** @description Restrict inspection to one actual runtime run. */
+                run_id?: string;
+                /** @description Opaque keyset cursor from a previous history page. */
+                cursor?: string;
+                /** @description Projected history page size, 1..=200; default 50. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                session_id: components["schemas"]["ProductSessionId"];
+                skill_ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Exact persisted Skill body/resources and load facts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillRunSnapshot"];
+                };
+            };
+        };
+    };
     create_product_session_steer: {
         parameters: {
             query?: never;
@@ -11652,6 +13100,92 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    get_product_skill_draft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Skill draft */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductSkillDraftView"];
+                };
+            };
+        };
+    };
+    update_product_skill_draft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProductSkillBundle"];
+            };
+        };
+        responses: {
+            /** @description Updated draft; activation remains separate */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductSkillDraftView"];
+                };
+            };
+        };
+    };
+    delete_product_skill_draft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Skill draft deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    save_product_skill_draft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProductSkillDraftSaveRequest"];
+            };
+        };
+        responses: {
+            /** @description Confirmed draft saved to managed files */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductSkillDraftSaveResponse"];
                 };
             };
         };
@@ -12117,6 +13651,411 @@ export interface operations {
             };
         };
     };
+    list_product_workspace_canvases: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Canvases owned by sessions in this workspace */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductCanvasesResponse"];
+                };
+            };
+            /** @description Workspace not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Canvas ownership binding is corrupt */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Canvas store operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    get_product_canvas: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+                /** @description Canvas id */
+                canvas_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current full Canvas document */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CanvasResponse"];
+                };
+            };
+            /** @description Canvas not found in this workspace */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Canvas store operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    export_product_canvas: {
+        parameters: {
+            query?: {
+                /** @description Immutable version to export. Omit for the current version. */
+                version?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+                /** @description Canvas id */
+                canvas_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Escaped self-contained HTML in JSON; no workspace write occurs */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductCanvasExportResponse"];
+                };
+            };
+            /** @description Invalid export version */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Canvas or version not found in this workspace */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Rendered Canvas exceeds the bounded export size */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Canvas store or export operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    save_product_canvas_export: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+                /** @description Canvas id */
+                canvas_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveProductCanvasExportRequest"];
+            };
+        };
+        responses: {
+            /** @description The exact immutable HTML report already existed; no write or event occurred */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductCanvasExportResponse"];
+                };
+            };
+            /** @description Immutable HTML snapshot explicitly saved under reports/ through the authorized workspace filesystem */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductCanvasExportResponse"];
+                };
+            };
+            /** @description Invalid export version or generated workspace path */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Canvas, version, or workspace not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Report already exists, project trust is revoked, or the path is not writable */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Rendered Canvas exceeds the bounded export size */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Canvas store, export, or workspace write failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    list_product_canvas_versions: {
+        parameters: {
+            query?: {
+                /** @description Opaque cursor from the previous page's `next_cursor`. */
+                cursor?: string;
+                /** @description Newest-first page size, 1..=100. Defaults to 50. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+                /** @description Canvas id */
+                canvas_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One bounded newest-first page of immutable Canvas version metadata */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductCanvasVersionsResponse"];
+                };
+            };
+            /** @description Invalid version cursor or page limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Canvas not found in this workspace */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Canvas store operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    get_product_canvas_version: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+                /** @description Canvas id */
+                canvas_id: string;
+                /** @description Exact positive immutable Canvas version */
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One exact full Canvas snapshot */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CanvasResponse"];
+                };
+            };
+            /** @description Version must be positive */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Canvas or version not found in this workspace */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Canvas store operation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description ProductStore is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
     list_workspace_files: {
         parameters: {
             query?: {
@@ -12465,6 +14404,943 @@ export interface operations {
             };
             /** @description ProductStore is unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    get_knowledge_dashboard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Bounded aggregate Knowledge dashboard */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeDashboardResponse"];
+                };
+            };
+            /** @description Workspace not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Knowledge storage failure */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    list_knowledge_jobs: {
+        parameters: {
+            query?: {
+                /** @description 1..=50, default 20 */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Bounded job details including source items and attempts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeJobsResponse"];
+                };
+            };
+        };
+    };
+    get_knowledge_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+                /** @description Knowledge processing job id */
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Job, all source items, and all session/run attempts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WikiJobDetail"];
+                };
+            };
+            /** @description Job not found in this workspace */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    resume_knowledge_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+                /** @description Interrupted, failed, cancelled, or not-yet-started job id */
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description New Product Session and new batch attempt containing only non-done items */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeProcessResponse"];
+                };
+            };
+            /** @description Job not found in this workspace */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Job is active or complete */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    knowledge_navigation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Bounded semantic navigation descriptors */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeNavigationResponse"];
+                };
+            };
+        };
+    };
+    list_knowledge_pages: {
+        parameters: {
+            query?: {
+                /** @description 1..=200, default 50 */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Bounded page descriptors and both link directions, without page bodies */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgePagesResponse"];
+                };
+            };
+            /** @description Invalid page limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    get_knowledge_page: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+                /** @description Stable page id */
+                page_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Explicit page body read with outgoing links and backlinks */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgePageResponse"];
+                };
+            };
+            /** @description Page not found in this workspace */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    get_knowledge_page_links: {
+        parameters: {
+            query?: {
+                /** @description Last target key from the prior resolved-outgoing page */
+                outgoing_after?: string;
+                /** @description Last target key from the prior unresolved-outgoing page */
+                unresolved_outgoing_after?: string;
+                /** @description Last source key from the prior backlink page */
+                backlinks_after?: string;
+                /** @description 1..=128 independently for each link direction */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+                /** @description Stable page id */
+                page_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One bounded graph window with independent continuation cursors and partial flags */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeLinksResponse"];
+                };
+            };
+            /** @description Invalid cursor or limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Page not found in this workspace */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    move_knowledge_page: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+                /** @description Stable page id */
+                page_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveKnowledgePageRequest"];
+            };
+        };
+        responses: {
+            /** @description Logical path moved while stable id, key, links, and backlinks remain unchanged */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgePageResponse"];
+                };
+            };
+            /** @description Unsafe logical path */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Page not found in this workspace */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Path belongs to another page */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    process_knowledge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProcessKnowledgeRequest"];
+            };
+        };
+        responses: {
+            /** @description Durable batch and visible Product Session accepted; an empty no-change batch has no session */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeProcessResponse"];
+                };
+            };
+            /** @description Invalid source selection */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Workspace or selected source not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description An active job already owns a selected source */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    search_knowledge: {
+        parameters: {
+            query: {
+                /** @description Bounded full-text phrase */
+                q?: string;
+                /** @description Repeated AND tag filters */
+                tags_all: string[];
+                /** @description Repeated OR tag filters */
+                tags_any: string[];
+                /** @description Repeated source id OR filters */
+                source: string[];
+                /** @description Repeated source group OR filters */
+                group: string[];
+                /** @description 1..=100, default 20 */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Bounded search descriptors and snippets, without page bodies */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeSearchResponse"];
+                };
+            };
+            /** @description Invalid query, filters, or limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    get_knowledge_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Workspace automatic processing settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceKnowledgeSettings"];
+                };
+            };
+        };
+    };
+    set_knowledge_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetKnowledgeSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description Automatic processing settings updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceKnowledgeSettings"];
+                };
+            };
+            /** @description Interval is outside 15..=86400 seconds */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Workspace not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    import_knowledge_source: {
+        parameters: {
+            query: {
+                /** @description Source filename used for local format detection */
+                filename: string;
+                /** @description Source group; defaults to default */
+                group_name?: string;
+                /** @description Optional display name */
+                display_name?: string;
+                /** @description Optional logical workspace-relative path */
+                path?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+            };
+            cookie?: never;
+        };
+        /** @description Raw source bytes; metadata travels in the bounded query string */
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Managed source imported */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeSourceView"];
+                };
+            };
+            /** @description Invalid source metadata */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Source path conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Source exceeds 32 MiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    link_knowledge_source: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinkKnowledgeSourceRequest"];
+            };
+        };
+        responses: {
+            /** @description Workspace file linked as a Knowledge source */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeSourceView"];
+                };
+            };
+            /** @description Unsafe path, invalid metadata, or unsupported file */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Workspace or file not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Source path conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    get_knowledge_source: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+                /** @description Knowledge source id */
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Source metadata and explicitly requested extracted text */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeSourceDetailResponse"];
+                };
+            };
+            /** @description Source not found in this workspace */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_knowledge_source: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+                /** @description Knowledge source id */
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Source soft-deleted without deleting a linked workspace file */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteKnowledgeSourceResponse"];
+                };
+            };
+            /** @description Source not found in this workspace */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    update_knowledge_source: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+                /** @description Knowledge source id */
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateKnowledgeSourceRequest"];
+            };
+        };
+        responses: {
+            /** @description Source group/display/logical path updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeSourceView"];
+                };
+            };
+            /** @description Invalid source update */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Source not found in this workspace */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Source update conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    replace_knowledge_source_content: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+                /** @description Knowledge source id */
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description Complete replacement source bytes */
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Managed source content replaced, or an identical-content no-op */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeSourceView"];
+                };
+            };
+            /** @description Invalid source id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Source not found in this workspace */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Linked or deleted source cannot be replaced */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Source exceeds 32 MiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    download_knowledge_source: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+                /** @description Knowledge source id */
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Original source bytes with a server-selected content type and attachment disposition */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Source not found in this workspace */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Managed source bytes are missing or corrupt */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    get_knowledge_watch_directories: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Explicit sorted watch-directory set; empty disables discovery */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeWatchDirectoriesResponse"];
+                };
+            };
+            /** @description Workspace not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    set_knowledge_watch_directories: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Product workspace id */
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetKnowledgeWatchDirectoriesRequest"];
+            };
+        };
+        responses: {
+            /** @description Whole watch set replaced transactionally; paths are sorted and deduplicated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeWatchDirectoriesResponse"];
+                };
+            };
+            /** @description Unsafe path, trailing separator, or more than 64 entries */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            /** @description Workspace not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12874,6 +15750,162 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    list_product_skills: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: components["schemas"]["ProductWorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Skill metadata and current blockers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductSkillListResponse"];
+                };
+            };
+        };
+    };
+    create_product_skill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProductSkillWriteRequest"];
+            };
+        };
+        responses: {
+            /** @description Skill created after complete validation */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductSkillDetail"];
+                };
+            };
+        };
+    };
+    import_product_skill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProductSkillWriteRequest"];
+            };
+        };
+        responses: {
+            /** @description Validated Skill JSON bundle imported */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductSkillDetail"];
+                };
+            };
+        };
+    };
+    get_product_skill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Exact Skill body and resources */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductSkillDetail"];
+                };
+            };
+        };
+    };
+    update_product_skill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProductSkillWriteRequest"];
+            };
+        };
+        responses: {
+            /** @description Skill updated; existing run snapshots are unchanged */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductSkillDetail"];
+                };
+            };
+        };
+    };
+    delete_product_skill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Skill package removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    set_product_skill_enabled: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProductSkillEnableRequest"];
+            };
+        };
+        responses: {
+            /** @description Explicit enablement state saved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductSkillView"];
                 };
             };
         };

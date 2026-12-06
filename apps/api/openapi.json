@@ -640,6 +640,477 @@
         ],
         "type": "object"
       },
+      "CanvasBlock": {
+        "description": "One whitelisted canvas block. `kind` selects the wire representation.",
+        "oneOf": [
+          {
+            "properties": {
+              "delta": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "metric"
+                ],
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "tone": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CanvasMetricTone"
+                  }
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "label",
+              "value",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "columns": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "comparison"
+                ],
+                "type": "string"
+              },
+              "rows": {
+                "items": {
+                  "$ref": "#/components/schemas/CanvasComparisonRow"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "columns",
+              "rows",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "chart_type": {
+                "$ref": "#/components/schemas/CanvasChartType"
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "chart"
+                ],
+                "type": "string"
+              },
+              "labels": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "series": {
+                "items": {
+                  "$ref": "#/components/schemas/CanvasChartSeries"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "chart_type",
+              "labels",
+              "series",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "entries": {
+                "items": {
+                  "$ref": "#/components/schemas/CanvasTimelineEntry"
+                },
+                "type": "array"
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "timeline"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "entries",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "evidence_ids": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "evidence_gallery"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "format": {
+                "$ref": "#/components/schemas/CanvasTextFormat"
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "text"
+                ],
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "format",
+              "text",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "CanvasChartSeries": {
+        "additionalProperties": false,
+        "description": "One named numeric chart series.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "values": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "values"
+        ],
+        "type": "object"
+      },
+      "CanvasChartType": {
+        "description": "Supported chart geometries. Rendering is intentionally outside this module.",
+        "enum": [
+          "bar",
+          "line"
+        ],
+        "type": "string"
+      },
+      "CanvasComparisonRow": {
+        "additionalProperties": false,
+        "description": "One comparison row. Cell count must equal the parent block's column count.",
+        "properties": {
+          "cells": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "cells"
+        ],
+        "type": "object"
+      },
+      "CanvasDocument": {
+        "additionalProperties": false,
+        "description": "A complete canvas at one optimistic-concurrency version.",
+        "properties": {
+          "blocks": {
+            "items": {
+              "$ref": "#/components/schemas/CanvasBlock"
+            },
+            "type": "array"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/CanvasEvidence"
+            },
+            "type": "array"
+          },
+          "schema_version": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "schema_version",
+          "version",
+          "title"
+        ],
+        "type": "object"
+      },
+      "CanvasEvidence": {
+        "additionalProperties": false,
+        "description": "A stable, opaque reference supporting a canvas without embedding a resource.",
+        "properties": {
+          "excerpt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CanvasEvidenceKind"
+          },
+          "label": {
+            "type": "string"
+          },
+          "reference": {
+            "description": "Opaque to the canvas. It is not a URL and is never dereferenced here.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "reference",
+          "label"
+        ],
+        "type": "object"
+      },
+      "CanvasEvidenceKind": {
+        "description": "The resource namespaces a canvas evidence reference may name.",
+        "enum": [
+          "wiki_page",
+          "knowledge_source",
+          "workspace_file",
+          "subtask"
+        ],
+        "type": "string"
+      },
+      "CanvasMetricTone": {
+        "description": "Presentation-independent tone for a metric; no color is part of the contract.",
+        "enum": [
+          "neutral",
+          "positive",
+          "negative",
+          "warning"
+        ],
+        "type": "string"
+      },
+      "CanvasRecord": {
+        "additionalProperties": false,
+        "description": "Current catalog metadata for one canvas.",
+        "properties": {
+          "canvas_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "created_by_run_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "current_version": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "product_session_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "canvas_id",
+          "workspace_id",
+          "product_session_id",
+          "title",
+          "current_version",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "CanvasResponse": {
+        "additionalProperties": false,
+        "description": "A full canvas snapshot together with its current catalog record.\n\n`version.version` always equals `document.version`. When an older version is\nselected, `canvas.current_version` still reports the latest stored version.",
+        "properties": {
+          "canvas": {
+            "$ref": "#/components/schemas/CanvasRecord"
+          },
+          "document": {
+            "$ref": "#/components/schemas/CanvasDocument"
+          },
+          "version": {
+            "$ref": "#/components/schemas/CanvasVersionMetadata"
+          }
+        },
+        "required": [
+          "canvas",
+          "version",
+          "document"
+        ],
+        "type": "object"
+      },
+      "CanvasTextFormat": {
+        "description": "Text is either plain data or bounded markdown data, never an HTML field.",
+        "enum": [
+          "plain",
+          "markdown"
+        ],
+        "type": "string"
+      },
+      "CanvasTimelineEntry": {
+        "additionalProperties": false,
+        "description": "One timeline item. Evidence IDs refer to the document's evidence collection.",
+        "properties": {
+          "date": {
+            "format": "date",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "evidence_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "title",
+          "description"
+        ],
+        "type": "object"
+      },
+      "CanvasVersionMetadata": {
+        "additionalProperties": false,
+        "description": "Metadata for one immutable canvas snapshot.",
+        "properties": {
+          "canvas_id": {
+            "type": "string"
+          },
+          "change_summary": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "created_by_call_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_by_run_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "canvas_id",
+          "version",
+          "change_summary",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "CapabilityMutationClass": {
         "enum": [
           "read_only",
@@ -1375,6 +1846,26 @@
         ],
         "type": "object"
       },
+      "DeleteKnowledgeSourceResponse": {
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "workspace_file_preserved": {
+            "description": "Always true for linked sources. Deletion only removes Knowledge metadata\nand derived content; it never removes the workspace file.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "source_id",
+          "deleted",
+          "workspace_file_preserved"
+        ],
+        "type": "object"
+      },
       "EvaluatorMode": {
         "description": "Whether semantic plan ambiguity may invoke the model evaluator.",
         "enum": [
@@ -2054,6 +2545,749 @@
         ],
         "type": "object"
       },
+      "KnowledgeDashboardResponse": {
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeSourceGroupView"
+            },
+            "type": "array"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/WikiJobDetail"
+            },
+            "type": "array"
+          },
+          "navigation": {
+            "items": {
+              "$ref": "#/components/schemas/WikiNavigationSection"
+            },
+            "type": "array"
+          },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/KnowledgePageDescriptor"
+            },
+            "type": "array"
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/WorkspaceKnowledgeSettings"
+          },
+          "watch_directories": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "workspace_id": {
+            "$ref": "#/components/schemas/ProductWorkspaceId"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "groups",
+          "pages",
+          "navigation",
+          "jobs",
+          "settings",
+          "watch_directories",
+          "partial"
+        ],
+        "type": "object"
+      },
+      "KnowledgeDiscoveryIssue": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "KnowledgeDiscoveryReport": {
+        "properties": {
+          "changed_source_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "deleted_source_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeDiscoveryIssue"
+            },
+            "type": "array"
+          },
+          "new_source_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "new_source_ids",
+          "changed_source_ids",
+          "deleted_source_ids",
+          "diagnostics"
+        ],
+        "type": "object"
+      },
+      "KnowledgeExtractionState": {
+        "enum": [
+          "pending",
+          "ready",
+          "error"
+        ],
+        "type": "string"
+      },
+      "KnowledgeExtractionView": {
+        "properties": {
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parser": {
+            "type": "string"
+          },
+          "source_hash": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "source_revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/KnowledgeExtractionState"
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "source_hash",
+          "source_revision",
+          "status",
+          "parser",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "KnowledgeJobsResponse": {
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/WikiJobDetail"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "jobs",
+          "has_more"
+        ],
+        "type": "object"
+      },
+      "KnowledgeLinkWindow": {
+        "properties": {
+          "backlinks": {
+            "items": {
+              "$ref": "#/components/schemas/WikiBacklink"
+            },
+            "type": "array"
+          },
+          "backlinks_has_more": {
+            "type": "boolean"
+          },
+          "next_backlink": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_outgoing": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_unresolved_outgoing": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outgoing": {
+            "items": {
+              "$ref": "#/components/schemas/WikiLink"
+            },
+            "type": "array"
+          },
+          "outgoing_has_more": {
+            "type": "boolean"
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "unresolved_outgoing": {
+            "items": {
+              "$ref": "#/components/schemas/WikiLink"
+            },
+            "type": "array"
+          },
+          "unresolved_outgoing_has_more": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "outgoing",
+          "unresolved_outgoing",
+          "backlinks",
+          "outgoing_has_more",
+          "unresolved_outgoing_has_more",
+          "backlinks_has_more",
+          "partial"
+        ],
+        "type": "object"
+      },
+      "KnowledgeLinksResponse": {
+        "properties": {
+          "links": {
+            "$ref": "#/components/schemas/KnowledgeLinkWindow"
+          },
+          "page_id": {
+            "type": "string"
+          },
+          "page_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "page_id",
+          "page_key",
+          "links"
+        ],
+        "type": "object"
+      },
+      "KnowledgeManifestItem": {
+        "properties": {
+          "source_id": {
+            "type": "string"
+          },
+          "source_revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "source_sha256": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "source_revision",
+          "source_sha256"
+        ],
+        "type": "object"
+      },
+      "KnowledgeNavigationResponse": {
+        "properties": {
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/WikiNavigationSection"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sections"
+        ],
+        "type": "object"
+      },
+      "KnowledgePageDescriptor": {
+        "description": "Body-free page metadata used by list, navigation, search, and tool results.\nThe Markdown body appears only in an explicit page read.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "page_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "section": {
+            "type": "string"
+          },
+          "source_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "page_id",
+          "key",
+          "title",
+          "summary",
+          "path",
+          "tags",
+          "source_ids",
+          "section",
+          "revision",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "KnowledgePageListEntry": {
+        "properties": {
+          "backlinks": {
+            "items": {
+              "$ref": "#/components/schemas/WikiBacklink"
+            },
+            "type": "array"
+          },
+          "links": {
+            "$ref": "#/components/schemas/KnowledgeLinkWindow"
+          },
+          "outgoing": {
+            "items": {
+              "$ref": "#/components/schemas/WikiLink"
+            },
+            "type": "array"
+          },
+          "page": {
+            "$ref": "#/components/schemas/KnowledgePageDescriptor"
+          },
+          "unresolved_outgoing": {
+            "items": {
+              "$ref": "#/components/schemas/WikiLink"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "page",
+          "outgoing",
+          "unresolved_outgoing",
+          "backlinks",
+          "links"
+        ],
+        "type": "object"
+      },
+      "KnowledgePageResponse": {
+        "properties": {
+          "backlinks": {
+            "items": {
+              "$ref": "#/components/schemas/WikiBacklink"
+            },
+            "type": "array"
+          },
+          "links": {
+            "$ref": "#/components/schemas/KnowledgeLinkWindow"
+          },
+          "outgoing": {
+            "items": {
+              "$ref": "#/components/schemas/WikiLink"
+            },
+            "type": "array"
+          },
+          "page": {
+            "$ref": "#/components/schemas/WikiPage"
+          },
+          "unresolved_outgoing": {
+            "items": {
+              "$ref": "#/components/schemas/WikiLink"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "page",
+          "outgoing",
+          "unresolved_outgoing",
+          "backlinks",
+          "links"
+        ],
+        "type": "object"
+      },
+      "KnowledgePagesResponse": {
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/KnowledgePageListEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "pages",
+          "has_more"
+        ],
+        "type": "object"
+      },
+      "KnowledgeProcessResponse": {
+        "properties": {
+          "attempt": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/WikiJobAttempt"
+              }
+            ]
+          },
+          "discovery": {
+            "$ref": "#/components/schemas/KnowledgeDiscoveryReport"
+          },
+          "job": {
+            "$ref": "#/components/schemas/WikiJobDetail"
+          },
+          "manifest": {
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeManifestItem"
+            },
+            "type": "array"
+          },
+          "manifest_sha256": {
+            "type": "string"
+          },
+          "message_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProductControlId"
+              }
+            ]
+          },
+          "scan_errors": {
+            "description": "Item-local linked-file scan failures. They never imply deletion and never\nprevent other readable dirty sources from creating a processing session.",
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeScanIssue"
+            },
+            "type": "array"
+          },
+          "session": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KnowledgeSessionLink"
+              }
+            ]
+          }
+        },
+        "required": [
+          "job",
+          "manifest",
+          "manifest_sha256",
+          "scan_errors",
+          "discovery"
+        ],
+        "type": "object"
+      },
+      "KnowledgeScanIssue": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "code",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "KnowledgeSearchHit": {
+        "properties": {
+          "page": {
+            "$ref": "#/components/schemas/KnowledgePageDescriptor"
+          },
+          "snippet": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "page",
+          "snippet"
+        ],
+        "type": "object"
+      },
+      "KnowledgeSearchResponse": {
+        "properties": {
+          "hits": {
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeSearchHit"
+            },
+            "type": "array"
+          },
+          "limit": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "hits",
+          "limit"
+        ],
+        "type": "object"
+      },
+      "KnowledgeSessionLink": {
+        "properties": {
+          "api_path": {
+            "type": "string"
+          },
+          "session_id": {
+            "$ref": "#/components/schemas/ProductSessionId"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "title",
+          "api_path"
+        ],
+        "type": "object"
+      },
+      "KnowledgeSourceDetailResponse": {
+        "properties": {
+          "extraction": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KnowledgeExtractionView"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/KnowledgeSourceView"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "type": "object"
+      },
+      "KnowledgeSourceFailure": {
+        "description": "Stable diagnostics and the exact processing lineage for one failed source.",
+        "properties": {
+          "attempt_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "type": "string"
+          },
+          "item_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "job_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "KnowledgeSourceGroupView": {
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/WikiSourceGroup"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeSourceView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "group",
+          "sources"
+        ],
+        "type": "object"
+      },
+      "KnowledgeSourceView": {
+        "properties": {
+          "dirty": {
+            "type": "boolean"
+          },
+          "failure": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KnowledgeSourceFailure"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/WikiSource"
+          }
+        },
+        "required": [
+          "source",
+          "dirty"
+        ],
+        "type": "object"
+      },
+      "KnowledgeWatchDirectoriesResponse": {
+        "properties": {
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "type": "object"
+      },
+      "LinkKnowledgeSourceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "Existing workspace-relative regular file. Absolute paths and traversal\nare refused before any filesystem operation.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
       "ListBenchRunsResponse": {
         "properties": {
           "runs": {
@@ -2571,6 +3805,18 @@
           "source_kind",
           "confidence",
           "description"
+        ],
+        "type": "object"
+      },
+      "MoveKnowledgePageRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
         ],
         "type": "object"
       },
@@ -3186,6 +4432,33 @@
         ],
         "type": "string"
       },
+      "ProcessKnowledgeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "group_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "source_ids": {
+            "description": "Empty means every currently dirty source, optionally within `group_name`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "ProductAgentRuntimeInfo": {
         "properties": {
           "allow_remediation_procedures": {
@@ -3587,6 +4860,129 @@
           "session_id",
           "authorizations",
           "truncated"
+        ],
+        "type": "object"
+      },
+      "ProductCanvasExportResponse": {
+        "properties": {
+          "canvas_id": {
+            "type": "string"
+          },
+          "change_summary": {
+            "type": "string"
+          },
+          "event_seq": {
+            "description": "Durable workspace.file_op sequence for a save; a committed file remains\nhonestly reported if recording that derived directory fact failed.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "html": {
+            "description": "Escaped, self-contained HTML carried in JSON, never as product HTML.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Present only after the explicit save-to-workspace route succeeds.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preview_content_type": {
+            "type": "string"
+          },
+          "preview_path": {
+            "description": "Pass this exact path to CreateProductPreviewRequest on the existing\nisolated-origin preview endpoint. No product-origin HTML URL is issued.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "suggested_filename": {
+            "description": "Safe download-style basename, independent of the workspace write path.",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "canvas_id",
+          "version",
+          "title",
+          "change_summary",
+          "suggested_filename",
+          "html",
+          "preview_content_type"
+        ],
+        "type": "object"
+      },
+      "ProductCanvasVersionsResponse": {
+        "properties": {
+          "canvas_id": {
+            "type": "string"
+          },
+          "current_version": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/CanvasVersionMetadata"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "canvas_id",
+          "current_version",
+          "versions",
+          "has_more"
+        ],
+        "type": "object"
+      },
+      "ProductCanvasesResponse": {
+        "properties": {
+          "canvases": {
+            "items": {
+              "$ref": "#/components/schemas/CanvasRecord"
+            },
+            "type": "array"
+          },
+          "product_session_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProductSessionId"
+              }
+            ]
+          },
+          "workspace_id": {
+            "$ref": "#/components/schemas/ProductWorkspaceId"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "canvases"
         ],
         "type": "object"
       },
@@ -7558,6 +8954,583 @@
         ],
         "type": "object"
       },
+      "ProductSkillBundle": {
+        "additionalProperties": false,
+        "description": "Complete editable Skill source. The file service owns all physical paths.",
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "references": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/components/schemas/ProductSkillResourceInput"
+            },
+            "type": "array"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "body"
+        ],
+        "type": "object"
+      },
+      "ProductSkillDetail": {
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/components/schemas/ProductSkillResourceContent"
+            },
+            "type": "array"
+          },
+          "skill": {
+            "$ref": "#/components/schemas/ProductSkillView"
+          }
+        },
+        "required": [
+          "skill",
+          "body",
+          "resources"
+        ],
+        "type": "object"
+      },
+      "ProductSkillDraftListResponse": {
+        "properties": {
+          "drafts": {
+            "items": {
+              "$ref": "#/components/schemas/ProductSkillDraftView"
+            },
+            "type": "array"
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "drafts"
+        ],
+        "type": "object"
+      },
+      "ProductSkillDraftSaveRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "enable": {
+            "type": "boolean"
+          },
+          "overwrite": {
+            "type": "boolean"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ProductSkillScope"
+          }
+        },
+        "required": [
+          "scope"
+        ],
+        "type": "object"
+      },
+      "ProductSkillDraftSaveResponse": {
+        "properties": {
+          "draft": {
+            "$ref": "#/components/schemas/ProductSkillDraftView"
+          },
+          "skill": {
+            "$ref": "#/components/schemas/ProductSkillDetail"
+          }
+        },
+        "required": [
+          "draft",
+          "skill"
+        ],
+        "type": "object"
+      },
+      "ProductSkillDraftView": {
+        "description": "Draft body retains optional metadata in `resources_json` through a private\nversioned envelope; old drafts containing a bare resource array remain readable.",
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "references": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/components/schemas/ProductSkillResourceInput"
+            },
+            "type": "array"
+          },
+          "session_id": {
+            "$ref": "#/components/schemas/ProductSessionId"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SkillDraftStatus"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "$ref": "#/components/schemas/ProductWorkspaceId"
+          }
+        },
+        "required": [
+          "id",
+          "workspace_id",
+          "session_id",
+          "name",
+          "description",
+          "tags",
+          "references",
+          "body",
+          "resources",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "ProductSkillEnableRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "ProductSkillListResponse": {
+        "properties": {
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/ProductSkillView"
+            },
+            "type": "array"
+          },
+          "workspace_id": {
+            "$ref": "#/components/schemas/ProductWorkspaceId"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "skills"
+        ],
+        "type": "object"
+      },
+      "ProductSkillResourceContent": {
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "content_hash": {
+            "type": "string"
+          },
+          "media_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "content",
+          "content_hash"
+        ],
+        "type": "object"
+      },
+      "ProductSkillResourceInput": {
+        "additionalProperties": false,
+        "description": "One UTF-8 resource in a create/import/draft bundle.",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "media_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "content"
+        ],
+        "type": "object"
+      },
+      "ProductSkillResourceMetadata": {
+        "description": "Resource descriptor returned without resource content in the initial run prompt.",
+        "properties": {
+          "byte_length": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "content_hash": {
+            "type": "string"
+          },
+          "media_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "byte_length",
+          "content_hash"
+        ],
+        "type": "object"
+      },
+      "ProductSkillScope": {
+        "description": "Serializable scope used by management routes.",
+        "enum": [
+          "global",
+          "workspace"
+        ],
+        "type": "string"
+      },
+      "ProductSkillSnapshotListResponse": {
+        "properties": {
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "$ref": "#/components/schemas/ProductSessionId"
+          },
+          "snapshots": {
+            "items": {
+              "$ref": "#/components/schemas/ProductSkillSnapshotSummary"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "session_id",
+          "snapshots"
+        ],
+        "type": "object"
+      },
+      "ProductSkillSnapshotSummary": {
+        "description": "Historical metadata: attachment and actual load accounting, never body text.",
+        "properties": {
+          "attached_at": {
+            "type": "string"
+          },
+          "binding_reason": {
+            "type": "string"
+          },
+          "body_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "content_hash": {
+            "type": "string"
+          },
+          "load_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "loaded_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "resource_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "$ref": "#/components/schemas/ProductSessionId"
+          },
+          "skill_ref": {
+            "type": "string"
+          },
+          "source_label": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "session_id",
+          "skill_ref",
+          "name",
+          "version",
+          "content_hash",
+          "source_label",
+          "binding_reason",
+          "attached_at",
+          "load_count",
+          "body_bytes",
+          "resource_count"
+        ],
+        "type": "object"
+      },
+      "ProductSkillSummary": {
+        "description": "Body-free metadata returned by list/detail routes.",
+        "properties": {
+          "content_hash": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "eligible": {
+            "type": "boolean"
+          },
+          "ineligibility_codes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "references": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "skill_ref": {
+            "type": "string"
+          },
+          "source_path": {
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "trust": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "skill_ref",
+          "name",
+          "description",
+          "version",
+          "title",
+          "trust",
+          "source_path",
+          "content_hash",
+          "tags",
+          "references",
+          "eligible",
+          "ineligibility_codes"
+        ],
+        "type": "object"
+      },
+      "ProductSkillView": {
+        "description": "One managed Skill and its current activation blockers.",
+        "properties": {
+          "blocked_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/components/schemas/ProductSkillResourceMetadata"
+            },
+            "type": "array"
+          },
+          "skill_ref": {
+            "type": "string"
+          },
+          "summary": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProductSkillSummary"
+              }
+            ]
+          }
+        },
+        "required": [
+          "skill_ref",
+          "resources",
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "ProductSkillWriteRequest": {
+        "additionalProperties": false,
+        "description": "Create/import/update JSON bundle. Physical paths are never accepted.",
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "overwrite": {
+            "type": "boolean"
+          },
+          "references": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/components/schemas/ProductSkillResourceInput"
+            },
+            "type": "array"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ProductSkillScope"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "scope",
+          "name",
+          "description",
+          "body"
+        ],
+        "type": "object"
+      },
       "ProductStoreStatus": {
         "enum": [
           "ready",
@@ -9330,6 +11303,21 @@
         ],
         "type": "object"
       },
+      "SaveProductCanvasExportRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "description": "Immutable version to save. Omit for the current version.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "Sensitivity": {
         "description": "How sensitive an artifact's bytes are, which drives retention and whether a\npayload may be projected at all.",
         "enum": [
@@ -9337,6 +11325,39 @@
           "sensitive"
         ],
         "type": "string"
+      },
+      "SetKnowledgeSettingsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_enabled": {
+            "type": "boolean"
+          },
+          "interval_seconds": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "auto_enabled",
+          "interval_seconds"
+        ],
+        "type": "object"
+      },
+      "SetKnowledgeWatchDirectoriesRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "type": "object"
       },
       "SetProductSessionTagsRequest": {
         "additionalProperties": false,
@@ -9365,6 +11386,76 @@
           "sends_notification"
         ],
         "type": "string"
+      },
+      "SkillDraftStatus": {
+        "enum": [
+          "draft",
+          "saved"
+        ],
+        "type": "string"
+      },
+      "SkillRunSnapshot": {
+        "properties": {
+          "attached_at": {
+            "type": "string"
+          },
+          "binding_reason": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "content_hash": {
+            "type": "string"
+          },
+          "load_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "loaded_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "resources_json": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "$ref": "#/components/schemas/ProductSessionId"
+          },
+          "skill_ref": {
+            "type": "string"
+          },
+          "source_label": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "session_id",
+          "skill_ref",
+          "name",
+          "version",
+          "content_hash",
+          "source_label",
+          "binding_reason",
+          "body",
+          "resources_json",
+          "attached_at",
+          "load_count"
+        ],
+        "type": "object"
       },
       "StartBenchRunRequest": {
         "properties": {
@@ -12435,6 +14526,30 @@
         ],
         "type": "object"
       },
+      "UpdateKnowledgeSourceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "UpdateProductMcpServerRequest": {
         "additionalProperties": false,
         "properties": {
@@ -12884,6 +14999,622 @@
         ],
         "type": "object"
       },
+      "WikiBacklink": {
+        "description": "The incoming view of a [`WikiLink`].",
+        "properties": {
+          "source_key": {
+            "type": "string"
+          },
+          "source_page_id": {
+            "type": "string"
+          },
+          "target_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_key",
+          "source_page_id",
+          "source_key"
+        ],
+        "type": "object"
+      },
+      "WikiJob": {
+        "description": "One batch of source-extraction work in a workspace.\n\nRuntime session/run provenance belongs to individual batch attempts, not to\nthe batch as a whole, because a resumed batch can have several attempts.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_items": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/WikiJobStatus"
+          },
+          "total_items": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "workspace_id",
+          "status",
+          "total_items",
+          "finished_items",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "WikiJobAttempt": {
+        "description": "One execution or resume attempt for an entire batch job.",
+        "properties": {
+          "attempt_id": {
+            "type": "string"
+          },
+          "attempt_number": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/WikiJobStatus"
+          }
+        },
+        "required": [
+          "attempt_id",
+          "job_id",
+          "attempt_number",
+          "status",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "WikiJobDetail": {
+        "description": "A batch job with all source items and batch-level execution attempts.",
+        "properties": {
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/WikiJobAttempt"
+            },
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WikiJobItem"
+            },
+            "type": "array"
+          },
+          "job": {
+            "$ref": "#/components/schemas/WikiJob"
+          }
+        },
+        "required": [
+          "job",
+          "items",
+          "attempts"
+        ],
+        "type": "object"
+      },
+      "WikiJobItem": {
+        "description": "One source fingerprint pinned to a batch job.",
+        "properties": {
+          "attempt_count": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "item_id": {
+            "type": "string"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "source_hash": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "source_revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/WikiJobStatus"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item_id",
+          "job_id",
+          "source_id",
+          "source_revision",
+          "source_hash",
+          "status",
+          "attempt_count",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "WikiJobStatus": {
+        "description": "Shared lifecycle for batch extraction jobs, their items, and their attempts.",
+        "enum": [
+          "queued",
+          "running",
+          "done",
+          "failed",
+          "interrupted",
+          "cancelled",
+          "skipped"
+        ],
+        "type": "string"
+      },
+      "WikiLink": {
+        "description": "A directed Wiki edge. Identity is `(source_key, target_key)`; `source_page_id`\nis carried for catalog checks and backlink projection.",
+        "properties": {
+          "source_key": {
+            "type": "string"
+          },
+          "source_page_id": {
+            "type": "string"
+          },
+          "target_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_page_id",
+          "source_key",
+          "target_key"
+        ],
+        "type": "object"
+      },
+      "WikiNavigationEntry": {
+        "description": "One page in semantic navigation.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "page_id": {
+            "type": "string"
+          },
+          "path": {
+            "description": "Current display location only; never used as navigation identity.",
+            "type": "string"
+          },
+          "section": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "page_id",
+          "key",
+          "title",
+          "summary",
+          "path",
+          "tags",
+          "section"
+        ],
+        "type": "object"
+      },
+      "WikiNavigationSection": {
+        "description": "A deterministic semantic section containing page entries.",
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/WikiNavigationEntry"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "entries"
+        ],
+        "type": "object"
+      },
+      "WikiPage": {
+        "description": "A durable Wiki page.\n\nBoth `page_id` and `key` are stable across path moves. `key` is the public,\nlinkable identity; `page_id` is the opaque catalog identity. Tags are flat\nstrings, and `metadata` is deliberately string-valued so persistence and\nrendering remain deterministic without a schema-specific JSON convention.",
+        "properties": {
+          "body_markdown": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "page_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "section": {
+            "type": "string"
+          },
+          "source_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "page_id",
+          "key",
+          "title",
+          "summary",
+          "path",
+          "body_markdown",
+          "tags",
+          "source_ids",
+          "metadata",
+          "section",
+          "revision",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "WikiSource": {
+        "description": "Metadata and extraction progress for one workspace-local source.\n\n`path` is workspace-relative and is display/provenance metadata, not page\nidentity. `current_*` describes the latest observed source revision;\n`processed_*` describes the revision successfully or unsuccessfully handled\nby the recorded parser. Neither is inferred from a page path.",
+        "properties": {
+          "byte_size": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "current_hash": {
+            "type": "string"
+          },
+          "current_revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "format": {
+            "$ref": "#/components/schemas/WikiSourceFormat"
+          },
+          "group_name": {
+            "type": "string"
+          },
+          "media_kind": {
+            "$ref": "#/components/schemas/WikiSourceMediaKind"
+          },
+          "parser": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "processed_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "processed_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "processed_revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "sha256": {
+            "description": "Server-observed SHA-256, conventionally `sha256:` followed by hex.",
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WikiSourceStatus"
+          },
+          "storage_kind": {
+            "$ref": "#/components/schemas/WikiSourceStorageKind"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "workspace_id",
+          "group_name",
+          "display_name",
+          "storage_kind",
+          "path",
+          "format",
+          "media_kind",
+          "sha256",
+          "byte_size",
+          "current_revision",
+          "current_hash",
+          "status",
+          "parser",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "WikiSourceFormat": {
+        "description": "The source's extracted representation, independent of its media container.",
+        "enum": [
+          "markdown",
+          "plain_text",
+          "html",
+          "json",
+          "csv",
+          "tsv",
+          "pdf",
+          "binary"
+        ],
+        "type": "string"
+      },
+      "WikiSourceGroup": {
+        "description": "A named collection of sources in one workspace.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "group_name": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "group_name",
+          "display_name",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "WikiSourceMediaKind": {
+        "description": "Broad source media kind used for extraction and presentation decisions.",
+        "enum": [
+          "document",
+          "image",
+          "audio",
+          "video",
+          "archive",
+          "binary"
+        ],
+        "type": "string"
+      },
+      "WikiSourceStatus": {
+        "description": "Lifecycle of a source and its extracted Wiki content.",
+        "enum": [
+          "pending",
+          "extracting",
+          "ready",
+          "needs_attention",
+          "failed",
+          "interrupted",
+          "deleted"
+        ],
+        "type": "string"
+      },
+      "WikiSourceStorageKind": {
+        "description": "Where the source's authoritative bytes live.\n\nManaged sources are backed by workspace-state storage; linked sources refer\nto an external file under the workspace boundary. Raw-read behavior must not\ntreat a linked source's path as proof that managed bytes exist.",
+        "enum": [
+          "managed",
+          "linked"
+        ],
+        "type": "string"
+      },
       "WireCallReference": {
         "description": "Provider/protocol-bound call identity.  It is never used as a Runtime\napproval or artifact identity.",
         "properties": {
@@ -12917,6 +15648,34 @@
           "task"
         ],
         "type": "string"
+      },
+      "WorkspaceKnowledgeSettings": {
+        "description": "Scheduler-owned settings for one workspace. Missing rows use disabled\ndefaults rather than creating an implicit source or scheduling work.",
+        "properties": {
+          "auto_enabled": {
+            "type": "boolean"
+          },
+          "interval_seconds": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_scan_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "$ref": "#/components/schemas/ProductWorkspaceId"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "auto_enabled",
+          "interval_seconds"
+        ],
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -18325,6 +21084,82 @@
         ]
       }
     },
+    "/product/sessions/{session_id}/canvases": {
+      "get": {
+        "operationId": "list_product_session_canvases",
+        "parameters": [
+          {
+            "description": "Product session id",
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductSessionId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductCanvasesResponse"
+                }
+              }
+            },
+            "description": "Canvases owned by this exact product session"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Product session not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Canvas ownership binding is corrupt"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Canvas store operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
     "/product/sessions/{session_id}/compact": {
       "post": {
         "operationId": "compact_product_session",
@@ -20024,6 +22859,225 @@
         ]
       }
     },
+    "/product/sessions/{session_id}/skill-drafts": {
+      "get": {
+        "operationId": "list_product_skill_drafts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductSessionId"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductSkillDraftListResponse"
+                }
+              }
+            },
+            "description": "Session-workspace Skill drafts"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      },
+      "post": {
+        "operationId": "create_product_skill_draft",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductSkillBundle"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductSkillDraftView"
+                }
+              }
+            },
+            "description": "Validated session-bound Skill draft"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/sessions/{session_id}/skill-snapshots": {
+      "get": {
+        "operationId": "list_product_skill_snapshots",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductSessionId"
+            }
+          },
+          {
+            "description": "Restrict inspection to one actual runtime run.",
+            "in": "query",
+            "name": "run_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque keyset cursor from a previous history page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Projected history page size, 1..=200; default 50.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductSkillSnapshotListResponse"
+                }
+              }
+            },
+            "description": "Bounded historical Skill attachment/load metadata"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/sessions/{session_id}/skill-snapshots/{skill_ref}": {
+      "get": {
+        "operationId": "get_product_skill_snapshot",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductSessionId"
+            }
+          },
+          {
+            "in": "path",
+            "name": "skill_ref",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Restrict inspection to one actual runtime run.",
+            "in": "query",
+            "name": "run_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque keyset cursor from a previous history page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Projected history page size, 1..=200; default 50.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillRunSnapshot"
+                }
+              }
+            },
+            "description": "Exact persisted Skill body/resources and load facts"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
     "/product/sessions/{session_id}/steers": {
       "post": {
         "operationId": "create_product_session_steer",
@@ -20541,6 +23595,115 @@
               }
             },
             "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/skill-drafts/{skill_id}": {
+      "delete": {
+        "operationId": "delete_product_skill_draft",
+        "responses": {
+          "204": {
+            "description": "Skill draft deleted"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      },
+      "get": {
+        "operationId": "get_product_skill_draft",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductSkillDraftView"
+                }
+              }
+            },
+            "description": "Skill draft"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      },
+      "put": {
+        "operationId": "update_product_skill_draft",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductSkillBundle"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductSkillDraftView"
+                }
+              }
+            },
+            "description": "Updated draft; activation remains separate"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/skill-drafts/{skill_id}/save": {
+      "post": {
+        "operationId": "save_product_skill_draft",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductSkillDraftSaveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductSkillDraftSaveResponse"
+                }
+              }
+            },
+            "description": "Confirmed draft saved to managed files"
           }
         },
         "security": [
@@ -21202,6 +24365,586 @@
         ]
       }
     },
+    "/product/workspaces/{workspace_id}/canvases": {
+      "get": {
+        "operationId": "list_product_workspace_canvases",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductCanvasesResponse"
+                }
+              }
+            },
+            "description": "Canvases owned by sessions in this workspace"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Workspace not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Canvas ownership binding is corrupt"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Canvas store operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/canvases/{canvas_id}": {
+      "get": {
+        "operationId": "get_product_canvas",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "Canvas id",
+            "in": "path",
+            "name": "canvas_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CanvasResponse"
+                }
+              }
+            },
+            "description": "Current full Canvas document"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Canvas not found in this workspace"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Canvas store operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/canvases/{canvas_id}/export": {
+      "get": {
+        "operationId": "export_product_canvas",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "Canvas id",
+            "in": "path",
+            "name": "canvas_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Immutable version to export. Omit for the current version.",
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductCanvasExportResponse"
+                }
+              }
+            },
+            "description": "Escaped self-contained HTML in JSON; no workspace write occurs"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid export version"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Canvas or version not found in this workspace"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Rendered Canvas exceeds the bounded export size"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Canvas store or export operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      },
+      "post": {
+        "operationId": "save_product_canvas_export",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "Canvas id",
+            "in": "path",
+            "name": "canvas_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveProductCanvasExportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductCanvasExportResponse"
+                }
+              }
+            },
+            "description": "The exact immutable HTML report already existed; no write or event occurred"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductCanvasExportResponse"
+                }
+              }
+            },
+            "description": "Immutable HTML snapshot explicitly saved under reports/ through the authorized workspace filesystem"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid export version or generated workspace path"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Canvas, version, or workspace not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Report already exists, project trust is revoked, or the path is not writable"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Rendered Canvas exceeds the bounded export size"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Canvas store, export, or workspace write failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/canvases/{canvas_id}/versions": {
+      "get": {
+        "operationId": "list_product_canvas_versions",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "Canvas id",
+            "in": "path",
+            "name": "canvas_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque cursor from the previous page's `next_cursor`.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Newest-first page size, 1..=100. Defaults to 50.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductCanvasVersionsResponse"
+                }
+              }
+            },
+            "description": "One bounded newest-first page of immutable Canvas version metadata"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid version cursor or page limit"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Canvas not found in this workspace"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Canvas store operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/canvases/{canvas_id}/versions/{version}": {
+      "get": {
+        "operationId": "get_product_canvas_version",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "Canvas id",
+            "in": "path",
+            "name": "canvas_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact positive immutable Canvas version",
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CanvasResponse"
+                }
+              }
+            },
+            "description": "One exact full Canvas snapshot"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Version must be positive"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Canvas or version not found in this workspace"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Canvas store operation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
     "/product/workspaces/{workspace_id}/files": {
       "get": {
         "operationId": "list_workspace_files",
@@ -21668,6 +25411,1499 @@
               }
             },
             "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/knowledge": {
+      "get": {
+        "operationId": "get_knowledge_dashboard",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeDashboardResponse"
+                }
+              }
+            },
+            "description": "Bounded aggregate Knowledge dashboard"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Workspace not found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Knowledge storage failure"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/knowledge/jobs": {
+      "get": {
+        "operationId": "list_knowledge_jobs",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "1..=50, default 20",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeJobsResponse"
+                }
+              }
+            },
+            "description": "Bounded job details including source items and attempts"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/knowledge/jobs/{job_id}": {
+      "get": {
+        "operationId": "get_knowledge_job",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "Knowledge processing job id",
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WikiJobDetail"
+                }
+              }
+            },
+            "description": "Job, all source items, and all session/run attempts"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Job not found in this workspace"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/knowledge/jobs/{job_id}/resume": {
+      "post": {
+        "operationId": "resume_knowledge_job",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "Interrupted, failed, cancelled, or not-yet-started job id",
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeProcessResponse"
+                }
+              }
+            },
+            "description": "New Product Session and new batch attempt containing only non-done items"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Job not found in this workspace"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Job is active or complete"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/knowledge/navigation": {
+      "get": {
+        "operationId": "knowledge_navigation",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeNavigationResponse"
+                }
+              }
+            },
+            "description": "Bounded semantic navigation descriptors"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/knowledge/pages": {
+      "get": {
+        "operationId": "list_knowledge_pages",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "1..=200, default 50",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgePagesResponse"
+                }
+              }
+            },
+            "description": "Bounded page descriptors and both link directions, without page bodies"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid page limit"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/knowledge/pages/{page_id}": {
+      "get": {
+        "operationId": "get_knowledge_page",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "Stable page id",
+            "in": "path",
+            "name": "page_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgePageResponse"
+                }
+              }
+            },
+            "description": "Explicit page body read with outgoing links and backlinks"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Page not found in this workspace"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/knowledge/pages/{page_id}/links": {
+      "get": {
+        "operationId": "get_knowledge_page_links",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "Stable page id",
+            "in": "path",
+            "name": "page_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Last target key from the prior resolved-outgoing page",
+            "in": "query",
+            "name": "outgoing_after",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Last target key from the prior unresolved-outgoing page",
+            "in": "query",
+            "name": "unresolved_outgoing_after",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Last source key from the prior backlink page",
+            "in": "query",
+            "name": "backlinks_after",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "1..=128 independently for each link direction",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeLinksResponse"
+                }
+              }
+            },
+            "description": "One bounded graph window with independent continuation cursors and partial flags"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid cursor or limit"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Page not found in this workspace"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/knowledge/pages/{page_id}/path": {
+      "patch": {
+        "operationId": "move_knowledge_page",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "Stable page id",
+            "in": "path",
+            "name": "page_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveKnowledgePageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgePageResponse"
+                }
+              }
+            },
+            "description": "Logical path moved while stable id, key, links, and backlinks remain unchanged"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsafe logical path"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Page not found in this workspace"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Path belongs to another page"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/knowledge/process": {
+      "post": {
+        "operationId": "process_knowledge",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProcessKnowledgeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeProcessResponse"
+                }
+              }
+            },
+            "description": "Durable batch and visible Product Session accepted; an empty no-change batch has no session"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid source selection"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Workspace or selected source not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "An active job already owns a selected source"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/knowledge/search": {
+      "get": {
+        "operationId": "search_knowledge",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "Bounded full-text phrase",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Repeated AND tag filters",
+            "in": "query",
+            "name": "tags_all",
+            "required": true,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "description": "Repeated OR tag filters",
+            "in": "query",
+            "name": "tags_any",
+            "required": true,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "description": "Repeated source id OR filters",
+            "in": "query",
+            "name": "source",
+            "required": true,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "description": "Repeated source group OR filters",
+            "in": "query",
+            "name": "group",
+            "required": true,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "description": "1..=100, default 20",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeSearchResponse"
+                }
+              }
+            },
+            "description": "Bounded search descriptors and snippets, without page bodies"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid query, filters, or limit"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/knowledge/settings": {
+      "get": {
+        "operationId": "get_knowledge_settings",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceKnowledgeSettings"
+                }
+              }
+            },
+            "description": "Workspace automatic processing settings"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      },
+      "put": {
+        "operationId": "set_knowledge_settings",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetKnowledgeSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceKnowledgeSettings"
+                }
+              }
+            },
+            "description": "Automatic processing settings updated"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Interval is outside 15..=86400 seconds"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Workspace not found"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/knowledge/sources/import": {
+      "post": {
+        "operationId": "import_knowledge_source",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "Source filename used for local format detection",
+            "in": "query",
+            "name": "filename",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Source group; defaults to default",
+            "in": "query",
+            "name": "group_name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional display name",
+            "in": "query",
+            "name": "display_name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional logical workspace-relative path",
+            "in": "query",
+            "name": "path",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "description": "Raw source bytes; metadata travels in the bounded query string",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeSourceView"
+                }
+              }
+            },
+            "description": "Managed source imported"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid source metadata"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Source path conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Source exceeds 32 MiB"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/knowledge/sources/linked": {
+      "post": {
+        "operationId": "link_knowledge_source",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkKnowledgeSourceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeSourceView"
+                }
+              }
+            },
+            "description": "Workspace file linked as a Knowledge source"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsafe path, invalid metadata, or unsupported file"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Workspace or file not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Source path conflict"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/knowledge/sources/{source_id}": {
+      "delete": {
+        "operationId": "delete_knowledge_source",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "Knowledge source id",
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteKnowledgeSourceResponse"
+                }
+              }
+            },
+            "description": "Source soft-deleted without deleting a linked workspace file"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Source not found in this workspace"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      },
+      "get": {
+        "operationId": "get_knowledge_source",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "Knowledge source id",
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeSourceDetailResponse"
+                }
+              }
+            },
+            "description": "Source metadata and explicitly requested extracted text"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Source not found in this workspace"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      },
+      "patch": {
+        "operationId": "update_knowledge_source",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "Knowledge source id",
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateKnowledgeSourceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeSourceView"
+                }
+              }
+            },
+            "description": "Source group/display/logical path updated"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid source update"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Source not found in this workspace"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Source update conflict"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/knowledge/sources/{source_id}/content": {
+      "put": {
+        "operationId": "replace_knowledge_source_content",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "Knowledge source id",
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "description": "Complete replacement source bytes",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeSourceView"
+                }
+              }
+            },
+            "description": "Managed source content replaced, or an identical-content no-op"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid source id"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Source not found in this workspace"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Linked or deleted source cannot be replaced"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Source exceeds 32 MiB"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/knowledge/sources/{source_id}/raw": {
+      "get": {
+        "operationId": "download_knowledge_source",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          },
+          {
+            "description": "Knowledge source id",
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Original source bytes with a server-selected content type and attachment disposition"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Source not found in this workspace"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Managed source bytes are missing or corrupt"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/knowledge/watch-directories": {
+      "get": {
+        "operationId": "get_knowledge_watch_directories",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeWatchDirectoriesResponse"
+                }
+              }
+            },
+            "description": "Explicit sorted watch-directory set; empty disables discovery"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Workspace not found"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      },
+      "put": {
+        "operationId": "set_knowledge_watch_directories",
+        "parameters": [
+          {
+            "description": "Product workspace id",
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetKnowledgeWatchDirectoriesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeWatchDirectoriesResponse"
+                }
+              }
+            },
+            "description": "Whole watch set replaced transactionally; paths are sorted and deduplicated"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsafe path, trailing separator, or more than 64 entries"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Workspace not found"
           }
         },
         "security": [
@@ -22219,6 +27455,218 @@
               }
             },
             "description": "ProductStore is unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/skills": {
+      "get": {
+        "operationId": "list_product_skills",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductWorkspaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductSkillListResponse"
+                }
+              }
+            },
+            "description": "Skill metadata and current blockers"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      },
+      "post": {
+        "operationId": "create_product_skill",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductSkillWriteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductSkillDetail"
+                }
+              }
+            },
+            "description": "Skill created after complete validation"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/skills/import": {
+      "post": {
+        "operationId": "import_product_skill",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductSkillWriteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductSkillDetail"
+                }
+              }
+            },
+            "description": "Validated Skill JSON bundle imported"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/skills/{scope}/{name}": {
+      "delete": {
+        "operationId": "delete_product_skill",
+        "responses": {
+          "204": {
+            "description": "Skill package removed"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      },
+      "get": {
+        "operationId": "get_product_skill",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductSkillDetail"
+                }
+              }
+            },
+            "description": "Exact Skill body and resources"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      },
+      "put": {
+        "operationId": "update_product_skill",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductSkillWriteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductSkillDetail"
+                }
+              }
+            },
+            "description": "Skill updated; existing run snapshots are unchanged"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/skills/{scope}/{name}/enabled": {
+      "put": {
+        "operationId": "set_product_skill_enabled",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductSkillEnableRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductSkillView"
+                }
+              }
+            },
+            "description": "Explicit enablement state saved"
           }
         },
         "security": [

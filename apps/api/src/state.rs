@@ -172,6 +172,23 @@ impl ApiState {
         {
             tracing::warn!(error = %error, "failed to mark collaboration tasks interrupted");
         }
+        let workbench_control = product_store.as_ref().map(|_| {
+            Arc::new(
+                rove_product_store::WorkbenchControlStore::new(product_store_path.clone())
+                    .with_lifetime_guard(ownership.clone()),
+            )
+        });
+        if let Some(control) = workbench_control.as_ref()
+            && let Err(error) = control.recover_orphan_snapshots_blocking()
+        {
+            tracing::warn!(error = %error, "failed to remove unbound Skill snapshots");
+        }
+        let canvases = product_store.as_ref().map(|_| {
+            Arc::new(
+                rove_product_store::CanvasStore::new(product_store_path.clone())
+                    .with_lifetime_guard(ownership.clone()),
+            )
+        });
         let state = Self {
             inner: Arc::new(ApiStateInner {
                 _ownership: ownership,
@@ -185,6 +202,9 @@ impl ApiState {
                 )),
                 product_store,
                 collaboration,
+                workbench_control,
+                canvases,
+                knowledge_recovery: Mutex::new(HashMap::new()),
                 collaboration_actions: Mutex::new(HashMap::new()),
                 provider_catalog,
                 project_trust,
@@ -216,6 +236,11 @@ impl ApiState {
             );
             product::memory_worker::spawn_memory_worker_scheduler(
                 Arc::clone(store),
+                state.clone(),
+                state.inner.shutdown_token.clone(),
+                &state.inner.supervisors,
+            );
+            product::knowledge::scheduler::spawn_knowledge_scheduler(
                 state.clone(),
                 state.inner.shutdown_token.clone(),
                 &state.inner.supervisors,
@@ -309,6 +334,45 @@ impl ApiState {
     pub(crate) fn product_store(&self) -> Result<Arc<dyn ProductStore>, ApiError> {
         self.inner
             .product_store
+            .clone()
+            .ok_or_else(|| ProductStoreError::unavailable().into())
+    }
+
+    pub(crate) async fn knowledge_recovery_cell(
+        &self,
+        workspace: &ProductWorkspace,
+    ) -> Arc<tokio::sync::OnceCell<()>> {
+        let key = format!(
+            "{}:{}",
+            workspace.id,
+            workspace.canonical_root.to_string_lossy()
+        );
+        let mut cells = self.inner.knowledge_recovery.lock().await;
+        if let Some(cell) = cells.get(&key) {
+            return cell.clone();
+        }
+        if cells.len() >= 256
+            && let Some(oldest) = cells.keys().next().cloned()
+        {
+            cells.remove(&oldest);
+        }
+        let cell = Arc::new(tokio::sync::OnceCell::new());
+        cells.insert(key, cell.clone());
+        cell
+    }
+
+    pub(crate) fn workbench_control(
+        &self,
+    ) -> Result<Arc<rove_product_store::WorkbenchControlStore>, ApiError> {
+        self.inner
+            .workbench_control
+            .clone()
+            .ok_or_else(|| ProductStoreError::unavailable().into())
+    }
+
+    pub(crate) fn canvases(&self) -> Result<Arc<rove_product_store::CanvasStore>, ApiError> {
+        self.inner
+            .canvases
             .clone()
             .ok_or_else(|| ProductStoreError::unavailable().into())
     }
