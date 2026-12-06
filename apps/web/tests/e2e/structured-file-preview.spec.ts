@@ -87,3 +87,25 @@ test("JSON cells remain plain text and table controls work from the keyboard", a
   await region.focus();
   await expect(region).toBeFocused();
 });
+
+test("SVG diagrams render inside a sandboxed iframe with zoom and source toggle", async ({ page }) => {
+  const viewer = await openTable(
+    page,
+    "diagrams/architecture.svg",
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><script>window.__xss=1</script><rect id="node" width="12" height="12"/></svg>',
+  );
+  const diagram = viewer.locator(".diagram-preview-root");
+  await expect(diagram).toHaveAttribute("data-kind", "svg");
+  await expect(diagram).toHaveAttribute("data-state", "ready");
+  const frame = diagram.locator("iframe.diagram-preview-frame");
+  await expect(frame).toHaveAttribute("sandbox", "");
+  const srcdoc = await frame.getAttribute("srcdoc");
+  expect(srcdoc).toContain('<rect id="node"');
+  expect(srcdoc).not.toContain("<script");
+  await diagram.getByRole("button", { name: "放大", exact: true }).click();
+  await expect(diagram.locator(".diagram-preview-zoom")).toHaveText("125%");
+  await diagram.getByRole("button", { name: "重置缩放", exact: true }).click();
+  await expect(diagram.locator(".diagram-preview-zoom")).toHaveText("100%");
+  await diagram.getByRole("button", { name: "查看图形源码", exact: true }).click();
+  await expect(diagram.locator(".diagram-preview-source")).toContainText("<rect id=\"node\"");
+});

@@ -18,6 +18,11 @@ vi.mock("../product/product-client", () => ({
   }),
 }));
 
+vi.mock("./DiagramPreview", () => ({
+  MermaidPreview: ({ title }: { title: string }) => <div data-testid="mermaid-preview">{title}</div>,
+  SvgPreview: ({ title }: { title: string }) => <div data-testid="svg-preview">{title}</div>,
+}));
+
 let container: HTMLDivElement;
 let root: Root;
 
@@ -153,5 +158,38 @@ describe("FileViewerPane structured previews", () => {
     await render("rows.json");
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("文件预览已截断");
     expect(container.querySelector("tbody tr")).toBeNull();
+  });
+
+  it("renders Mermaid and SVG previews by default and toggles back to source", async () => {
+    state.content = envelope("diagrams/flow.mmd", "flowchart LR\n  A --> B");
+    await render("diagrams/flow.mmd");
+    expect(container.querySelector('[data-testid="mermaid-preview"]')?.textContent).toBe("diagrams/flow.mmd");
+    expect(container.querySelector(".evidence-preview__text")).toBeNull();
+    const toggle = container.querySelector<HTMLButtonElement>('.evidence-preview__heading button[aria-pressed]')!;
+    await act(async () => toggle.click());
+    expect(container.querySelector('[data-testid="mermaid-preview"]')).toBeNull();
+    expect(container.querySelector(".evidence-preview__text")?.textContent).toContain("flowchart LR");
+
+    state.content = envelope("diagrams/icon.svg", '<svg xmlns="http://www.w3.org/2000/svg"><rect /></svg>');
+    await render("diagrams/icon.svg");
+    expect(container.querySelector('[data-testid="svg-preview"]')?.textContent).toBe("diagrams/icon.svg");
+  });
+
+  it("keeps line-targeted and truncated diagram files in source view", async () => {
+    state.content = envelope("diagrams/flow.mmd", "flowchart LR\n  A --> B");
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    await act(async () => {
+      root.render(<CopyProvider><FileViewerPane workspaceId="workspace" path="diagrams/flow.mmd" focusLine={2} /></CopyProvider>);
+    });
+    expect(container.querySelector('[data-testid="mermaid-preview"]')).toBeNull();
+    expect(container.querySelector('[data-line="2"][data-focused="true"]')?.textContent).toContain("A --> B");
+
+    state.content = {
+      ...envelope("diagrams/large.svg", '<svg xmlns="http://www.w3.org/2000/svg"><rect /></svg>'),
+      truncated: true,
+    };
+    await render("diagrams/large.svg");
+    expect(container.querySelector('[data-testid="svg-preview"]')).toBeNull();
+    expect(container.querySelector(".evidence-preview__text")?.textContent).toContain("<svg");
   });
 });
