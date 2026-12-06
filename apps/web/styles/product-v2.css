@@ -9638,6 +9638,37 @@ kbd[data-unbound="true"] {
 }
 
 /* ─── Skills management and composer Skill attachment ─────────────────────── */
+.product-app-frame[data-ui-version="v2"] button.chat-composer__skills-toggle {
+  width: auto;
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--cp-fg);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.product-app-frame[data-ui-version="v2"] button.chat-composer__skills-toggle:hover:not(:disabled) {
+  background: var(--cp-surface-hover);
+  color: var(--cp-fg);
+}
+
+.product-app-frame[data-ui-version="v2"] button.chat-composer__skills-toggle[aria-expanded="true"] {
+  background: var(--cp-accent-soft);
+  color: var(--cp-fg);
+}
+
+.product-app-frame[data-ui-version="v2"] .chat-composer__skills-panel {
+  max-height: min(280px, 42vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
 .product-app-frame[data-ui-version="v2"] .skill-attachment-control {
   display: grid;
   gap: 8px;

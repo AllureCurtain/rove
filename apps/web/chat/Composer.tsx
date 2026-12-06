@@ -233,7 +233,12 @@ export function Composer({
   );
   const selectedSkillRefsRef = useRef<readonly string[]>(selectedSkillRefs);
   selectedSkillRefsRef.current = selectedSkillRefs;
+  const [skillsPanelOpen, setSkillsPanelOpen] = useState(false);
   const [distillBusy, setDistillBusy] = useState(false);
+
+  useEffect(() => {
+    setSkillsPanelOpen(false);
+  }, [workspaceId]);
   const [fileNotice, setFileNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   // Bytes for a row that failed and may be retried. Cleared the moment a row
@@ -600,6 +605,7 @@ export function Composer({
               selectedSkillRefsRef.current.filter((ref) => !sentSet.has(ref)),
             );
           }
+          setSkillsPanelOpen(false);
         }
         return accepted;
       },
@@ -959,13 +965,37 @@ export function Composer({
           {t("chat.attachmentDropHint")}
         </p>
       ) : null}
-      {variant === "session" && workspaceId && onSkillRefsChange ? (
-        <SkillAttachmentControl
-          workspaceId={workspaceId}
-          skillRefs={selectedSkillRefs}
-          onSkillRefsChange={onSkillRefsChange}
-          disabled={disabled || submitting}
-        />
+      {variant === "session" && workspaceId && onSkillRefsChange && skillsPanelOpen ? (
+        <div id="composer-skills-panel" className="chat-composer__skills-panel">
+          <SkillAttachmentControl
+            workspaceId={workspaceId}
+            skillRefs={selectedSkillRefs}
+            onSkillRefsChange={onSkillRefsChange}
+            disabled={disabled || submitting}
+          />
+        </div>
+      ) : null}
+      {variant === "session" && workspaceId && onSkillRefsChange && !skillsPanelOpen && selectedSkillRefs.length > 0 ? (
+        <ul
+          className="chat-composer__attachments skill-attachment-control__selected"
+          aria-label={t("skills.attachment.selectedAriaLabel")}
+        >
+          {selectedSkillRefs.map((ref) => (
+            <li className="file-chip skill-attachment-chip" key={ref}>
+              <code>{ref}</code>
+              <button
+                type="button"
+                aria-label={t("skills.attachment.removeAria", { ref })}
+                disabled={disabled || submitting}
+                onClick={() =>
+                  onSkillRefsChange(selectedSkillRefs.filter((item) => item !== ref))
+                }
+              >
+                {t("skills.attachment.remove")}
+              </button>
+            </li>
+          ))}
+        </ul>
       ) : null}
       {attachments.length > 0 ? (
         <div className="chat-composer__attachments">
@@ -1167,6 +1197,22 @@ export function Composer({
               <PlusIcon />
             </button>
           </>
+        ) : null}
+        {variant === "session" && workspaceId && onSkillRefsChange ? (
+          <button
+            type="button"
+            className="icon-button chat-composer__skills-toggle"
+            disabled={disabled || submitting}
+            aria-expanded={skillsPanelOpen}
+            aria-controls={skillsPanelOpen ? "composer-skills-panel" : undefined}
+            aria-label={t("skills.attachment.label")}
+            title={t("skills.attachment.label")}
+            onClick={() => setSkillsPanelOpen((open) => !open)}
+          >
+            <span className="chat-composer__skills-toggle-label">
+              Skills{selectedSkillRefs.length > 0 ? ` (${selectedSkillRefs.length})` : ""}
+            </span>
+          </button>
         ) : null}
         {/* The model control and review launcher are session furniture: the
             home variant has no session yet, so its controls row carries only
