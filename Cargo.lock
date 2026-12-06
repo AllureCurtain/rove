@@ -5043,6 +5043,7 @@ dependencies = [
  "tokio",
  "tracing",
  "ulid",
+ "utoipa",
  "winapi-util",
 ]
 

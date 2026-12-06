@@ -9,7 +9,7 @@ use crate::types::{JobId, RunId, SessionId, TaskState};
 use rove_core::CallId;
 use rove_foundation::events::StreamEvent;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 6;
+pub const CURRENT_SCHEMA_VERSION: i64 = 9;
 const DEFAULT_BUSY_TIMEOUT_MS: u64 = 5_000;
 /// Upper bound on the durable events one `run_event_snapshot` read returns.
 ///
@@ -197,6 +197,276 @@ const MIGRATION_006: &str = r#"
 CREATE INDEX IF NOT EXISTS idx_runs_session_started ON runs(session_id, started_at, run_id);
 "#;
 
+/// Durable workspace knowledge sources, extracted wiki pages, and processing.
+///
+/// Knowledge tables deliberately do not reuse the runtime `jobs` table: a
+/// knowledge processing job is a collection of source fingerprints, not an
+/// agent lifecycle. Product session/run identifiers on attempts are opaque
+/// bindings and intentionally have no runtime foreign keys. All mutable wiki
+/// projections, including the manually maintained FTS rows, are written by
+/// `KnowledgeStore` in the same transaction as their canonical rows.
+const MIGRATION_007: &str = r#"
+CREATE TABLE IF NOT EXISTS knowledge_source_groups (
+    workspace_id TEXT NOT NULL,
+    group_name TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(workspace_id, group_name)
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_sources (
+    source_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    group_name TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    path TEXT NOT NULL,
+    format TEXT NOT NULL,
+    media_kind TEXT NOT NULL,
+    storage_kind TEXT NOT NULL CHECK(storage_kind IN ('managed', 'linked')),
+    workspace_path TEXT,
+    sha256 TEXT NOT NULL,
+    byte_size INTEGER NOT NULL CHECK(byte_size >= 0),
+    current_hash TEXT NOT NULL,
+    current_revision INTEGER NOT NULL CHECK(current_revision >= 1),
+    processed_hash TEXT,
+    processed_revision INTEGER CHECK(processed_revision IS NULL OR processed_revision >= 1),
+    status TEXT NOT NULL CHECK(status IN (
+        'pending', 'extracting', 'ready', 'needs_attention', 'failed', 'interrupted', 'deleted'
+    )),
+    parser TEXT NOT NULL,
+    error_code TEXT,
+    error_message TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    processed_at TEXT,
+    UNIQUE(workspace_id, group_name, path),
+    FOREIGN KEY(workspace_id, group_name)
+        REFERENCES knowledge_source_groups(workspace_id, group_name),
+    CHECK(
+        (storage_kind = 'managed' AND workspace_path IS NULL)
+        OR (storage_kind = 'linked' AND workspace_path IS NOT NULL)
+    ),
+    CHECK(
+        (processed_hash IS NULL AND processed_revision IS NULL)
+        OR (processed_hash IS NOT NULL AND processed_revision IS NOT NULL)
+    )
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_source_blobs (
+    source_id TEXT PRIMARY KEY,
+    bytes BLOB NOT NULL,
+    sha256 TEXT NOT NULL,
+    byte_size INTEGER NOT NULL CHECK(byte_size >= 0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(source_id) REFERENCES knowledge_sources(source_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_source_texts (
+    source_id TEXT PRIMARY KEY,
+    source_hash TEXT NOT NULL,
+    source_revision INTEGER NOT NULL CHECK(source_revision >= 1),
+    text TEXT,
+    status TEXT NOT NULL CHECK(status IN ('pending', 'ready', 'error')),
+    parser TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(source_id) REFERENCES knowledge_sources(source_id) ON DELETE CASCADE,
+    CHECK((status = 'ready' AND text IS NOT NULL) OR (status <> 'ready'))
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_pages (
+    page_id TEXT PRIMARY KEY,
+    page_key TEXT NOT NULL UNIQUE,
+    logical_path TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    body TEXT NOT NULL,
+    metadata_json TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK(revision >= 1),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_page_sources (
+    page_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(page_id, source_id),
+    FOREIGN KEY(page_id) REFERENCES knowledge_pages(page_id) ON DELETE CASCADE,
+    FOREIGN KEY(source_id) REFERENCES knowledge_sources(source_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_page_links (
+    source_page_id TEXT NOT NULL,
+    target_page_id TEXT NOT NULL,
+    origin_source_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(source_page_id, target_page_id, origin_source_id),
+    FOREIGN KEY(source_page_id) REFERENCES knowledge_pages(page_id) ON DELETE CASCADE,
+    FOREIGN KEY(target_page_id) REFERENCES knowledge_pages(page_id) ON DELETE CASCADE,
+    FOREIGN KEY(origin_source_id) REFERENCES knowledge_sources(source_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_processing_jobs (
+    job_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN (
+        'queued', 'running', 'done', 'failed', 'cancelled', 'interrupted', 'skipped'
+    )),
+    error_code TEXT,
+    error_message TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    started_at TEXT,
+    completed_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_job_attempts (
+    attempt_id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL,
+    attempt_number INTEGER NOT NULL CHECK(attempt_number >= 1),
+    product_session_id TEXT,
+    run_id TEXT,
+    status TEXT NOT NULL CHECK(status IN (
+        'queued', 'running', 'done', 'failed', 'cancelled', 'interrupted', 'skipped'
+    )),
+    error_code TEXT,
+    error_message TEXT,
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT,
+    FOREIGN KEY(job_id) REFERENCES knowledge_processing_jobs(job_id) ON DELETE CASCADE,
+    UNIQUE(job_id, attempt_number)
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_job_items (
+    item_id TEXT NOT NULL UNIQUE,
+    job_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    source_hash TEXT NOT NULL,
+    source_revision INTEGER NOT NULL CHECK(source_revision >= 1),
+    attempt_id TEXT,
+    attempt_count INTEGER NOT NULL CHECK(attempt_count >= 0),
+    status TEXT NOT NULL CHECK(status IN (
+        'queued', 'running', 'done', 'failed', 'interrupted', 'skipped'
+    )),
+    error_code TEXT,
+    error_message TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    started_at TEXT,
+    completed_at TEXT,
+    PRIMARY KEY(job_id, source_id, source_hash, source_revision),
+    FOREIGN KEY(job_id) REFERENCES knowledge_processing_jobs(job_id) ON DELETE CASCADE,
+    FOREIGN KEY(source_id) REFERENCES knowledge_sources(source_id) ON DELETE CASCADE,
+    FOREIGN KEY(attempt_id) REFERENCES knowledge_job_attempts(attempt_id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_page_sections (
+    page_id TEXT NOT NULL,
+    section_key TEXT NOT NULL,
+    section_path TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    position INTEGER NOT NULL CHECK(position >= 0),
+    PRIMARY KEY(page_id, section_key),
+    FOREIGN KEY(page_id) REFERENCES knowledge_pages(page_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_page_paths (
+    page_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    parent_path TEXT,
+    depth INTEGER NOT NULL CHECK(depth >= 0),
+    PRIMARY KEY(page_id, path),
+    FOREIGN KEY(page_id) REFERENCES knowledge_pages(page_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_page_tags (
+    page_id TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    PRIMARY KEY(page_id, tag),
+    FOREIGN KEY(page_id) REFERENCES knowledge_pages(page_id) ON DELETE CASCADE
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_pages_fts USING fts5(
+    page_id UNINDEXED,
+    title,
+    summary,
+    body,
+    tags,
+    tokenize = 'unicode61'
+);
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_sources_group
+    ON knowledge_sources(workspace_id, group_name, path, source_id);
+CREATE INDEX IF NOT EXISTS idx_knowledge_sources_fingerprints
+    ON knowledge_sources(current_hash, current_revision, processed_hash, processed_revision);
+CREATE INDEX IF NOT EXISTS idx_knowledge_source_blobs_hash
+    ON knowledge_source_blobs(sha256, byte_size);
+CREATE INDEX IF NOT EXISTS idx_knowledge_page_sources_source
+    ON knowledge_page_sources(source_id, page_id);
+CREATE INDEX IF NOT EXISTS idx_knowledge_page_links_target
+    ON knowledge_page_links(target_page_id, source_page_id);
+CREATE INDEX IF NOT EXISTS idx_knowledge_page_links_origin
+    ON knowledge_page_links(origin_source_id, source_page_id, target_page_id);
+CREATE INDEX IF NOT EXISTS idx_knowledge_processing_jobs_status
+    ON knowledge_processing_jobs(status, updated_at, job_id);
+CREATE INDEX IF NOT EXISTS idx_knowledge_job_attempts_session
+    ON knowledge_job_attempts(product_session_id, run_id, attempt_id);
+CREATE INDEX IF NOT EXISTS idx_knowledge_job_items_status
+    ON knowledge_job_items(job_id, status, source_id);
+CREATE INDEX IF NOT EXISTS idx_knowledge_job_items_source
+    ON knowledge_job_items(source_id, job_id, status);
+CREATE INDEX IF NOT EXISTS idx_knowledge_page_sections_path
+    ON knowledge_page_sections(section_path, page_id, position);
+CREATE INDEX IF NOT EXISTS idx_knowledge_page_paths_path
+    ON knowledge_page_paths(path, page_id);
+CREATE INDEX IF NOT EXISTS idx_knowledge_page_paths_parent
+    ON knowledge_page_paths(parent_path, page_id);
+CREATE INDEX IF NOT EXISTS idx_knowledge_page_tags_tag
+    ON knowledge_page_tags(tag, page_id);
+"#;
+
+/// Stable-key forward references whose target page has not been committed yet.
+/// Pending edges keep origin provenance separate so replacing or deleting one
+/// source cannot remove another source's graph edges.
+const MIGRATION_008: &str = r#"
+CREATE TABLE IF NOT EXISTS knowledge_pending_links (
+    source_page_id TEXT NOT NULL,
+    target_key TEXT NOT NULL,
+    origin_source_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(source_page_id, target_key, origin_source_id),
+    FOREIGN KEY(source_page_id) REFERENCES knowledge_pages(page_id) ON DELETE CASCADE,
+    FOREIGN KEY(origin_source_id) REFERENCES knowledge_sources(source_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_pending_links_target
+    ON knowledge_pending_links(target_key, source_page_id, origin_source_id);
+CREATE INDEX IF NOT EXISTS idx_knowledge_pending_links_origin
+    ON knowledge_pending_links(origin_source_id, source_page_id, target_key);
+"#;
+
+/// Explicit directory allowlist for authorized discovery outside the state
+/// crate. Empty by default: no workspace scan is implied by installing this.
+const MIGRATION_009: &str = r#"
+CREATE TABLE IF NOT EXISTS knowledge_watch_directories (
+    path TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_workspace_identity (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    workspace_id TEXT NOT NULL,
+    canonical_root TEXT NOT NULL
+);
+"#;
+
 const MIGRATIONS: &[(i64, &str, &str)] = &[
     (1, "runtime_state_index", MIGRATION_001),
     (2, "runs_by_job_index", MIGRATION_002),
@@ -204,6 +474,9 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
     (4, "drop_event_offsets", MIGRATION_004),
     (5, "pending_approvals_decided_via", MIGRATION_005),
     (6, "runs_by_session_index", MIGRATION_006),
+    (7, "workspace_knowledge_wiki", MIGRATION_007),
+    (8, "knowledge_pending_links", MIGRATION_008),
+    (9, "knowledge_watch_directories", MIGRATION_009),
 ];
 
 #[derive(Debug, Clone)]
@@ -3359,7 +3632,7 @@ mod tests {
         let (temp, index, session, _, run_id) = indexed_run();
         let conn = index.connect().unwrap();
         conn.execute_batch(
-            "DROP INDEX idx_runs_session_started; DELETE FROM schema_migrations WHERE version = 6;",
+            "DROP INDEX idx_runs_session_started; DELETE FROM schema_migrations WHERE version > 5;",
         )
         .unwrap();
         drop(conn);
@@ -3380,7 +3653,7 @@ mod tests {
                 0
             ))
             .unwrap(),
-            6
+            CURRENT_SCHEMA_VERSION
         );
         let plan: String = conn.query_row(
             "EXPLAIN QUERY PLAN SELECT run_id FROM runs WHERE session_id = ?1 AND (started_at, run_id) < (?2, ?3) ORDER BY started_at DESC, run_id DESC LIMIT 1",

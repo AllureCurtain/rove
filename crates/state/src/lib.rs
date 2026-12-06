@@ -6,6 +6,8 @@
 //! `TaskState`/`RunRequest`/`PromptCheckpoint`/`MessageDeliveryRecord`
 //! snapshot types that embed `AgentRuntimeProfile`.
 
+pub mod knowledge;
+pub mod knowledge_store;
 pub mod memory;
 pub mod state;
 pub mod task_state;

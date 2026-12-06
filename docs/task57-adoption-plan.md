@@ -37,8 +37,8 @@ The five Task 57 submissions in `coding_task_57` were built against an earlier b
 
 ### Batch 4 — Local Knowledge Base / Wiki & Background Agent Processing
 
-- **Source**: Combine `bolide`'s multi-workspace `crates/state/src/knowledge_store.rs`, crash-resumable job tracking, and `apps/api/src/product/knowledge*.rs` with `aecium`'s Chinese Wiki UI (`KnowledgeLibrary.tsx`, `wiki-links.ts`) and `wp_` stable-ID move reconciliation.
-- **Must-fix defects from `bolide` before merge**:
+- **Batch 4a (Done in `feature/task57-knowledge-store`)**: Ported `bolide`'s multi-workspace `crates/state/src/knowledge.rs` and `knowledge_store.rs` plus `StateIndex` migrations `007–009` (`workspace_knowledge_wiki`, `knowledge_pending_links`, `knowledge_watch_directories`) while keeping `main`'s runtime index queries and memory schema v8 intact.
+- **Batch 4b (Remaining — API, scheduler & Web UI)**: Combine `bolide`'s `apps/api/src/product/knowledge*.rs` with `aecium`'s Chinese Wiki UI (`KnowledgeLibrary.tsx`, `wiki-links.ts`) and `wp_` stable-ID move reconciliation, fixing `bolide`'s verified defects before merge:
   - Allow Settings and background KB processing to inherit `config.toml` default provider profiles cleanly without `404 product_not_found` or `409 product_provider_profile_unavailable`.
   - Ensure failed or exhausted KB processing runs transition cleanly out of `status: "running"` (e.g., to `failed` / `needs_attention`) so subsequent KB runs are never deadlocked; add failure-closure tests.
   - Assign new `ProductStore` migrations starting at `028+` (`apps/product-store/src/store/schema.rs`) without colliding with `main`'s schema v27 or `crates/state` memory schema v8.
