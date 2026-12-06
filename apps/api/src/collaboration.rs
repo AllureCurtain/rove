@@ -838,6 +838,7 @@ async fn deliver_child_message(
         content: content.to_string(),
         idempotency_key: Some(idempotency_key.to_string()),
         attachments: Vec::new(),
+        workbench: None,
     };
     let (_, Json(message)) = super::product::routes::create_product_session_message(
         State(state.clone()),
@@ -1388,6 +1389,7 @@ mod tests {
             profile_id: None,
             model: None,
             capabilities: capabilities.iter().map(|value| value.to_string()).collect(),
+            skill_refs: Vec::new(),
             max_steps: 16,
             revision: 1,
             created_at: String::new(),

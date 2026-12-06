@@ -2721,10 +2721,17 @@ impl ProductRepository {
         let content = request.content.trim();
         validate_control_message(content, request.idempotency_key.as_deref())?;
         let attachments = message_attachment_refs(&request.attachments);
+        let workbench = request
+            .workbench
+            .clone()
+            .map(crate::ProductTurnWorkbenchRequest::normalized)
+            .transpose()?
+            .unwrap_or_default();
+        let has_workbench_row = request.workbench.is_some();
         let mut connection = self.database.connect()?;
         let transaction = immediate_transaction(&mut connection)?;
         let session = get_session(&transaction, session_id)?;
-        let digest = message_request_digest(content, &attachments);
+        let digest = message_request_digest(content, &attachments, &workbench)?;
         if let Some(key) = request.idempotency_key.as_deref()
             && let Some(existing) = transaction
                 .query_row(
@@ -2763,10 +2770,22 @@ impl ProductRepository {
                     "idempotency_key belongs to a legacy control, not a product message",
                 ));
             }
-            // The digest covers the attachment set as well as the text, so a
-            // replay that cites a different set is a conflict rather than a
-            // silent success that returns the first message's attachments.
+            // The digest covers the attachment set, normalized workbench, and
+            // text. Preserve the more specific workbench conflict for clients.
             if existing_digest != digest {
+                let existing_workbench = crate::workbench_control::read_context_in_transaction(
+                    &transaction,
+                    session_id,
+                    &existing.id,
+                )?
+                .map(|record| record.request())
+                .unwrap_or_default();
+                if existing_workbench != workbench {
+                    return Err(ProductStoreError::new(
+                        ProductErrorCode::ProductMessageIdempotencyConflict,
+                        "idempotency_key already exists with different workbench content",
+                    ));
+                }
                 return Err(ProductStoreError::new(
                     ProductErrorCode::ProductControlConflict,
                     "idempotency_key already exists with a different message request",
@@ -2852,6 +2871,15 @@ impl ProductRepository {
                 ],
             )
             .map_err(storage_error)?;
+        if has_workbench_row {
+            crate::workbench_control::insert_context_in_transaction(
+                &transaction,
+                session_id,
+                &control_id,
+                &workbench,
+                &now,
+            )?;
+        }
         let message = get_message_in_transaction(
             &transaction,
             self.attachment_root().as_path(),
@@ -9318,22 +9346,27 @@ fn message_attachment_refs(
         .collect()
 }
 
-/// The idempotency digest of one message request.
-///
-/// A message with no attachments digests exactly its trimmed content, which is
-/// the value every existing message row already carries, so replay behaviour for
-/// old payloads is byte-identical. A message with attachments folds in the
-/// canonical id set — sorted, so the same set in a different order is the same
-/// request — which makes a different attachment set a different request.
+/// Default workbench keeps the legacy digest byte-identical. Non-empty
+/// workbench joins its normalized JSON after the content and canonical
+/// attachment IDs, so a workbench change can never replay as the old request.
 fn message_request_digest(
     content: &str,
     attachments: &[rove_engine::conversation::MessageAttachmentRef],
-) -> String {
+    workbench: &crate::ProductTurnWorkbenchRequest,
+) -> Result<String, ProductStoreError> {
     let ids = rove_engine::conversation::canonical_attachment_ids(attachments);
-    if ids.is_empty() {
-        return rove_foundation::prompt_metadata::stable_hash(content);
+    let legacy = if ids.is_empty() {
+        rove_foundation::prompt_metadata::stable_hash(content)
+    } else {
+        rove_foundation::prompt_metadata::stable_hash(&format!("{content}\u{1f}{ids}"))
+    };
+    if workbench == &crate::ProductTurnWorkbenchRequest::default() {
+        return Ok(legacy);
     }
-    rove_foundation::prompt_metadata::stable_hash(&format!("{content}\u{1f}{ids}"))
+    let workbench = serde_json::to_string(workbench).map_err(storage_error)?;
+    Ok(rove_foundation::prompt_metadata::stable_hash(&format!(
+        "{legacy}\u{1f}workbench\u{1f}{workbench}"
+    )))
 }
 
 fn get_message_in_transaction(

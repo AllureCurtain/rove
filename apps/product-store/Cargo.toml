@@ -10,6 +10,7 @@ async-trait.workspace = true
 base64 = "0.22"
 chrono.workspace = true
 reqwest.workspace = true
+rove-agents.workspace = true
 rove-app-bootstrap.workspace = true
 rove-models.workspace = true
 rove-engine.workspace = true

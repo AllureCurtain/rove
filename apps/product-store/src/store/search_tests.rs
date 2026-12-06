@@ -56,6 +56,7 @@ async fn send(store: &SqliteProductStore, session_id: &ProductSessionId, content
                 content: content.to_string(),
                 idempotency_key: None,
                 attachments: Vec::new(),
+                workbench: None,
             },
         )
         .await

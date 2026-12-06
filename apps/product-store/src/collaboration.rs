@@ -24,6 +24,8 @@ pub struct AgentRole {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub skill_refs: Vec<String>,
     pub max_steps: u32,
     pub revision: u64,
     pub created_at: String,
@@ -43,6 +45,8 @@ pub struct AgentRoleInput {
     pub model: Option<String>,
     #[serde(default)]
     pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub skill_refs: Vec<String>,
     #[serde(default = "default_role_max_steps")]
     pub max_steps: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1423,6 +1427,7 @@ fn validate_new_role(input: AgentRoleInput) -> Result<AgentRole, ProductStoreErr
     let mut capabilities = input.capabilities;
     capabilities.sort();
     capabilities.dedup();
+    let skill_refs = crate::normalize_skill_refs(input.skill_refs)?;
     if capabilities.len() > 64
         || capabilities
             .iter()
@@ -1439,6 +1444,7 @@ fn validate_new_role(input: AgentRoleInput) -> Result<AgentRole, ProductStoreErr
         profile_id: input.profile_id.filter(|value| !value.trim().is_empty()),
         model: input.model.filter(|value| !value.trim().is_empty()),
         capabilities,
+        skill_refs,
         max_steps: input.max_steps,
         revision: 1,
         created_at: timestamp.clone(),
@@ -1543,6 +1549,7 @@ mod tests {
             profile_id: None,
             model: None,
             capabilities: vec!["files.read".to_string()],
+            skill_refs: Vec::new(),
             max_steps: 16,
             expected_revision: revision,
         }
@@ -1802,6 +1809,7 @@ mod tests {
                     content: "must not execute automatically".to_string(),
                     idempotency_key: Some("queued".to_string()),
                     attachments: Vec::new(),
+                    workbench: None,
                 },
             )
             .await
@@ -1874,6 +1882,7 @@ mod tests {
                     content: "Follow up after the current run".into(),
                     idempotency_key: Some("key".into()),
                     attachments: Vec::new(),
+                    workbench: None,
                 },
             )
             .await
@@ -2034,6 +2043,7 @@ mod tests {
                     content: "Start this task".into(),
                     idempotency_key: Some("initial-message:task".into()),
                     attachments: Vec::new(),
+                    workbench: None,
                 },
             )
             .await
@@ -2114,6 +2124,95 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!serde_json::to_string(&detail).unwrap().contains(canary));
+    }
+
+    #[test]
+    fn legacy_role_json_decodes_with_empty_skill_refs() {
+        let role: AgentRole = serde_json::from_value(serde_json::json!({
+            "id": "role-legacy",
+            "name": "Legacy",
+            "description": "",
+            "instructions": "",
+            "capabilities": ["files.read"],
+            "max_steps": 16,
+            "revision": 1,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        assert!(role.skill_refs.is_empty());
+        let input: AgentRoleInput = serde_json::from_value(serde_json::json!({
+            "name": "Legacy",
+            "capabilities": [],
+            "max_steps": 16
+        }))
+        .unwrap();
+        assert!(input.skill_refs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn role_skill_refs_are_normalized_and_frozen_into_task_snapshots() {
+        let (_temp, _store, collaboration, child) = fixture().await;
+        let mut input = role_input(None);
+        input.name = "Skill reviewer".to_string();
+        input.skill_refs = vec![
+            " workspace:review ".to_string(),
+            "global:source-check".to_string(),
+            "global:source-check".to_string(),
+        ];
+        let role = collaboration.create_role(input).await.unwrap();
+        assert_eq!(
+            role.skill_refs,
+            vec!["global:source-check", "workspace:review"]
+        );
+        let parent_session_id = collaboration
+            .task_detail("task".to_string())
+            .await
+            .unwrap()
+            .unwrap()
+            .parent_session_id;
+        collaboration
+            .insert_group(
+                NewTaskGroup {
+                    id: "skill-group".to_string(),
+                    parent_session_id,
+                    parent_job_id: None,
+                    parent_run_id: None,
+                    parent_call_id: "skill-call".to_string(),
+                    title: "Skill snapshot".to_string(),
+                    idempotency_key: "skill-group-key".to_string(),
+                },
+                vec![NewSubtask {
+                    id: "skill-task".to_string(),
+                    group_id: "skill-group".to_string(),
+                    child_session_id: child.to_string(),
+                    role: role.clone(),
+                    title: "Review".to_string(),
+                    prompt: "Read with Skills".to_string(),
+                    attempt_id: "skill-initial".to_string(),
+                    attempt_kind: "initial".to_string(),
+                    idempotency_key: Some("skill-initial".to_string()),
+                }],
+            )
+            .await
+            .unwrap();
+        let snapshot = collaboration
+            .task_detail("skill-task".to_string())
+            .await
+            .unwrap()
+            .unwrap()
+            .task
+            .role;
+        assert_eq!(snapshot.skill_refs, role.skill_refs);
+        let stored_json: String = Connection::open(_temp.path().join("product.sqlite"))
+            .unwrap()
+            .query_row(
+                "SELECT role_snapshot_json FROM product_subtasks WHERE task_id='skill-task'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(stored_json.contains("global:source-check"));
     }
 
     #[test]

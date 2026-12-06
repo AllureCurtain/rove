@@ -114,6 +114,12 @@
             "minimum": 0,
             "type": "integer"
           },
+          "skill_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "updated_at": {
             "type": "string"
           }
@@ -172,6 +178,12 @@
               "string",
               "null"
             ]
+          },
+          "skill_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -1182,6 +1194,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "workbench": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProductTurnWorkbenchRequest",
+                "description": "Optional local workbench controls; omission preserves the legacy request."
+              }
             ]
           }
         },
@@ -3885,6 +3908,7 @@
           "project_trust_unavailable",
           "project_trust_required",
           "migration_idempotency_conflict",
+          "product_message_idempotency_conflict",
           "product_control_conflict",
           "product_control_rejected",
           "product_events_expired",
@@ -8039,6 +8063,65 @@
           "invalidated_capabilities",
           "granted_capabilities"
         ],
+        "type": "object"
+      },
+      "ProductTurnWorkbenchAction": {
+        "oneOf": [
+          {
+            "properties": {
+              "job_id": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "knowledge_process"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "job_id",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "skill_distill"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ProductTurnWorkbenchRequest": {
+        "additionalProperties": false,
+        "description": "Optional workbench behavior attached to one durable product message.",
+        "properties": {
+          "action": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProductTurnWorkbenchAction"
+              }
+            ]
+          },
+          "skill_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
         "type": "object"
       },
       "ProductUsage": {

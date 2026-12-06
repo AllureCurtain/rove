@@ -295,6 +295,7 @@ async fn fire_task_once(
                 content: task.prompt.clone(),
                 idempotency_key: Some(idempotency_key),
                 attachments: Vec::new(),
+                workbench: None,
             },
         )
         .await;
@@ -424,6 +425,7 @@ async fn deliver_claimed_fire(
                 content: claim.task.prompt.clone(),
                 idempotency_key: Some(idempotency_key),
                 attachments: Vec::new(),
+                workbench: None,
             },
         )
         .await;

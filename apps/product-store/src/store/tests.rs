@@ -1900,6 +1900,7 @@ async fn unified_messages_are_fifo_idempotent_and_race_through_one_authority() {
                 content: " first ".to_string(),
                 idempotency_key: Some("message-1".to_string()),
                 attachments: Vec::new(),
+                workbench: None,
             },
         )
         .await
@@ -1913,6 +1914,7 @@ async fn unified_messages_are_fifo_idempotent_and_race_through_one_authority() {
                 content: "first".to_string(),
                 idempotency_key: Some("message-1".to_string()),
                 attachments: Vec::new(),
+                workbench: None,
             },
         )
         .await
@@ -1926,6 +1928,7 @@ async fn unified_messages_are_fifo_idempotent_and_race_through_one_authority() {
                 content: "second".to_string(),
                 idempotency_key: Some("message-2".to_string()),
                 attachments: Vec::new(),
+                workbench: None,
             },
         )
         .await
@@ -2013,6 +2016,7 @@ async fn unified_messages_are_fifo_idempotent_and_race_through_one_authority() {
                 content: "different".to_string(),
                 idempotency_key: Some("message-1".to_string()),
                 attachments: Vec::new(),
+                workbench: None,
             },
         )
         .await
@@ -2035,6 +2039,7 @@ async fn reordering_the_successor_queue_changes_the_claim_order_without_rewritin
                     content: format!("message-{index}"),
                     idempotency_key: None,
                     attachments: Vec::new(),
+                    workbench: None,
                 },
             )
             .await
@@ -2137,6 +2142,7 @@ async fn a_reorder_list_that_does_not_cover_the_queue_is_rejected_without_moving
                     content: format!("message-{index}"),
                     idempotency_key: None,
                     attachments: Vec::new(),
+                    workbench: None,
                 },
             )
             .await
@@ -2152,6 +2158,7 @@ async fn a_reorder_list_that_does_not_cover_the_queue_is_rejected_without_moving
                 content: "other session".to_string(),
                 idempotency_key: None,
                 attachments: Vec::new(),
+                workbench: None,
             },
         )
         .await
@@ -2237,6 +2244,7 @@ async fn an_idle_session_queue_is_listed_for_recovery_and_drained_in_its_reorder
                     content: format!("message-{index}"),
                     idempotency_key: None,
                     attachments: Vec::new(),
+                    workbench: None,
                 },
             )
             .await
@@ -2318,6 +2326,7 @@ async fn promoting_a_successor_moves_it_to_the_queue_head_without_steering() {
                     content: format!("message-{index}"),
                     idempotency_key: None,
                     attachments: Vec::new(),
+                    workbench: None,
                 },
             )
             .await
@@ -2415,6 +2424,7 @@ async fn unified_message_rejects_legacy_idempotency_and_terminal_revoke() {
                 content: "legacy".to_string(),
                 idempotency_key: Some("same-key".to_string()),
                 attachments: Vec::new(),
+                workbench: None,
             },
         )
         .await
@@ -2432,6 +2442,7 @@ async fn unified_message_rejects_legacy_idempotency_and_terminal_revoke() {
                 content: "next".to_string(),
                 idempotency_key: Some("message-key".to_string()),
                 attachments: Vec::new(),
+                workbench: None,
             },
         )
         .await
@@ -4074,6 +4085,7 @@ async fn product_events_record_committed_directory_facts_without_user_text() {
                 content: "secret planning note".to_string(),
                 idempotency_key: None,
                 attachments: Vec::new(),
+                workbench: None,
             },
         )
         .await
@@ -4495,6 +4507,7 @@ async fn due_scan_claims_once_and_enqueues_are_idempotent() {
                 content: task.prompt.clone(),
                 idempotency_key: Some(idempotency_key.clone()),
                 attachments: Vec::new(),
+                workbench: None,
             },
         )
         .await
@@ -4517,6 +4530,7 @@ async fn due_scan_claims_once_and_enqueues_are_idempotent() {
                 content: task.prompt.clone(),
                 idempotency_key: Some(idempotency_key),
                 attachments: Vec::new(),
+                workbench: None,
             },
         )
         .await
@@ -4561,6 +4575,7 @@ async fn run_now_reserves_a_manual_fire_and_history_records_it() {
                 content: task.prompt.clone(),
                 idempotency_key: Some(format!("sched:{}:{fire_at}", task.id.as_str())),
                 attachments: Vec::new(),
+                workbench: None,
             },
         )
         .await

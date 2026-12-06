@@ -1748,6 +1748,7 @@ export interface components {
             profile_id?: string | null;
             /** Format: int64 */
             revision: number;
+            skill_refs?: string[];
             updated_at: string;
         };
         AgentRoleInput: {
@@ -1761,6 +1762,7 @@ export interface components {
             model?: string | null;
             name: string;
             profile_id?: string | null;
+            skill_refs?: string[];
         };
         AgentRolesResponse: {
             roles: components["schemas"]["AgentRole"][];
@@ -2092,6 +2094,7 @@ export interface components {
             attachments?: components["schemas"]["ProductMessageAttachmentRequest"][];
             content: string;
             idempotency_key?: string | null;
+            workbench?: null | components["schemas"]["ProductTurnWorkbenchRequest"];
         };
         CreateProductPreviewRequest: {
             /** @description Workspace-relative path of the HTML entry file (e.g. `dist/index.html`). */
@@ -3065,7 +3068,7 @@ export interface components {
         /** @enum {string} */
         ProductDiffSource: "run" | "git";
         /** @enum {string} */
-        ProductErrorCode: "product_not_found" | "product_invalid_input" | "product_store_unavailable" | "product_session_active" | "product_session_workspace_mismatch" | "product_session_resume_conflict" | "product_session_runtime_state_missing" | "product_session_runtime_state_corrupt" | "product_binding_corrupt" | "product_revision_conflict" | "product_memory_invalid_slug" | "product_memory_not_found" | "product_memory_conflict" | "product_mcp_invalid_input" | "product_mcp_not_found" | "product_mcp_conflict" | "project_trust_invalid_input" | "project_trust_unavailable" | "project_trust_required" | "migration_idempotency_conflict" | "product_control_conflict" | "product_control_rejected" | "product_events_expired" | "product_fork_conflict" | "product_fork_source_invalid" | "product_session_model_config_conflict" | "product_provider_profile_unavailable" | "provider_unavailable_for_resume" | "provider_changed_for_resume" | "review_target_unavailable" | "review_conflict" | "review_unavailable" | "product_storage_failure" | "product_preview_invalid_input" | "product_preview_not_found" | "product_preview_unavailable" | "product_preview_limit" | "product_artifact_too_large" | "product_attachment_invalid_input" | "product_attachment_not_found" | "product_attachment_conflict" | "product_attachment_quota" | "product_attachment_too_large" | "product_attachment_busy" | "product_attachment_timeout" | "product_attachment_unavailable" | "product_file_op_invalid_input" | "product_file_op_conflict";
+        ProductErrorCode: "product_not_found" | "product_invalid_input" | "product_store_unavailable" | "product_session_active" | "product_session_workspace_mismatch" | "product_session_resume_conflict" | "product_session_runtime_state_missing" | "product_session_runtime_state_corrupt" | "product_binding_corrupt" | "product_revision_conflict" | "product_memory_invalid_slug" | "product_memory_not_found" | "product_memory_conflict" | "product_mcp_invalid_input" | "product_mcp_not_found" | "product_mcp_conflict" | "project_trust_invalid_input" | "project_trust_unavailable" | "project_trust_required" | "migration_idempotency_conflict" | "product_message_idempotency_conflict" | "product_control_conflict" | "product_control_rejected" | "product_events_expired" | "product_fork_conflict" | "product_fork_source_invalid" | "product_session_model_config_conflict" | "product_provider_profile_unavailable" | "provider_unavailable_for_resume" | "provider_changed_for_resume" | "review_target_unavailable" | "review_conflict" | "review_unavailable" | "product_storage_failure" | "product_preview_invalid_input" | "product_preview_not_found" | "product_preview_unavailable" | "product_preview_limit" | "product_artifact_too_large" | "product_attachment_invalid_input" | "product_attachment_not_found" | "product_attachment_conflict" | "product_attachment_quota" | "product_attachment_too_large" | "product_attachment_busy" | "product_attachment_timeout" | "product_attachment_unavailable" | "product_file_op_invalid_input" | "product_file_op_conflict";
         /**
          * @description One product-level directory fact.
          *
@@ -4480,6 +4483,19 @@ export interface components {
             invalidated_capabilities: string[];
             state: components["schemas"]["ProductTrustState"];
             workspace_id: components["schemas"]["ProductWorkspaceId"];
+        };
+        ProductTurnWorkbenchAction: {
+            job_id: string;
+            /** @enum {string} */
+            kind: "knowledge_process";
+        } | {
+            /** @enum {string} */
+            kind: "skill_distill";
+        };
+        /** @description Optional workbench behavior attached to one durable product message. */
+        ProductTurnWorkbenchRequest: {
+            action?: null | components["schemas"]["ProductTurnWorkbenchAction"];
+            skill_refs?: string[];
         };
         ProductUsage: {
             /** Format: int32 */
