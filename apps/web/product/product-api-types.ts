@@ -303,6 +303,11 @@ export const MAX_PRODUCT_SEARCH_QUERY_BYTES = 128;
 
 export const MAX_PRODUCT_SEARCH_LIMIT = 100;
 
+/** Bounds shared with ProductStore's explicit per-turn/per-role Skill refs. */
+export const MAX_WORKBENCH_SKILL_REFS = 8;
+export const MAX_WORKBENCH_SKILL_REF_BYTES = 160;
+export const MAX_WORKBENCH_KNOWLEDGE_JOB_ID_BYTES = 256;
+
 /**
  * One session-scoped message search hit (R7 step 1). The excerpt is bounded and
  * already redacted server-side, so it is rendered verbatim rather than
@@ -504,6 +509,10 @@ export type ProductControlsResponse = Schema<"ProductControlsResponse">;
 export type ProductMessageDelivery = Schema<"ProductMessageDelivery">;
 export type ProductMessageStatus = Schema<"ProductMessageStatus">;
 export type ProductMessage = Schema<"ProductMessage">;
+export type ProductTurnWorkbenchAction = Schema<"ProductTurnWorkbenchAction">;
+export type ProductTurnWorkbenchRequest = Schema<"ProductTurnWorkbenchRequest">;
+export type ProductSkillView = Schema<"ProductSkillView">;
+export type ProductSkillListResponse = Schema<"ProductSkillListResponse">;
 export type CreateProductMessageRequest = Schema<"CreateProductMessageRequest">;
 export type ProductMessagesResponse = Schema<"ProductMessagesResponse">;
 export type PromoteProductMessageRequest = Schema<"PromoteProductMessageRequest">;
@@ -2311,7 +2320,7 @@ export function parseCreateProductMessageRequest(
   path = "create product message request",
 ): CreateProductMessageRequest {
   const record = expectRecord(value, path);
-  expectOnlyKeys(record, ["content", "idempotency_key", "attachments"], path);
+  expectOnlyKeys(record, ["content", "idempotency_key", "attachments", "workbench"], path);
   const content = expectString(record.content, `${path}.content`, {
     maxBytes: MAX_PRODUCT_CONTROL_CONTENT_BYTES,
   }).trim();
@@ -2337,7 +2346,89 @@ export function parseCreateProductMessageRequest(
   if (attachments !== undefined && attachments.length > 0) {
     request.attachments = attachments;
   }
+  if (record.workbench !== undefined && record.workbench !== null) {
+    request.workbench = parseProductTurnWorkbenchRequest(
+      record.workbench,
+      `${path}.workbench`,
+    );
+  }
   return request;
+}
+
+/**
+ * Validate the only workbench intent a product message may carry. In particular,
+ * this is not a Skill detail/body channel: a reference is a qualified metadata
+ * identity and the server resolves and freezes its content when the turn starts.
+ */
+export function parseProductTurnWorkbenchRequest(
+  value: unknown,
+  path = "product turn workbench request",
+): ProductTurnWorkbenchRequest {
+  const record = expectRecord(value, path);
+  expectOnlyKeys(record, ["skill_refs", "action"], path);
+  const rawRefs = expectArray(
+    record.skill_refs,
+    `${path}.skill_refs`,
+    (item, itemPath) =>
+      expectString(item, itemPath, {
+        nonEmpty: true,
+        maxBytes: MAX_WORKBENCH_SKILL_REF_BYTES,
+        noControlCharacters: true,
+      }).trim(),
+    MAX_WORKBENCH_SKILL_REFS,
+  );
+  const refs = new Set<string>();
+  for (const [index, skillRef] of rawRefs.entries()) {
+    if (
+      !/^(?:global|workspace):[A-Za-z0-9._-]+$/u.test(skillRef) ||
+      // ProductStore applies the workspace prefix's 10-byte allowance to both
+      // scopes, so a global ref may not smuggle a 151–153 byte name through.
+      skillRef.slice(skillRef.indexOf(":") + 1).length >
+        MAX_WORKBENCH_SKILL_REF_BYTES - "workspace:".length
+    ) {
+      return schemaError(
+        `${path}.skill_refs[${index}]`,
+        "a qualified global:name or workspace:name Skill ref",
+      );
+    }
+    refs.add(skillRef);
+  }
+  const request: ProductTurnWorkbenchRequest = {
+    skill_refs: [...refs].sort(),
+  };
+  if (record.action !== undefined && record.action !== null) {
+    request.action = parseProductTurnWorkbenchAction(
+      record.action,
+      `${path}.action`,
+    );
+  }
+  return request;
+}
+
+function parseProductTurnWorkbenchAction(
+  value: unknown,
+  path: string,
+): ProductTurnWorkbenchAction {
+  const record = expectRecord(value, path);
+  const kind = expectEnum(
+    record.kind,
+    ["knowledge_process", "skill_distill"] as const,
+    `${path}.kind`,
+  );
+  if (kind === "skill_distill") {
+    expectOnlyKeys(record, ["kind"], path);
+    return { kind };
+  }
+  expectOnlyKeys(record, ["kind", "job_id"], path);
+  const jobId = expectString(record.job_id, `${path}.job_id`, {
+    nonEmpty: true,
+    maxBytes: MAX_WORKBENCH_KNOWLEDGE_JOB_ID_BYTES,
+    noControlCharacters: true,
+  }).trim();
+  if (!jobId) {
+    return schemaError(`${path}.job_id`, "a non-empty string");
+  }
+  return { kind, job_id: jobId };
 }
 
 function parseProductMessageAttachmentRequest(

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  MAX_WORKBENCH_SKILL_REFS,
   ProductApiSchemaError,
+  parseCreateProductMessageRequest,
   parseStreamEvent,
 } from "./product-api-types";
 import { readPromptBuildMetadata, readPromptPruningFacts } from "../lib/rove-types";
@@ -70,6 +72,118 @@ describe("stream event frame guard", () => {
  * outside the wire bounds are withheld — the live path renders the transcript
  * without the facts rather than failing the frame over them.
  */
+
+describe("create product message workbench guard", () => {
+  it("keeps the legacy request unchanged when workbench is absent", () => {
+    expect(
+      parseCreateProductMessageRequest({
+        content: "  ordinary message  ",
+        idempotency_key: "message-1",
+      }),
+    ).toEqual({ content: "ordinary message", idempotency_key: "message-1" });
+  });
+
+  it("normalizes bounded qualified refs and preserves both action variants", () => {
+    expect(
+      parseCreateProductMessageRequest({
+        content: "use these methods",
+        workbench: {
+          skill_refs: [
+            " workspace:local-research ",
+            "global:source_review",
+            "workspace:local-research",
+          ],
+          action: { kind: "knowledge_process", job_id: " job-1 " },
+        },
+      }),
+    ).toEqual({
+      content: "use these methods",
+      workbench: {
+        skill_refs: ["global:source_review", "workspace:local-research"],
+        action: { kind: "knowledge_process", job_id: "job-1" },
+      },
+    });
+    expect(
+      parseCreateProductMessageRequest({
+        content: "distill",
+        workbench: { skill_refs: [], action: { kind: "skill_distill" } },
+      }).workbench,
+    ).toEqual({ skill_refs: [], action: { kind: "skill_distill" } });
+  });
+
+  it("refuses malformed or unbounded Skill refs", () => {
+    const invalidRefs: unknown[] = [
+      "source-review",
+      "project:source-review",
+      "workspace:",
+      "workspace:two:parts",
+      "workspace:path/to/skill",
+      "workspace:white space",
+      "global:bad\nname",
+      `workspace:${"a".repeat(151)}`,
+      `global:${"a".repeat(151)}`,
+      7,
+      null,
+    ];
+    for (const skillRef of invalidRefs) {
+      expect(
+        () =>
+          parseCreateProductMessageRequest({
+            content: "test",
+            workbench: { skill_refs: [skillRef] },
+          }),
+        JSON.stringify(skillRef),
+      ).toThrow(ProductApiSchemaError);
+    }
+    expect(() =>
+      parseCreateProductMessageRequest({
+        content: "test",
+        workbench: {
+          skill_refs: Array.from(
+            { length: MAX_WORKBENCH_SKILL_REFS + 1 },
+            () => "global:duplicate",
+          ),
+        },
+      }),
+    ).toThrow(ProductApiSchemaError);
+    expect(() =>
+      parseCreateProductMessageRequest({
+        content: "test",
+        workbench: { skill_refs: "global:source-review" },
+      }),
+    ).toThrow(ProductApiSchemaError);
+  });
+
+  it("refuses malformed actions and unknown workbench fields", () => {
+    const invalidActions: unknown[] = [
+      {},
+      { kind: "skill_execute" },
+      { kind: "knowledge_process" },
+      { kind: "knowledge_process", job_id: "   " },
+      { kind: "knowledge_process", job_id: `job\n1` },
+      { kind: "knowledge_process", job_id: "j".repeat(257) },
+      { kind: "knowledge_process", job_id: "job-1", extra: true },
+      { kind: "skill_distill", job_id: "not-allowed" },
+      "skill_distill",
+    ];
+    for (const action of invalidActions) {
+      expect(
+        () =>
+          parseCreateProductMessageRequest({
+            content: "test",
+            workbench: { skill_refs: [], action },
+          }),
+        JSON.stringify(action),
+      ).toThrow(ProductApiSchemaError);
+    }
+    expect(() =>
+      parseCreateProductMessageRequest({
+        content: "test",
+        workbench: { skill_refs: [], body: "must not cross this boundary" },
+      }),
+    ).toThrow(ProductApiSchemaError);
+  });
+});
 
 describe("prompt build pruning facts", () => {
   const baseMetadata = {

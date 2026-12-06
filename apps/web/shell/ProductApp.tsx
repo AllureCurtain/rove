@@ -27,6 +27,7 @@ import { TodoDock } from "../chat/TodoDock";
 import type {
   ComposerCommand,
   ComposerFileSuggestion,
+  ComposerSendOptions,
 } from "../chat/Composer";
 import {
   contextUsage as computeContextUsage,
@@ -293,6 +294,9 @@ function ServerProductApp({ draftStore }: {
   // (design §8/A11): it opens a modal instead of occupying a work-panel tab.
   const [exportSessionId, setExportSessionId] = useState<string | null>(null);
   const [agentRolesOpen, setAgentRolesOpen] = useState(false);
+  const [sessionSkillRefs, setSessionSkillRefs] = useState<
+    Record<string, readonly string[]>
+  >({});
   const [collaborationRefreshToken, setCollaborationRefreshToken] = useState(0);
   const refreshCollaboration = useCallback(() => {
     setCollaborationRefreshToken((value) => value + 1);
@@ -1357,6 +1361,7 @@ function ServerProductApp({ draftStore }: {
     message: string,
     attachments: ProductMessageAttachmentRequest[],
     delivery?: ProductMessageDelivery,
+    options?: ComposerSendOptions,
   ): Promise<boolean> {
     if (editingQueuedMessageId) {
       const originalId = editingQueuedMessageId;
@@ -1368,7 +1373,7 @@ function ServerProductApp({ draftStore }: {
       }
       setEditingQueuedMessageId(null);
     }
-    const accepted = await continuity.send(message, attachments, delivery);
+    const accepted = await continuity.send(message, attachments, delivery, options);
     // U10: a send whose text is still the armed annotation draft marks that
     // annotation resolved with the durable message the send produced. The
     // marker is display metadata — a lookup or PATCH failure is swallowed so a
@@ -2486,6 +2491,20 @@ function ServerProductApp({ draftStore }: {
                   interactionSuppressed={
                     continuity.runState.pendingPlanApproval != null || waitingInput != null
                   }
+                  workspaceId={displayWorkspace.id}
+                  skillRefs={sessionSkillRefs[displaySession.id] ?? []}
+                  onSkillRefsChange={(refs) => {
+                    const sessionId = displaySession.id;
+                    setSessionSkillRefs((current) => ({
+                      ...current,
+                      [sessionId]: refs,
+                    }));
+                  }}
+                  onDistillSession={
+                    activeSession?.lastOutcome === "success" && !busy
+                      ? continuity.distillSession
+                      : undefined
+                  }
                 />
                   </div>
                 </div>
@@ -2612,7 +2631,10 @@ function ServerProductApp({ draftStore }: {
             />
           ) : null}
           {agentRolesOpen ? (
-            <AgentRolesDialog onClose={() => setAgentRolesOpen(false)} />
+            <AgentRolesDialog
+              workspaceId={activeWorkspace?.id ?? null}
+              onClose={() => setAgentRolesOpen(false)}
+            />
           ) : null}
         </div>
       )}

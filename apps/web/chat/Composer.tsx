@@ -68,6 +68,11 @@ import type {
   ProductMessageDelivery,
   ProductProviderModelsResponse,
 } from "../product/product-api-types";
+import { SkillAttachmentControl } from "./SkillAttachmentControl";
+
+export interface ComposerSendOptions {
+  skillRefs?: readonly string[];
+}
 
 /** Slash command offered in the composer menu, sourced by the product shell. */
 export interface ComposerCommand {
@@ -131,6 +136,10 @@ export function Composer({
   findFiles,
   queuedEditNotice,
   interactionSuppressed = false,
+  workspaceId,
+  skillRefs,
+  onSkillRefsChange,
+  onDistillSession,
 }: {
   draftBinding?: ComposerDraftBinding;
   /**
@@ -173,6 +182,7 @@ export function Composer({
      * Absent (or when nothing is running) the send is the plain one.
      */
     delivery?: ProductMessageDelivery,
+    options?: ComposerSendOptions,
   ) => Promise<boolean> | boolean;
   /**
    * Uploads one file for the active session (R8). Absent disables file
@@ -201,6 +211,12 @@ export function Composer({
    * error row folds away so the plate is the one alert on the band.
    */
   interactionSuppressed?: boolean;
+  /** Active workspace and controlled explicit Skill attachments for this draft. */
+  workspaceId?: string;
+  skillRefs?: readonly string[];
+  onSkillRefsChange?: (refs: string[]) => void;
+  /** Present only when the host has a completed, idle session that can distill. */
+  onDistillSession?: () => Promise<boolean> | boolean;
 }) {
   const { t } = useCopy();
   const draft = useComposerDraft(draftBinding);
@@ -211,6 +227,13 @@ export function Composer({
   // starts with an empty set, matching the draft store's lifecycle.
   const [attachments, setAttachments] = useState<PasteAttachment[]>([]);
   const [files, setFiles] = useState<ComposerFileRow[]>([]);
+  const selectedSkillRefs = useMemo(
+    () => [...new Set(skillRefs ?? [])].sort(),
+    [skillRefs],
+  );
+  const selectedSkillRefsRef = useRef<readonly string[]>(selectedSkillRefs);
+  selectedSkillRefsRef.current = selectedSkillRefs;
+  const [distillBusy, setDistillBusy] = useState(false);
   const [fileNotice, setFileNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   // Bytes for a row that failed and may be retried. Cleared the moment a row
@@ -317,6 +340,7 @@ export function Composer({
     text: string;
     chips: string[];
     files: string[];
+    skillRefs: string[];
     delivery?: ProductMessageDelivery;
     workspaceId?: string;
     productSessionId?: string;
@@ -365,7 +389,9 @@ export function Composer({
       armed.chips.length !== attachments.length ||
       armed.chips.some((chip, index) => chip !== attachments[index]?.text) ||
       armed.files.length !== files.length ||
-      armed.files.some((id, index) => id !== files[index]?.id);
+      armed.files.some((id, index) => id !== files[index]?.id) ||
+      armed.skillRefs.length !== selectedSkillRefs.length ||
+      armed.skillRefs.some((ref, index) => ref !== selectedSkillRefs[index]);
     if (changed) {
       pendingSendRef.current = null;
       setPendingSend(null);
@@ -387,6 +413,7 @@ export function Composer({
     disabled,
     files,
     message,
+    selectedSkillRefs,
     sendPaused,
     submitting,
     draftBinding?.workspaceId,
@@ -528,6 +555,7 @@ export function Composer({
           text: message,
           chips: attachments.map((attachment) => attachment.text),
           files: files.map((row) => row.id),
+          skillRefs: [...selectedSkillRefs],
           delivery,
           workspaceId: draftBinding?.workspaceId,
           productSessionId: draftBinding?.productSessionId,
@@ -542,13 +570,21 @@ export function Composer({
     const sentChips = attachments.map((attachment) => ({ text: attachment.text }));
     const sentFiles = sendReferencesFromRows(files);
     const sentAttachments = requestAttachmentsForSend(files);
+    const sentSkillRefs = [...selectedSkillRefs];
     await draft.submit(
       async (sent) => {
-        const accepted = await onSend(
-          composeMessageWithAttachments(sent, attachments),
-          sentAttachments,
-          delivery,
-        );
+        const accepted = sentSkillRefs.length > 0
+          ? await onSend(
+              composeMessageWithAttachments(sent, attachments),
+              sentAttachments,
+              delivery,
+              { skillRefs: sentSkillRefs },
+            )
+          : await onSend(
+              composeMessageWithAttachments(sent, attachments),
+              sentAttachments,
+              delivery,
+            );
         if (accepted) {
           lastSendAcceptedAtRef.current = Date.now();
           setAttachments([]);
@@ -556,6 +592,14 @@ export function Composer({
           fileBlobsRef.current.clear();
           setPasteNotice(null);
           setFileNotice(null);
+          if (sentSkillRefs.length > 0 && onSkillRefsChange) {
+            // Consume exactly what the durable message accepted. A selection
+            // added while the request was in flight belongs to the next draft.
+            const sentSet = new Set(sentSkillRefs);
+            onSkillRefsChange(
+              selectedSkillRefsRef.current.filter((ref) => !sentSet.has(ref)),
+            );
+          }
         }
         return accepted;
       },
@@ -567,6 +611,21 @@ export function Composer({
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
     void submitDraft();
+  }
+
+  async function distillSession() {
+    if (!onDistillSession || distillBusy || disabled || busy) return;
+    setDistillBusy(true);
+    try {
+      // This is a real host-owned send, not a synthetic draft or a local success
+      // state. Saving/enabling any resulting draft remains a separate action.
+      await onDistillSession();
+    } catch {
+      // The host's continuity surface owns the durable-send error. Do not turn
+      // a rejected callback into an unhandled event or a local success notice.
+    } finally {
+      setDistillBusy(false);
+    }
   }
 
   function refreshTrigger(value: string, caret: number | null) {
@@ -900,6 +959,14 @@ export function Composer({
           {t("chat.attachmentDropHint")}
         </p>
       ) : null}
+      {variant === "session" && workspaceId && onSkillRefsChange ? (
+        <SkillAttachmentControl
+          workspaceId={workspaceId}
+          skillRefs={selectedSkillRefs}
+          onSkillRefsChange={onSkillRefsChange}
+          disabled={disabled || submitting}
+        />
+      ) : null}
       {attachments.length > 0 ? (
         <div className="chat-composer__attachments">
           {attachments.map((attachment) => (
@@ -1119,6 +1186,18 @@ export function Composer({
         ) : null}
         </div>
         <div className="chat-composer__actions">
+          {onDistillSession ? (
+            <button
+              type="button"
+              className="secondary"
+              disabled={disabled || busy || distillBusy}
+              aria-busy={distillBusy || undefined}
+              onClick={() => void distillSession()}
+              title={t("skills.distill.title")}
+            >
+              {distillBusy ? t("skills.distill.pending") : t("skills.distill.action")}
+            </button>
+          ) : null}
           {/* §6.2: the binding is persistent furniture, not placeholder copy —
               it stays readable while a draft is being typed and follows the
               send-key preference. */}

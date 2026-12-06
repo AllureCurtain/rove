@@ -9636,3 +9636,789 @@ kbd[data-unbound="true"] {
     padding: 7px;
   }
 }
+
+/* ─── Skills management and composer Skill attachment ─────────────────────── */
+.product-app-frame[data-ui-version="v2"] .skill-attachment-control {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--cp-surface);
+  font-family: var(--font-ui);
+}
+
+.product-app-frame[data-ui-version="v2"] .skill-attachment-control__heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--cp-fg-2);
+}
+
+.product-app-frame[data-ui-version="v2"] .skill-attachment-control__select {
+  max-width: 100%;
+  min-height: 30px;
+  border: 1px solid var(--cp-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--cp-bg);
+  color: var(--cp-fg);
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skill-attachment-control__selected {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .skill-attachment-chip {
+  gap: 6px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skill-attachment-chip[data-blocked="true"] {
+  border-color: var(--cp-warning);
+  background: var(--cp-warning-soft);
+  color: var(--cp-warning);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings {
+  display: grid;
+  width: min(1080px, 100%);
+  min-width: 0;
+  margin-inline: auto;
+  gap: 16px;
+  color: var(--cp-fg);
+  font-family: var(--font-ui);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings *,
+.product-app-frame[data-ui-version="v2"] .skills-settings *::before,
+.product-app-frame[data-ui-version="v2"] .skills-settings *::after {
+  box-sizing: border-box;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings :is(h2, h3, h4, p) {
+  margin: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings :is(code, pre) {
+  font-family: var(--font-mono);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings :is(button, input, textarea, select, summary, pre, [tabindex]):focus-visible {
+  outline: 2px solid var(--cp-focus-ring);
+  outline-offset: 2px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings :is(button, input, textarea, select):disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-header,
+.product-app-frame[data-ui-version="v2"] .skills-settings-toolbar,
+.product-app-frame[data-ui-version="v2"] .skills-settings-actions,
+.product-app-frame[data-ui-version="v2"] .skills-settings-form-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-header {
+  justify-content: space-between;
+  align-items: flex-start;
+  padding: 2px 0 4px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-header > div,
+.product-app-frame[data-ui-version="v2"] .skills-settings-section-heading > div,
+.product-app-frame[data-ui-version="v2"] .skills-settings-dialog-header > div {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-header h2 {
+  color: var(--cp-fg);
+  font-size: 24px;
+  line-height: 1.2;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-description,
+.product-app-frame[data-ui-version="v2"] .skills-settings-muted,
+.product-app-frame[data-ui-version="v2"] .skills-settings-meta {
+  max-width: 72ch;
+  color: var(--cp-fg-2);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-meta,
+.product-app-frame[data-ui-version="v2"] .skills-settings-eyebrow {
+  color: var(--cp-muted);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-eyebrow {
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-panel,
+.product-app-frame[data-ui-version="v2"] .skills-settings-section {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--cp-surface-raised);
+  padding: 16px;
+  box-shadow: var(--cp-shadow-xs);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings :is(.skills-settings-panel, .skills-settings-section) :is(h3, h4) {
+  color: var(--cp-fg);
+  line-height: 1.35;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings :is(.skills-settings-panel, .skills-settings-section) h3 {
+  font-size: 13px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings :is(.skills-settings-panel, .skills-settings-section) h4 {
+  font-size: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-note,
+.product-app-frame[data-ui-version="v2"] .skills-settings-notice,
+.product-app-frame[data-ui-version="v2"] .skills-settings-error {
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-note {
+  background: var(--cp-surface);
+  color: var(--cp-fg-2);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-note strong {
+  color: var(--cp-fg);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-notice {
+  background: var(--cp-success-soft);
+  color: var(--cp-success);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-error {
+  background: var(--cp-danger-soft);
+  color: var(--cp-danger);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-field input[type="file"] {
+  width: 100%;
+  min-height: 38px;
+  border-radius: var(--radius-md);
+  background: var(--cp-bg);
+  padding: 4px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings input[type="file"]::file-selector-button {
+  min-height: 28px;
+  margin-right: 8px;
+  border: 1px solid var(--cp-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--cp-surface-raised);
+  color: var(--cp-fg);
+  padding: 4px 9px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-list,
+.product-app-frame[data-ui-version="v2"] .skills-settings-draft-list,
+.product-app-frame[data-ui-version="v2"] .skills-settings-snapshot-list {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-code {
+  max-height: 360px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  border-radius: var(--radius-md);
+  background: var(--cp-bg);
+  color: var(--cp-fg);
+  padding: 12px;
+  font-size: 12px;
+  line-height: 1.55;
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-link {
+  min-height: 26px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--cp-accent);
+  padding: 3px 5px;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-button {
+  min-height: 32px;
+  border: 1px solid var(--cp-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--cp-surface-raised);
+  color: var(--cp-fg);
+  padding: 6px 11px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-button:hover:not(:disabled),
+.product-app-frame[data-ui-version="v2"] .skills-settings-link:hover:not(:disabled) {
+  background: var(--cp-surface);
+  color: var(--cp-accent);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-button-primary {
+  border-color: var(--cp-accent);
+  background: var(--cp-accent);
+  color: var(--cp-accent-on);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-button-primary:hover:not(:disabled) {
+  background: var(--cp-accent-hover);
+  color: var(--cp-accent-on);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-button-quiet {
+  background: transparent;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-tabs {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(110px, 1fr);
+  max-width: 100%;
+  border-radius: var(--radius-md);
+  background: var(--cp-surface);
+  padding: 3px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-tab {
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--cp-fg-2);
+  padding: 7px 12px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-tab[aria-selected="true"] {
+  background: var(--cp-accent);
+  color: var(--cp-accent-on);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-workspace {
+  display: grid;
+  grid-template-columns: minmax(250px, 0.8fr) minmax(0, 1.35fr);
+  align-items: start;
+  gap: 16px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-panel {
+  align-content: start;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-section-heading,
+.product-app-frame[data-ui-version="v2"] .skills-settings-dialog-header,
+.product-app-frame[data-ui-version="v2"] .skills-settings-resource-editor-heading,
+.product-app-frame[data-ui-version="v2"] .skills-settings-row-footer {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-skill-row,
+.product-app-frame[data-ui-version="v2"] .skills-settings-draft-row,
+.product-app-frame[data-ui-version="v2"] .skills-settings-snapshot-row {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  border-radius: var(--radius-md);
+  background: var(--cp-surface);
+  padding: 11px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-skill-row[data-selected="true"],
+.product-app-frame[data-ui-version="v2"] .skills-settings-snapshot-row[data-selected="true"] {
+  background: var(--cp-accent-soft);
+  box-shadow: inset 3px 0 0 var(--cp-accent);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-skill-row[aria-busy="true"],
+.product-app-frame[data-ui-version="v2"] .skills-settings-dialog[aria-busy="true"] {
+  cursor: progress;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-skill-row[aria-busy="true"] {
+  opacity: 0.72;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-skill-select {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  color: var(--cp-fg);
+  padding: 0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-skill-select strong,
+.product-app-frame[data-ui-version="v2"] .skills-settings-draft-row strong,
+.product-app-frame[data-ui-version="v2"] .skills-settings-resource-editor-heading strong {
+  overflow-wrap: anywhere;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-skill-select > span:not(.skills-settings-badge) {
+  color: var(--cp-fg-2);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-skill-select code {
+  color: var(--cp-muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-row-footer {
+  align-items: center;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-badge {
+  display: inline-flex;
+  width: fit-content;
+  align-items: center;
+  border-radius: var(--radius-pill);
+  background: var(--cp-accent-soft);
+  color: var(--cp-fg-2);
+  padding: 3px 8px;
+  min-height: 24px;
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-badge-blocked {
+  background: var(--cp-warning-soft);
+  color: var(--cp-warning);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-blockers {
+  display: grid;
+  gap: 5px;
+  border-radius: var(--radius-sm);
+  background: var(--cp-warning-soft);
+  color: var(--cp-warning);
+  padding: 8px 10px;
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-detail,
+.product-app-frame[data-ui-version="v2"] .skills-settings-subsection,
+.product-app-frame[data-ui-version="v2"] .skills-settings-resource-list {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-detail {
+  gap: 14px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-detail-header {
+  display: grid;
+  gap: 7px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-detail-header code {
+  color: var(--cp-muted);
+  overflow-wrap: anywhere;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-facts {
+  display: grid;
+  grid-template-columns: minmax(96px, max-content) minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 0;
+  border-radius: var(--radius-md);
+  background: var(--cp-surface);
+  padding: 10px 12px;
+  font-size: 11px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-facts dt {
+  color: var(--cp-muted);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-resource {
+  min-width: 0;
+  border-radius: var(--radius-md);
+  background: var(--cp-surface);
+  padding: 8px 10px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-resource summary {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--cp-fg);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-resource summary code {
+  overflow-wrap: anywhere;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-resource summary span {
+  color: var(--cp-muted);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-resource .skills-settings-code {
+  margin-top: 8px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-snapshot-summary {
+  gap: 4px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-snapshot-summary small {
+  color: var(--cp-muted);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-frozen {
+  border-left: 3px solid var(--cp-accent);
+  padding-left: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-state {
+  display: flex;
+  min-height: 88px;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  border-radius: var(--radius-md);
+  background: var(--cp-surface);
+  color: var(--cp-fg-2);
+  padding: 16px;
+  font-size: 12px;
+  text-align: center;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-state-error {
+  background: var(--cp-danger-soft);
+  color: var(--cp-danger);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-spinner {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--cp-border-strong);
+  border-top-color: var(--cp-accent);
+  border-radius: var(--radius-pill);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: grid;
+  place-items: center;
+  background: var(--cp-overlay);
+  padding: 16px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-dialog {
+  display: grid;
+  width: min(880px, 100%);
+  max-height: 90vh;
+  max-height: 90dvh;
+  gap: 16px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--cp-border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--cp-surface-raised);
+  color: var(--cp-fg);
+  padding: 18px;
+  box-shadow: var(--cp-shadow-md);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-dialog-header h3 {
+  font-size: 18px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-dialog-header p {
+  color: var(--cp-fg-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-form,
+.product-app-frame[data-ui-version="v2"] .skills-settings-fieldset,
+.product-app-frame[data-ui-version="v2"] .skills-settings-resource-editor {
+  display: grid;
+  min-width: 0;
+  gap: 13px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-fieldset {
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-fieldset:disabled {
+  opacity: 0.72;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-field {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  color: var(--cp-fg);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-field small {
+  color: var(--cp-muted);
+  font-weight: 400;
+  line-height: 1.4;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-field :is(input, textarea, select) {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  border: 1px solid var(--cp-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--cp-bg);
+  color: var(--cp-fg);
+  padding: 8px 10px;
+  font: inherit;
+  font-weight: 400;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-field textarea {
+  min-height: 88px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-field textarea.skills-settings-body-input {
+  min-height: 190px;
+  font-family: var(--font-mono);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-field input[readonly] {
+  background: var(--cp-surface);
+  color: var(--cp-muted);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-resource-editor {
+  margin: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--cp-surface);
+  padding: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-resource-editor-heading {
+  align-items: center;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-template {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--cp-fg-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-check input,
+.product-app-frame[data-ui-version="v2"] .skills-settings-choice input {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 1px 0 0;
+  accent-color: var(--cp-accent);
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-choice {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--cp-surface);
+  padding: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-choice legend {
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-choice label {
+  display: flex;
+  min-height: 30px;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .skills-settings-form-actions {
+  justify-content: flex-end;
+  padding-top: 4px;
+}
+
+@media (max-width: 960px) {
+  .product-app-frame[data-ui-version="v2"] .skills-settings-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 760px) {
+  .product-app-frame[data-ui-version="v2"] .skills-settings {
+    gap: 14px;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .skills-settings-header {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .skills-settings button {
+    min-height: 44px;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .skills-settings-panel,
+  .product-app-frame[data-ui-version="v2"] .skills-settings-section {
+    padding: 14px;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .skills-settings-dialog-backdrop {
+    padding: 12px;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .skills-settings-dialog {
+    max-height: calc(100dvh - 24px);
+    padding: 14px;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .skills-settings-frozen {
+    padding-left: 9px;
+  }
+}
+
+@media (max-width: 480px) {
+  .product-app-frame[data-ui-version="v2"] .skills-settings-header h2 {
+    font-size: 20px;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .skills-settings-form-actions,
+  .product-app-frame[data-ui-version="v2"] .skills-settings-form-actions .skills-settings-button,
+  .product-app-frame[data-ui-version="v2"] .skills-settings-toolbar > .skills-settings-button {
+    width: 100%;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .skills-settings-form-grid,
+  .product-app-frame[data-ui-version="v2"] .skills-settings-template,
+  .product-app-frame[data-ui-version="v2"] .skills-settings-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .product-app-frame[data-ui-version="v2"] .skills-settings-resource-editor {
+    padding: 10px;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .skills-settings-tabs {
+    width: 100%;
+    grid-auto-columns: minmax(0, 1fr);
+  }
+
+  .product-app-frame[data-ui-version="v2"] .skills-settings-toolbar {
+    align-items: stretch;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .skills-settings-facts dd {
+    margin-bottom: 5px;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .skills-settings-resource summary {
+    display: grid;
+  }
+}

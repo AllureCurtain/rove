@@ -26,9 +26,12 @@ import {
   type AgentRoleInput,
 } from "../product/collaboration-client";
 import {
+  CAPABILITY_DESCRIPTIONS,
   CAPABILITY_LABELS,
   ROLE_CAPABILITIES,
+  roleSkillRefs,
 } from "./model";
+import { SkillAttachmentControl } from "../chat/SkillAttachmentControl";
 import { RoleModelFields } from "./RoleModelFields";
 
 interface RoleFormState {
@@ -39,6 +42,7 @@ interface RoleFormState {
   profileId: string;
   model: string;
   capabilities: string[];
+  skillRefs: string[];
   maxSteps: string;
   expectedRevision: number | null;
 }
@@ -52,6 +56,7 @@ function emptyRoleForm(): RoleFormState {
     profileId: "",
     model: "",
     capabilities: ["files.read"],
+    skillRefs: [],
     maxSteps: "32",
     expectedRevision: null,
   };
@@ -66,6 +71,7 @@ function roleForm(role: AgentRole): RoleFormState {
     profileId: role.profile_id ?? "",
     model: role.model ?? "",
     capabilities: [...role.capabilities],
+    skillRefs: roleSkillRefs(role),
     maxSteps: String(role.max_steps),
     expectedRevision: role.revision,
   };
@@ -80,10 +86,20 @@ function validateRoleForm(form: RoleFormState): string | null {
   if (!Number.isInteger(steps) || steps < 1 || steps > 256) {
     return "max_steps 必须是 1 到 256 之间的整数。";
   }
+  if (form.skillRefs.length > 0 && !form.capabilities.includes("skills")) {
+    return "绑定 Skill 时必须明确勾选 skills 能力；不会自动授予 shell 或文件权限。";
+  }
   return null;
 }
 
-export function AgentRolesDialog({ onClose }: { onClose: () => void }) {
+export function AgentRolesDialog({
+  workspaceId,
+  onClose,
+}: {
+  /** Workspace whose trust/enablement metadata scopes the real Skill catalog. */
+  workspaceId: string | null;
+  onClose: () => void;
+}) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -158,6 +174,7 @@ export function AgentRolesDialog({ onClose }: { onClose: () => void }) {
       profile_id: form.profileId.trim() || null,
       model: form.model.trim() || null,
       capabilities: [...form.capabilities].sort(),
+      skill_refs: [...new Set(form.skillRefs)].sort(),
       max_steps: Number(form.maxSteps),
       ...(form.id && form.expectedRevision !== null
         ? { expected_revision: form.expectedRevision }
@@ -396,6 +413,26 @@ export function AgentRolesDialog({ onClose }: { onClose: () => void }) {
                     onProfileChange={(profileId) => updateForm({ profileId })}
                     onModelChange={(model) => updateForm({ model })}
                   />
+                  <section className="collaboration-field" aria-label="角色 Skill 绑定">
+                    {workspaceId ? (
+                      <SkillAttachmentControl
+                        workspaceId={workspaceId}
+                        skillRefs={form.skillRefs}
+                        onSkillRefsChange={(skillRefs) => updateForm({ skillRefs })}
+                        disabled={saving}
+                        label="绑定 Skills"
+                      />
+                    ) : (
+                      <p className="collaboration-inline-note">
+                        选择工作区后可读取 Skill 元数据并绑定角色；已有绑定会在选择工作区后显示。
+                      </p>
+                    )}
+                    {form.skillRefs.length > 0 ? (
+                      <p className="collaboration-inline-note" role="note">
+                        绑定 Skill 需要下方明确的 <code>skills</code> 能力。它只开放 Skill 加载工具，不会自动授予 shell、文件读写或命令执行权限。
+                      </p>
+                    ) : null}
+                  </section>
                   <fieldset className="collaboration-capabilities" disabled={saving}>
                     <legend>能力</legend>
                     <div className="collaboration-capability-grid">
@@ -403,7 +440,13 @@ export function AgentRolesDialog({ onClose }: { onClose: () => void }) {
                         const checkboxId = `${prefix}-${capability}`;
                         const checked = form.capabilities.includes(capability);
                         return (
-                          <div key={capability} className="collaboration-checkbox">
+                          <div
+                            key={capability}
+                            className="collaboration-checkbox"
+                            data-required-for-skills={
+                              capability === "skills" && form.skillRefs.length > 0 ? "true" : undefined
+                            }
+                          >
                             <input
                               id={checkboxId}
                               type="checkbox"
@@ -421,6 +464,10 @@ export function AgentRolesDialog({ onClose }: { onClose: () => void }) {
                             <label htmlFor={checkboxId}>
                               {CAPABILITY_LABELS[capability]}
                               <code>{capability}</code>
+                              <small>{CAPABILITY_DESCRIPTIONS[capability]}</small>
+                              {capability === "skills" && form.skillRefs.length > 0 ? (
+                                <strong>{checked ? "已明确授予 Skill 加载" : "绑定 Skill 所必需，请明确勾选"}</strong>
+                              ) : null}
                             </label>
                           </div>
                         );

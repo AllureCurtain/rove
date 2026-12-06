@@ -31,6 +31,7 @@ import type {
 } from "../chat/followup-recovery";
 import {
   MAX_PRODUCT_TRANSCRIPT_PAGE_RUNS,
+  parseProductTurnWorkbenchRequest,
   type ProductControl,
   type ProductControlKind,
   type ProductMessage,
@@ -38,6 +39,8 @@ import {
   type ProductMessageDelivery,
   type ProductTranscriptResponse,
   type ProductTranscriptRunSegment,
+  type ProductTurnWorkbenchAction,
+  type ProductTurnWorkbenchRequest,
 } from "../product/product-api-types";
 import { RoveApiError } from "../lib/rove-client";
 import { ProductApiError, type ProductApiClient } from "../product/product-client";
@@ -74,6 +77,15 @@ interface ObservedRunBinding {
   jobId: string;
   runId: string | null;
 }
+
+/** Optional workbench intent carried by the same durable product message send. */
+export interface SessionSendOptions {
+  skillRefs?: readonly string[];
+  action?: ProductTurnWorkbenchAction;
+}
+
+export const SKILL_DISTILL_MESSAGE =
+  "DISTILL_SKILL\nDistill this session into a reusable Skill.";
 
 export function useSessionContinuity({
   productClient,
@@ -1192,6 +1204,7 @@ export function useSessionContinuity({
        * queued as a successor rather than being lost.
        */
       delivery?: ProductMessageDelivery,
+      options?: SessionSendOptions,
     ): Promise<boolean> => {
       const session = findSession(
         catalogRef.current,
@@ -1214,14 +1227,34 @@ export function useSessionContinuity({
         dispatch({ type: "set_error", error: describeError(error) });
         return false;
       }
-      // The attachment ids are part of the request identity: the same text sent
-      // with a different attachment set is a different message, and reusing the
-      // idempotency key would make the server answer with the earlier one.
+      let workbench: ProductTurnWorkbenchRequest | undefined;
+      try {
+        const skillRefs = options?.skillRefs ?? [];
+        const action = options?.action;
+        if (skillRefs.length > 0 || action !== undefined) {
+          workbench = parseProductTurnWorkbenchRequest({
+            skill_refs: skillRefs,
+            ...(action ? { action } : {}),
+          });
+        }
+      } catch (error) {
+        dispatch({ type: "set_error", error: describeError(error) });
+        return false;
+      }
+      // Attachment ids and workbench intent are both part of request identity:
+      // the same text with different Skills or a different action is a different
+      // durable message. Canonical refs keep ambiguous retries byte-identical.
+      // An explicitly empty selection without an action omits workbench entirely,
+      // preserving the pre-Skill request and idempotency identity.
+      const workbenchKey = workbench ? JSON.stringify(workbench) : "";
       const attachmentKey = attachments
         .map((attachment) => attachment.attachment_id)
         .sort()
         .join(",");
-      const requestKey = `${session.id}\u0000${trimmed}\u0000${attachmentKey}`;
+      const legacyRequestKey = `${session.id}\u0000${trimmed}\u0000${attachmentKey}`;
+      const requestKey = workbench
+        ? `${legacyRequestKey}\u0000${workbenchKey}`
+        : legacyRequestKey;
       let idempotencyKey = messageRequestsRef.current.get(requestKey);
       if (!idempotencyKey) {
         if (messageRequestsRef.current.size >= MAX_PENDING_MESSAGE_REQUESTS) {
@@ -1253,6 +1286,7 @@ export function useSessionContinuity({
             content: trimmed,
             idempotency_key: idempotencyKey,
             ...(attachments.length > 0 ? { attachments } : {}),
+            ...(workbench ? { workbench } : {}),
           });
           break;
         } catch (error) {
@@ -1339,6 +1373,17 @@ export function useSessionContinuity({
       updateSessionTitle,
       upsertMessage,
     ],
+  );
+
+  const distillSession = useCallback(
+    () =>
+      send(
+        SKILL_DISTILL_MESSAGE,
+        [],
+        undefined,
+        { action: { kind: "skill_distill" } },
+      ),
+    [send],
   );
 
   const cancel = useCallback(async () => {
@@ -1569,6 +1614,7 @@ export function useSessionContinuity({
     leaveSession,
     retryRestore,
     send,
+    distillSession,
     submitSteer: (content: string) => submitControl("steer", content),
     submitFollowup: (content: string) => submitControl("followup", content),
     revokeControl,
