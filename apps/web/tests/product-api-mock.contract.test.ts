@@ -91,7 +91,6 @@ const UNMOCKED_PRODUCT_PATHS = [
   // Workbench Canvas/Knowledge/Skill hosts are covered by module-boundary
   // client/host tests and the real-API acceptance flow. The legacy product mock
   // deliberately does not invent a second response fixture graph for them.
-  "/product/sessions/{session_id}/canvases",
   "/product/sessions/{session_id}/skill-drafts",
   "/product/sessions/{session_id}/skill-snapshots",
   "/product/sessions/{session_id}/skill-snapshots/{skill_ref}",

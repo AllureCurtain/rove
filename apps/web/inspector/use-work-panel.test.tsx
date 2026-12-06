@@ -15,6 +15,12 @@ function Harness() {
       data-tabs={panel.tabs.map((tab) => tab.id).join(",")}
     >
       <button
+        data-testid="canvas-citation"
+        onClick={() => panel.openCanvas("canvas-citation", null, false)}
+      >
+        Canvas citation
+      </button>
+      <button
         data-testid="citation"
         onClick={() => panel.openWikiPage("page-citation", null, false)}
       >
@@ -58,6 +64,12 @@ describe("useWorkPanel Knowledge resource destinations", () => {
     await act(async () => root.render(<Harness />));
     const state = () => container.querySelector<HTMLElement>('[data-testid="panel-state"]')!;
     expect(state().dataset.collapsed).toBe("true");
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="canvas-citation"]')!.click();
+    });
+    expect(state().dataset.collapsed).toBe("true");
+    expect(state().dataset.active).toBe("canvas:canvas-citation");
 
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="citation"]')!.click();

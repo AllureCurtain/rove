@@ -17,6 +17,7 @@ import {
   closeAllWorkPanelTabs,
   defaultWorkPanelTabs,
   moveWorkPanelTab,
+  openWorkPanelCanvasTab,
   openWorkPanelFileTab,
   openWorkPanelKnowledgeSourceTab,
   openWorkPanelPreviewTab,
@@ -308,6 +309,9 @@ export function useWorkPanel(
     });
     if (reveal) writeStoredPanelOpen(true);
   }
+  function openCanvas(canvasId: string, trigger?: HTMLElement | null, reveal = true) {
+    openResource(openWorkPanelCanvasTab, canvasId, trigger, reveal);
+  }
   function openWikiPage(pageId: string, trigger?: HTMLElement | null, reveal = true) {
     openResource(openWorkPanelWikiPageTab, pageId, trigger, reveal);
   }
@@ -347,6 +351,7 @@ export function useWorkPanel(
     openFile,
     openPreview,
     openSubtask,
+    openCanvas,
     openWikiPage,
     openKnowledgeSource,
     close,

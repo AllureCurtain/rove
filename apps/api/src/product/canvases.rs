@@ -257,7 +257,7 @@ pub(crate) fn canvas_create_tool(context: CanvasToolContext) -> ApiWorkbenchTool
     ApiWorkbenchTool::new(
         descriptor(
             CANVAS_CREATE_NAME,
-            "Create a versioned data-only Canvas in this product session. Blocks use the exact tagged `kind` contract; evidence contains only server-verified typed references. No URLs, HTML, CSS, scripts, colors, callbacks, or arbitrary components are accepted.",
+            "Create a versioned data-only Canvas in this product session. Blocks use the exact tagged `kind` contract; evidence contains only server-verified typed references. Keep metric, summary, chart, and comparison blocks mutually consistent and keep table cells concise without internal subtask prompt headers. No URLs, HTML, CSS, scripts, colors, callbacks, or arbitrary components are accepted.",
             canvas_create_schema(),
             CANVAS_CREATE_CAPABILITY,
             false,
@@ -324,7 +324,7 @@ pub(crate) fn canvas_update_tool(context: CanvasToolContext) -> ApiWorkbenchTool
     ApiWorkbenchTool::new(
         descriptor(
             CANVAS_UPDATE_NAME,
-            "Atomically update a Canvas owned by this product session. mutation.base_version is required; stale writes fail without replacing newer work. Added/replaced blocks and evidence use the same closed data-only contract as canvas_create.",
+            "Atomically update a Canvas owned by this product session. mutation.base_version is required; stale writes fail without replacing newer work. Whenever a revision changes values reflected in summary, metric cards, charts, or comparison tables, update all dependent blocks together in the same atomic mutation and keep comparison cells free of internal subtask prompt headers. Added/replaced blocks and evidence use the same closed data-only contract as canvas_create.",
             canvas_update_schema(),
             CANVAS_UPDATE_CAPABILITY,
             false,

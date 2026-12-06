@@ -31,6 +31,21 @@
   --z-modal: 80;   /* dialogs sit above every other layer */
 }
 
+/* Canvas categorical series use a fixed palette; dark theme uses calibrated values. */
+.product-app-frame {
+  --cp-chart-1: #2a78d6;
+  --cp-chart-2: #eb6834;
+  --cp-chart-3: #1baf7a;
+  --cp-chart-4: #eda100;
+}
+
+html[data-theme="dark"] .product-app-frame {
+  --cp-chart-1: #3987e5;
+  --cp-chart-2: #d95926;
+  --cp-chart-3: #199e70;
+  --cp-chart-4: #c98500;
+}
+
 /* Warm ivory skin — Anthropic-inspired. Bridges every --v2-* token so unscoped rules recolor. */
 
 .product-app-frame[data-skin="warm"] {
