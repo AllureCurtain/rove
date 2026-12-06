@@ -51,6 +51,7 @@ import {
   getSubtask,
   retrySubtask,
   stopSubtask,
+  type AgentRole,
   type Subtask,
   type SubtaskAttempt,
   type SubtaskDetail,
@@ -63,6 +64,7 @@ import {
   isSubtaskActive,
   needsCorrection,
   nextIdempotencyKey,
+  roleSkillRefs,
   roleVersionLabel,
   selectAttempt,
   subtaskStatusLabel,
@@ -301,6 +303,8 @@ export function SubtaskTab({
         <p className="collaboration-sr-only" role="status" aria-live="polite">{notice ?? ""}</p>
       </header>
 
+      <RoleSkillSnapshot role={task.role} />
+
       <section className="collaboration-subtask__section" aria-label="任务要求">
         <h3>任务要求</h3>
         <p className="collaboration-prewrap">{task.prompt}</p>
@@ -452,6 +456,31 @@ export function SubtaskTab({
         </p>
       )}
     </div>
+  );
+}
+
+/** Display the task's frozen role binding, never a later role-manager edit. */
+export function RoleSkillSnapshot({ role }: { role: AgentRole }) {
+  const refs = roleSkillRefs(role);
+  return (
+    <section
+      className="collaboration-subtask__section collaboration-role-skill-snapshot"
+      aria-label="不可变角色 Skill 绑定"
+    >
+      <h3>角色 Skill 快照</h3>
+      <p className="collaboration-muted">
+        {role.name}@v{role.revision} 在任务创建时冻结；角色管理中的后续修改不会改变这里的绑定。
+      </p>
+      {refs.length === 0 ? (
+        <p className="collaboration-muted">此角色快照未绑定 Skill。</p>
+      ) : (
+        <ul className="collaboration-file-list collaboration-file-list--wrap">
+          {refs.map((ref) => (
+            <li key={ref}><code>{ref}</code></li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 

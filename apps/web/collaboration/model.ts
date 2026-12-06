@@ -1,5 +1,6 @@
 import type { ChatMessage, ToolCallView } from "../lib/rove-state";
 import type {
+  AgentRole,
   Subtask,
   SubtaskAttempt,
   SubtaskDetail,
@@ -16,6 +17,9 @@ export const ROLE_CAPABILITIES = [
   "input",
   "delegation",
   "mcp",
+  "knowledge",
+  "skills",
+  "canvas",
 ] as const;
 
 export type RoleCapability = (typeof ROLE_CAPABILITIES)[number];
@@ -29,6 +33,23 @@ export const CAPABILITY_LABELS: Record<string, string> = {
   input: "向用户提问",
   delegation: "继续委派",
   mcp: "MCP 工具",
+  knowledge: "本地知识",
+  skills: "Skills",
+  canvas: "Canvas",
+};
+
+export const CAPABILITY_DESCRIPTIONS: Record<string, string> = {
+  "files.read": "读取工作区文件与目录；不包含写入或命令执行。",
+  "files.write": "通过现有工具边界修改文件；仍受工作区和审批约束。",
+  shell: "通过现有命令工具执行 shell；不会由 Skill 绑定自动授予。",
+  "network.http.fetch": "通过现有安全策略读取公开网页，不包含内网或任意本地网络访问。",
+  memory: "读取或更新已有记忆工具。",
+  input: "通过标准输入请求向用户提问。",
+  delegation: "继续委派子任务；不会递归开放独立协作控制面。",
+  mcp: "调用已配置的 MCP 工具。",
+  knowledge: "使用 Wiki 导航、检索和来源读取工具；不授予任意文件读取。",
+  skills: "加载显式挂载或角色快照中的 Skill 正文、资源和草稿工具；不会执行其中的命令。",
+  canvas: "通过结构化 Canvas 工具创建或更新受约束的文档；不是任意 HTML 执行权限。",
 };
 
 export const SUBTASK_STATUS_LABELS: Record<SubtaskStatus, string> = {
@@ -209,6 +230,14 @@ export function mergeRoleModelIds(
 
 export function roleVersionLabel(task: Pick<Subtask, "role_name" | "role_version">): string {
   return `${task.role_name}@v${task.role_version}`;
+}
+
+/** Legacy role payloads predate the additive field and mean an empty binding. */
+export function roleSkillRefs(role: AgentRole): string[] {
+  const candidate = (role as AgentRole & { skill_refs?: unknown }).skill_refs;
+  return Array.isArray(candidate)
+    ? candidate.filter((ref): ref is string => typeof ref === "string")
+    : [];
 }
 
 export function taskModelLabel(task: Pick<Subtask, "role">): string {

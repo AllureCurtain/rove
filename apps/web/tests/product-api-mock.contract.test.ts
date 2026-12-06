@@ -120,7 +120,6 @@ const UNMOCKED_PRODUCT_PATHS = [
   "/product/workspaces/{workspace_id}/knowledge/sources/{source_id}",
   "/product/workspaces/{workspace_id}/knowledge/sources/{source_id}/content",
   "/product/workspaces/{workspace_id}/knowledge/sources/{source_id}/raw",
-  "/product/workspaces/{workspace_id}/skills",
   "/product/workspaces/{workspace_id}/skills/import",
   "/product/workspaces/{workspace_id}/skills/{scope}/{name}",
   "/product/workspaces/{workspace_id}/skills/{scope}/{name}/enabled",

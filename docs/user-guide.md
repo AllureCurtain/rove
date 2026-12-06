@@ -270,4 +270,9 @@ In **Settings → Memory → Candidate skills**, review a method's text, risk an
 Global-memory cleanup from CLI/TUI covers the current workspace and remains pending for the API's complete registered-workspace scan. An unavailable workspace prevents a global job from falsely reporting completion.
 
 
+### Manage Skills and attach them per turn
+
+In **Settings → Skills**, switch between **Global** (`~/.rove/skills`) and **Workspace** (`.rove/skills`) scopes to inspect metadata, load bodies and UTF-8 resources on demand, create or import a `SKILL.md` / bundle, or toggle durable enablement. Workspace Skills require explicit Project Trust for the current content digest before they can be mounted. In the session composer, select enabled Skills to attach per turn or use **Distill this session** after a completed run to save a Skill draft and optionally promote it into your library; editing a current Skill never alters frozen run snapshots or collaborator role snapshots in **Agent Roles**.
+
+
 Completed-turn transcript refreshes retain the current session's message attachments while the server message ledger reloads, so an open image preview stays open. Switching sessions shows only the new session's attachments; retained inactive panes remain hidden and inert.

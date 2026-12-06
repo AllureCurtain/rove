@@ -1,3 +1,4 @@
+import type { components } from "../generated/api-types";
 import {
   MAX_PRODUCT_TASK_RUN_HISTORY,
   MAX_PRODUCT_TRANSCRIPT_PAGE_RUNS,
@@ -520,8 +521,9 @@ async function requestJson<T>(
 async function requestNoContent(
   fetchImpl: typeof globalThis.fetch,
   url: string,
+  signal?: AbortSignal,
 ): Promise<void> {
-  const response = await fetchImpl(url, { method: "DELETE" });
+  const response = await fetchImpl(url, { method: "DELETE", signal });
   if (!response.ok) {
     return throwProductApiError(response);
   }
@@ -567,8 +569,9 @@ async function requestBinaryResource(
   fetchImpl: typeof globalThis.fetch,
   url: string,
   expectedMediaType?: string,
+  signal?: AbortSignal,
 ): Promise<Blob> {
-  const response = await fetchImpl(url, { cache: "no-store" });
+  const response = await fetchImpl(url, { cache: "no-store", signal });
   if (!response.ok) {
     return throwProductApiError(response);
   }
@@ -1798,4 +1801,325 @@ async function createProductControl(
     ),
     jsonRequest("POST", JSON.stringify(request))
       );
+}
+
+/* ─── Workbench resources ──────────────────────────────────────────────────
+ * Canvas, Knowledge, and Skills intentionally do not widen ProductApiClient:
+ * existing product mocks remain valid while all surfaces share this transport.
+ * Every response below is an alias of the generated OpenAPI schema graph.
+ */
+type WorkbenchSchema<K extends keyof components["schemas"]> = components["schemas"][K];
+
+/* Query-only API inputs are not OpenAPI component responses. Keep these small
+ * request shapes local rather than inventing response contracts. */
+export interface WorkbenchKnowledgeImportQuery {
+  filename: string;
+  group_name?: string | null;
+  display_name?: string | null;
+  path?: string | null;
+}
+
+export interface WorkbenchKnowledgeListQuery {
+  limit?: number;
+}
+
+export interface WorkbenchKnowledgeSearchQuery {
+  q?: string;
+  tags_all?: string[];
+  tags_any?: string[];
+  source?: string[];
+  group?: string[];
+  limit?: number;
+}
+
+export interface WorkbenchKnowledgeLinksQuery {
+  outgoing_after?: string;
+  unresolved_outgoing_after?: string;
+  backlinks_after?: string;
+  limit?: number;
+}
+
+export type WorkbenchKnowledgeLinkWindow = WorkbenchSchema<"KnowledgeLinkWindow">;
+
+export type WorkbenchCanvasRecord = WorkbenchSchema<"CanvasRecord">;
+export type WorkbenchCanvasResponse = WorkbenchSchema<"CanvasResponse">;
+export type WorkbenchCanvasVersionMetadata = WorkbenchSchema<"CanvasVersionMetadata">;
+export type WorkbenchCanvasExportResponse = WorkbenchSchema<"ProductCanvasExportResponse">;
+export type WorkbenchKnowledgePageResponse = WorkbenchSchema<"KnowledgePageResponse">;
+export type WorkbenchKnowledgeSourceDetailResponse = WorkbenchSchema<"KnowledgeSourceDetailResponse">;
+
+export interface WorkbenchApiClient {
+  listWorkspaceCanvases(workspaceId: string, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"ProductCanvasesResponse">>;
+  listSessionCanvases(sessionId: string, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"ProductCanvasesResponse">>;
+  getCanvas(workspaceId: string, canvasId: string, options?: ProductApiRequestOptions): Promise<WorkbenchCanvasResponse>;
+  getCanvasVersion(workspaceId: string, canvasId: string, version: number, options?: ProductApiRequestOptions): Promise<WorkbenchCanvasResponse>;
+  listCanvasVersions(workspaceId: string, canvasId: string, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"ProductCanvasVersionsResponse">>;
+  getCanvasExport(workspaceId: string, canvasId: string, version?: number, options?: ProductApiRequestOptions): Promise<WorkbenchCanvasExportResponse>;
+  saveCanvasExport(workspaceId: string, canvasId: string, request: WorkbenchSchema<"SaveProductCanvasExportRequest">, options?: ProductApiRequestOptions): Promise<WorkbenchCanvasExportResponse>;
+
+  getKnowledgeDashboard(workspaceId: string, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"KnowledgeDashboardResponse">>;
+  linkKnowledgeSource(workspaceId: string, request: WorkbenchSchema<"LinkKnowledgeSourceRequest">, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"KnowledgeSourceView">>;
+  importKnowledgeSource(workspaceId: string, content: Blob, query: WorkbenchKnowledgeImportQuery, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"KnowledgeSourceView">>;
+  replaceKnowledgeSourceContent(workspaceId: string, sourceId: string, content: Blob, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"KnowledgeSourceView">>;
+  updateKnowledgeSource(workspaceId: string, sourceId: string, request: WorkbenchSchema<"UpdateKnowledgeSourceRequest">, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"KnowledgeSourceView">>;
+  deleteKnowledgeSource(workspaceId: string, sourceId: string, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"DeleteKnowledgeSourceResponse">>;
+  getKnowledgeSource(workspaceId: string, sourceId: string, options?: ProductApiRequestOptions): Promise<WorkbenchKnowledgeSourceDetailResponse>;
+  downloadKnowledgeSource(workspaceId: string, sourceId: string, options?: ProductApiRequestOptions): Promise<Blob>;
+  listKnowledgePages(workspaceId: string, query?: WorkbenchKnowledgeListQuery, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"KnowledgePagesResponse">>;
+  getKnowledgePage(workspaceId: string, pageId: string, options?: ProductApiRequestOptions): Promise<WorkbenchKnowledgePageResponse>;
+  getKnowledgePageLinks(workspaceId: string, pageId: string, query?: WorkbenchKnowledgeLinksQuery, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"KnowledgeLinksResponse">>;
+  moveKnowledgePage(workspaceId: string, pageId: string, request: WorkbenchSchema<"MoveKnowledgePageRequest">, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"KnowledgePageResponse">>;
+  getKnowledgeNavigation(workspaceId: string, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"KnowledgeNavigationResponse">>;
+  searchKnowledge(workspaceId: string, query: WorkbenchKnowledgeSearchQuery, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"KnowledgeSearchResponse">>;
+  processKnowledge(workspaceId: string, request: WorkbenchSchema<"ProcessKnowledgeRequest">, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"KnowledgeProcessResponse">>;
+  listKnowledgeJobs(workspaceId: string, query?: WorkbenchKnowledgeListQuery, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"KnowledgeJobsResponse">>;
+  getKnowledgeJob(workspaceId: string, jobId: string, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"WikiJobDetail">>;
+  resumeKnowledgeJob(workspaceId: string, jobId: string, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"KnowledgeProcessResponse">>;
+  getKnowledgeSettings(workspaceId: string, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"WorkspaceKnowledgeSettings">>;
+  setKnowledgeSettings(workspaceId: string, request: WorkbenchSchema<"SetKnowledgeSettingsRequest">, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"WorkspaceKnowledgeSettings">>;
+  getKnowledgeWatchDirectories(workspaceId: string, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"KnowledgeWatchDirectoriesResponse">>;
+  setKnowledgeWatchDirectories(workspaceId: string, request: WorkbenchSchema<"SetKnowledgeWatchDirectoriesRequest">, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"KnowledgeWatchDirectoriesResponse">>;
+
+  listSkills(workspaceId: string, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"ProductSkillListResponse">>;
+  createSkill(workspaceId: string, request: WorkbenchSchema<"ProductSkillWriteRequest">, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"ProductSkillDetail">>;
+  importSkill(workspaceId: string, request: WorkbenchSchema<"ProductSkillWriteRequest">, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"ProductSkillDetail">>;
+  getSkill(workspaceId: string, scope: WorkbenchSchema<"ProductSkillScope">, name: string, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"ProductSkillDetail">>;
+  updateSkill(workspaceId: string, scope: WorkbenchSchema<"ProductSkillScope">, name: string, request: WorkbenchSchema<"ProductSkillWriteRequest">, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"ProductSkillDetail">>;
+  deleteSkill(workspaceId: string, scope: WorkbenchSchema<"ProductSkillScope">, name: string, options?: ProductApiRequestOptions): Promise<void>;
+  setSkillEnabled(workspaceId: string, scope: WorkbenchSchema<"ProductSkillScope">, name: string, request: WorkbenchSchema<"ProductSkillEnableRequest">, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"ProductSkillView">>;
+  listSkillDrafts(sessionId: string, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"ProductSkillDraftListResponse">>;
+  createSkillDraft(sessionId: string, request: WorkbenchSchema<"ProductSkillBundle">, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"ProductSkillDraftView">>;
+  getSkillDraft(skillId: string, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"ProductSkillDraftView">>;
+  updateSkillDraft(skillId: string, request: WorkbenchSchema<"ProductSkillBundle">, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"ProductSkillDraftView">>;
+  deleteSkillDraft(skillId: string, options?: ProductApiRequestOptions): Promise<void>;
+  saveSkillDraft(skillId: string, request: WorkbenchSchema<"ProductSkillDraftSaveRequest">, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"ProductSkillDraftSaveResponse">>;
+  listSkillSnapshots(sessionId: string, query?: { runId?: string }, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"ProductSkillSnapshotListResponse">>;
+  getSkillSnapshot(sessionId: string, skillRef: string, query?: { runId?: string }, options?: ProductApiRequestOptions): Promise<WorkbenchSchema<"SkillRunSnapshot">>;
+}
+
+export function createWorkbenchApiClient(
+  options: ProductApiClientOptions = {},
+): WorkbenchApiClient {
+  const baseFetch = options.fetch ?? globalThis.fetch;
+  if (!baseFetch) throw new Error("fetch is required to create a workbench API client");
+  const desktop = desktopTransport();
+  const fetchImpl = withApiAuthorization(baseFetch, options.apiToken ?? desktop?.token);
+  const apiPrefix = normalizeApiPrefix(options.apiPrefix ?? desktop?.apiPrefix ?? DEFAULT_API_PREFIX);
+  const workspace = (workspaceId: string) =>
+    `/product/workspaces/${encodeURIComponent(workspaceId)}`;
+  const session = (sessionId: string) =>
+    `/product/sessions/${encodeURIComponent(sessionId)}`;
+  const skill = (workspaceId: string, scope: string, name: string) =>
+    `${workspace(workspaceId)}/skills/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`;
+  const get = <T>(path: string, requestOptions?: ProductApiRequestOptions) =>
+    requestJson<T>(fetchImpl, productUrl(apiPrefix, path), { signal: requestOptions?.signal });
+  const mutate = <T>(method: "POST" | "PUT" | "PATCH", path: string, body: unknown, requestOptions?: ProductApiRequestOptions) =>
+    requestJson<T>(fetchImpl, productUrl(apiPrefix, path), jsonRequest(method, JSON.stringify(body), requestOptions?.signal));
+  const raw = (method: "POST" | "PUT", path: string, content: Blob, requestOptions?: ProductApiRequestOptions) =>
+    requestJson<WorkbenchSchema<"KnowledgeSourceView">>(fetchImpl, productUrl(apiPrefix, path), {
+      method,
+      headers: { "content-type": "application/octet-stream" },
+      body: content,
+      signal: requestOptions?.signal,
+    });
+
+  return {
+    listWorkspaceCanvases(workspaceId, requestOptions) {
+      return get(`${workspace(workspaceId)}/canvases`, requestOptions);
+    },
+    listSessionCanvases(sessionId, requestOptions) {
+      return get(`${session(sessionId)}/canvases`, requestOptions);
+    },
+    getCanvas(workspaceId, canvasId, requestOptions) {
+      return get(`${workspace(workspaceId)}/canvases/${encodeURIComponent(canvasId)}`, requestOptions);
+    },
+    getCanvasVersion(workspaceId, canvasId, version, requestOptions) {
+      assertCanvasVersion(version);
+      return get(`${workspace(workspaceId)}/canvases/${encodeURIComponent(canvasId)}/versions/${encodeURIComponent(String(version))}`, requestOptions);
+    },
+    listCanvasVersions(workspaceId, canvasId, requestOptions) {
+      return get(`${workspace(workspaceId)}/canvases/${encodeURIComponent(canvasId)}/versions`, requestOptions);
+    },
+    getCanvasExport(workspaceId, canvasId, version, requestOptions) {
+      const query = canvasVersionQuery(version);
+      return get(`${workspace(workspaceId)}/canvases/${encodeURIComponent(canvasId)}/export${query}`, requestOptions);
+    },
+    saveCanvasExport(workspaceId, canvasId, request, requestOptions) {
+      if (request.version !== undefined && request.version !== null) assertCanvasVersion(request.version);
+      return mutate("POST", `${workspace(workspaceId)}/canvases/${encodeURIComponent(canvasId)}/export`, request, requestOptions);
+    },
+
+    getKnowledgeDashboard(workspaceId, requestOptions) {
+      return get(`${workspace(workspaceId)}/knowledge`, requestOptions);
+    },
+    linkKnowledgeSource(workspaceId, request, requestOptions) {
+      return mutate("POST", `${workspace(workspaceId)}/knowledge/sources/linked`, request, requestOptions);
+    },
+    importKnowledgeSource(workspaceId, content, query, requestOptions) {
+      const params = new URLSearchParams({ filename: query.filename });
+      appendOptionalQuery(params, "group_name", query.group_name);
+      appendOptionalQuery(params, "display_name", query.display_name);
+      appendOptionalQuery(params, "path", query.path);
+      return raw("POST", `${workspace(workspaceId)}/knowledge/sources/import?${params.toString()}`, content, requestOptions);
+    },
+    replaceKnowledgeSourceContent(workspaceId, sourceId, content, requestOptions) {
+      return raw("PUT", `${workspace(workspaceId)}/knowledge/sources/${encodeURIComponent(sourceId)}/content`, content, requestOptions);
+    },
+    updateKnowledgeSource(workspaceId, sourceId, request, requestOptions) {
+      return mutate("PATCH", `${workspace(workspaceId)}/knowledge/sources/${encodeURIComponent(sourceId)}`, request, requestOptions);
+    },
+    deleteKnowledgeSource(workspaceId, sourceId, requestOptions) {
+      return requestJson(fetchImpl, productUrl(apiPrefix, `${workspace(workspaceId)}/knowledge/sources/${encodeURIComponent(sourceId)}`), {
+        method: "DELETE",
+        signal: requestOptions?.signal,
+      });
+    },
+    getKnowledgeSource(workspaceId, sourceId, requestOptions) {
+      return get(`${workspace(workspaceId)}/knowledge/sources/${encodeURIComponent(sourceId)}`, requestOptions);
+    },
+    downloadKnowledgeSource(workspaceId, sourceId, requestOptions) {
+      return requestBinaryResource(
+        fetchImpl,
+        productUrl(apiPrefix, `${workspace(workspaceId)}/knowledge/sources/${encodeURIComponent(sourceId)}/raw`),
+        undefined,
+        requestOptions?.signal,
+      );
+    },
+    listKnowledgePages(workspaceId, query, requestOptions) {
+      const params = new URLSearchParams();
+      appendOptionalQuery(params, "limit", query?.limit);
+      const suffix = params.size ? `?${params.toString()}` : "";
+      return get(`${workspace(workspaceId)}/knowledge/pages${suffix}`, requestOptions);
+    },
+    getKnowledgePage(workspaceId, pageId, requestOptions) {
+      return get(`${workspace(workspaceId)}/knowledge/pages/${encodeURIComponent(pageId)}`, requestOptions);
+    },
+    getKnowledgePageLinks(workspaceId, pageId, query, requestOptions) {
+      const params = new URLSearchParams();
+      appendOptionalQuery(params, "outgoing_after", query?.outgoing_after);
+      appendOptionalQuery(params, "unresolved_outgoing_after", query?.unresolved_outgoing_after);
+      appendOptionalQuery(params, "backlinks_after", query?.backlinks_after);
+      appendOptionalQuery(params, "limit", query?.limit);
+      const suffix = params.size ? `?${params.toString()}` : "";
+      return get(`${workspace(workspaceId)}/knowledge/pages/${encodeURIComponent(pageId)}/links${suffix}`, requestOptions);
+    },
+    moveKnowledgePage(workspaceId, pageId, request, requestOptions) {
+      return mutate("PATCH", `${workspace(workspaceId)}/knowledge/pages/${encodeURIComponent(pageId)}/path`, request, requestOptions);
+    },
+    getKnowledgeNavigation(workspaceId, requestOptions) {
+      return get(`${workspace(workspaceId)}/knowledge/navigation`, requestOptions);
+    },
+    searchKnowledge(workspaceId, query, requestOptions) {
+      const params = new URLSearchParams();
+      appendOptionalQuery(params, "q", query.q);
+      for (const value of query.tags_all ?? []) params.append("tags_all", value);
+      for (const value of query.tags_any ?? []) params.append("tags_any", value);
+      for (const value of query.source ?? []) params.append("source", value);
+      for (const value of query.group ?? []) params.append("group", value);
+      appendOptionalQuery(params, "limit", query.limit);
+      return get(`${workspace(workspaceId)}/knowledge/search?${params.toString()}`, requestOptions);
+    },
+    processKnowledge(workspaceId, request, requestOptions) {
+      return mutate("POST", `${workspace(workspaceId)}/knowledge/process`, request, requestOptions);
+    },
+    listKnowledgeJobs(workspaceId, query, requestOptions) {
+      const params = new URLSearchParams();
+      appendOptionalQuery(params, "limit", query?.limit);
+      const suffix = params.size ? `?${params.toString()}` : "";
+      return get(`${workspace(workspaceId)}/knowledge/jobs${suffix}`, requestOptions);
+    },
+    getKnowledgeJob(workspaceId, jobId, requestOptions) {
+      return get(`${workspace(workspaceId)}/knowledge/jobs/${encodeURIComponent(jobId)}`, requestOptions);
+    },
+    resumeKnowledgeJob(workspaceId, jobId, requestOptions) {
+      return requestJson(fetchImpl, productUrl(apiPrefix, `${workspace(workspaceId)}/knowledge/jobs/${encodeURIComponent(jobId)}/resume`), {
+        method: "POST",
+        signal: requestOptions?.signal,
+      });
+    },
+    getKnowledgeSettings(workspaceId, requestOptions) {
+      return get(`${workspace(workspaceId)}/knowledge/settings`, requestOptions);
+    },
+    setKnowledgeSettings(workspaceId, request, requestOptions) {
+      return mutate("PUT", `${workspace(workspaceId)}/knowledge/settings`, request, requestOptions);
+    },
+    getKnowledgeWatchDirectories(workspaceId, requestOptions) {
+      return get(`${workspace(workspaceId)}/knowledge/watch-directories`, requestOptions);
+    },
+    setKnowledgeWatchDirectories(workspaceId, request, requestOptions) {
+      return mutate("PUT", `${workspace(workspaceId)}/knowledge/watch-directories`, request, requestOptions);
+    },
+
+    listSkills(workspaceId, requestOptions) {
+      return get(`${workspace(workspaceId)}/skills`, requestOptions);
+    },
+    createSkill(workspaceId, request, requestOptions) {
+      return mutate("POST", `${workspace(workspaceId)}/skills`, request, requestOptions);
+    },
+    importSkill(workspaceId, request, requestOptions) {
+      return mutate("POST", `${workspace(workspaceId)}/skills/import`, request, requestOptions);
+    },
+    getSkill(workspaceId, scope, name, requestOptions) {
+      return get(skill(workspaceId, scope, name), requestOptions);
+    },
+    updateSkill(workspaceId, scope, name, request, requestOptions) {
+      return mutate("PUT", skill(workspaceId, scope, name), request, requestOptions);
+    },
+    deleteSkill(workspaceId, scope, name, requestOptions) {
+      return requestNoContent(fetchImpl, productUrl(apiPrefix, skill(workspaceId, scope, name)), requestOptions?.signal);
+    },
+    setSkillEnabled(workspaceId, scope, name, request, requestOptions) {
+      return mutate("PUT", `${skill(workspaceId, scope, name)}/enabled`, request, requestOptions);
+    },
+    listSkillDrafts(sessionId, requestOptions) {
+      return get(`${session(sessionId)}/skill-drafts`, requestOptions);
+    },
+    createSkillDraft(sessionId, request, requestOptions) {
+      return mutate("POST", `${session(sessionId)}/skill-drafts`, request, requestOptions);
+    },
+    getSkillDraft(skillId, requestOptions) {
+      return get(`/product/skill-drafts/${encodeURIComponent(skillId)}`, requestOptions);
+    },
+    updateSkillDraft(skillId, request, requestOptions) {
+      return mutate("PUT", `/product/skill-drafts/${encodeURIComponent(skillId)}`, request, requestOptions);
+    },
+    deleteSkillDraft(skillId, requestOptions) {
+      return requestNoContent(fetchImpl, productUrl(apiPrefix, `/product/skill-drafts/${encodeURIComponent(skillId)}`), requestOptions?.signal);
+    },
+    saveSkillDraft(skillId, request, requestOptions) {
+      return mutate("POST", `/product/skill-drafts/${encodeURIComponent(skillId)}/save`, request, requestOptions);
+    },
+    listSkillSnapshots(sessionId, query, requestOptions) {
+      const params = new URLSearchParams();
+      appendOptionalQuery(params, "run_id", query?.runId);
+      const suffix = params.size ? `?${params.toString()}` : "";
+      return get(`${session(sessionId)}/skill-snapshots${suffix}`, requestOptions);
+    },
+    getSkillSnapshot(sessionId, skillRef, query, requestOptions) {
+      const params = new URLSearchParams();
+      appendOptionalQuery(params, "run_id", query?.runId);
+      const suffix = params.size ? `?${params.toString()}` : "";
+      return get(`${session(sessionId)}/skill-snapshots/${encodeURIComponent(skillRef)}${suffix}`, requestOptions);
+    },
+  };
+}
+
+function assertCanvasVersion(version: number): void {
+  if (!Number.isSafeInteger(version) || version < 1) {
+    throw new RangeError("Canvas version must be a positive integer");
+  }
+}
+
+function canvasVersionQuery(version?: number): string {
+  if (version === undefined) return "";
+  assertCanvasVersion(version);
+  return `?version=${encodeURIComponent(String(version))}`;
+}
+
+function appendOptionalQuery(
+  params: URLSearchParams,
+  key: string,
+  value: string | number | null | undefined,
+): void {
+  if (value !== undefined && value !== null && value !== "") params.set(key, String(value));
 }

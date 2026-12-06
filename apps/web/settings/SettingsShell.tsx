@@ -41,6 +41,7 @@ import type {
 import { SessionsSettings, WorkspaceSettings } from "./CatalogSettings";
 import { KeyboardSettings } from "./KeyboardSettings";
 import { MemorySettings } from "./MemorySettings";
+import { SkillsSettings } from "./SkillsSettings";
 import { ScheduledTasksSettings } from "./ScheduledTasksSettings";
 import { UsageSettings } from "./UsageSettings";
 import { MCPSettings } from "./MCPSettings";
@@ -269,6 +270,23 @@ export function SettingsShell(props: SettingsShellProps) {
           ) : (
             <section className="settings-section" aria-labelledby="memory-heading">
               <h2 id="memory-heading">{t("settings.sectionMemory")}</h2>
+              <p className="placeholder-note">
+                {t("memory.needWorkspace")}
+              </p>
+            </section>
+          )
+        ) : null}
+        {section === "skills" ? (
+          activeWorkspaceId ? (
+            <SkillsSettings
+              key={`${activeWorkspaceId}:${activeSessionId ?? ""}`}
+              workspaceId={activeWorkspaceId}
+              sessionId={activeSessionId ?? undefined}
+              onOpenSession={(sessionId) => onSelectSession(activeWorkspaceId, sessionId)}
+            />
+          ) : (
+            <section className="settings-section" aria-labelledby="skills-heading">
+              <h2 id="skills-heading">{t("settings.sectionSkills")}</h2>
               <p className="placeholder-note">
                 {t("memory.needWorkspace")}
               </p>

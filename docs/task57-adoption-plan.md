@@ -1,6 +1,6 @@
 # Task 57 Selective Adoption Plan
 
-Status: Batch 1, 2, 3a, 4a, 5a, ProductStore storage (3b/5b), and Backend API/Tools/Bootstrap (3b/4b/5b API + bug fixes) complete; Web UI Batches 3b/4b/5b remaining.
+Status: Batch 1, 2, 3a, 3b (Storage + API + Web), 4a, 4b (API), 5a, 5b (Storage + API) complete; Web UI Batches 4b and 5b remaining.
 
 ## Baseline & Review Findings
 
@@ -35,7 +35,7 @@ The five Task 57 submissions in `coding_task_57` were built against an earlier b
 - **Batch 3a (Done in `feature/task57-skills-core`)**: Ported `bolide`'s `crates/agents/src/skill.rs` (`SKILL.md` -> `ProcedureDocument` trust adapter and immutable `SkillRunSnapshot` with bounded resource projection).
 - **Batch 3b Storage (Done in `feature/task57-product-store`)**: Landed `apps/product-store` migrations `028` and `030` (`WorkbenchControlStore`, `product_turn_workbench`, `product_skill_drafts`, `product_skill_states`, `product_skill_run_snapshots`, `product_skill_snapshot_loads`, `AgentRole.skill_refs`, `CreateProductMessageRequest.workbench`, `ProductErrorCode::ProductMessageIdempotencyConflict`) while preserving `memory_procedures`.
 - **Batch 3b API, Tools & Trust (Done in `feature/task57-workbench-api`)**: Ported `bolide`'s `apps/api/src/product/{workbench_tools,skill_files,skills}.rs`, `.rove/skills` trust invalidation in `apps/bootstrap/src/project_trust.rs`, `build_engine_with_extra_tools`, `document_extraction` re-export in `crates/tools`, and session message workbench wiring while preserving `main`'s `memory_procedures`, `memory_permissions`, `approval_rules`, `checkpoints`, `hooks`, and auth controls.
-- **Batch 3b Web (Remaining — Skills UI)**: Adopt `bolide`'s multi-workspace Skills Web UI (`apps/web/settings/SkillsSettings.tsx`, `apps/web/chat/SkillAttachmentControl.tsx`, `apps/web/collaboration/AgentRolesDialog.tsx`), translate all remaining English labels (`Distill this session`, `Attach Skills`, etc.), and keep `Settings -> Memory` (`MemoryProceduresSettings`) untouched.
+- **Batch 3b Web (Done in `feature/task57-skills-web`)**: Adopted `bolide`'s multi-workspace Skills Web UI (`apps/web/settings/SkillsSettings.tsx`, `apps/web/chat/SkillAttachmentControl.tsx`, `apps/web/composer/Composer.tsx`, `apps/web/collaboration/{AgentRolesDialog,SubtaskTab}.tsx`, `apps/web/state/use-session-continuity.ts`), localized all user-facing strings across `zh-CN` / `en-US`, preserved `Settings -> Memory` (`MemoryProceduresSettings`) and `ApprovalRuleChoice`, and verified unit + Playwright suites.
 
 ### Batch 4 — Local Knowledge Base / Wiki & Background Agent Processing
 

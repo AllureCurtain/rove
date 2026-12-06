@@ -2320,6 +2320,14 @@ export async function installMockProductApi(
       };
       return json(route, state.preferences);
     }
+    const skillsMatch = path.match(/^\/product\/workspaces\/([^/]+)\/skills$/);
+    if (skillsMatch && method === "GET") {
+      const workspaceId = decodeURIComponent(skillsMatch[1] ?? "");
+      if (!state.workspaces.some((workspace) => workspace.id === workspaceId)) {
+        return json(route, { code: "product_not_found", error: "workspace not found" }, 404);
+      }
+      return json(route, { workspace_id: workspaceId, skills: [] });
+    }
     const procedureRoute = path.match(/^\/product\/workspaces\/([^/]+)\/memory\/procedures(?:\/([^/]+))?(?:\/(promote|retire))?$/);
     if (procedureRoute) {
       const [, workspaceId, slug, action] = procedureRoute;
