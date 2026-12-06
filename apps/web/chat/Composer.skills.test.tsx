@@ -171,4 +171,27 @@ describe("Composer Skill attachments", () => {
     expect(h.store.getSnapshot(IDENTITY).text).toBe("review this change");
     expect(h.skillChanges).not.toHaveBeenCalled();
   });
+
+  it("keeps the Skills picker collapsed until toggled open", async () => {
+    await renderComposer({ initialRefs: [] });
+    const toggle = container.querySelector<HTMLButtonElement>(".chat-composer__skills-toggle")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector("#composer-skills-panel")).toBeNull();
+    expect(listSkills).not.toHaveBeenCalled();
+
+    await act(async () => {
+      toggle.click();
+      await Promise.resolve();
+    });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelector("#composer-skills-panel")).not.toBeNull();
+    expect(listSkills).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      toggle.click();
+      await Promise.resolve();
+    });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector("#composer-skills-panel")).toBeNull();
+  });
 });
