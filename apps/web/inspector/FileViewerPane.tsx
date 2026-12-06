@@ -20,6 +20,14 @@ import {
   revealDesktopPath,
 } from "../platform/desktop-commands";
 import { InspectorEmpty } from "./InspectorEmpty";
+import { InteractiveDataTable } from "./InteractiveDataTable";
+import {
+  parseTabularData,
+  TabularDataError,
+  type TabularData,
+  type TabularDataErrorCode,
+  type TabularDataFormat,
+} from "./tabular-data";
 import { RichText } from "../product-v2/RichText";
 import { normalizeLanguage, STEEL_THEME } from "../product-v2/RichCodeBlock";
 
@@ -125,11 +133,15 @@ export function FileViewerPane({
   const [htmlPreviewError, setHtmlPreviewError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [sourceView, setSourceView] = useState(false);
+  const [sourceView, setSourceView] = useState(Boolean(focusLine));
   const requestRef = useRef(0);
   const previewRequestRef = useRef(0);
   const focusedLineRef = useRef<HTMLSpanElement>(null);
   const downloadRequestRef = useRef(0);
+
+  useEffect(() => {
+    setSourceView(Boolean(focusLine));
+  }, [focusLine, workspaceId, path]);
 
   useEffect(() => () => {
     requestRef.current += 1;
@@ -164,7 +176,6 @@ export function FileViewerPane({
       setError(null);
       setContent(null);
       setPreviewUrl(null);
-      setSourceView(false);
       try {
         const nextContent = await client.getWorkspaceFileContent(workspaceId, path);
         const nextPreviewUrl =
@@ -198,7 +209,7 @@ export function FileViewerPane({
     if (content && focusLine) {
       focusedLineRef.current?.scrollIntoView({ block: "center" });
     }
-  }, [content, focusLine]);
+  }, [content, focusLine, sourceView]);
 
   async function openHtmlPreview() {
     // The panel preview tab owns the session when the panel offers it (issue
@@ -310,6 +321,46 @@ export function FileViewerPane({
   );
   const cappedLines = textLines ? textLines.slice(0, FILE_VIEWER_LINE_CAP) : null;
   const lineCapReached = textLines !== null && textLines.length > FILE_VIEWER_LINE_CAP;
+  const tableCandidate = useMemo<{
+    format: TabularDataFormat;
+    precomputed: {
+      data: TabularData | null;
+      error: TabularDataErrorCode | "unknown" | null;
+    } | null;
+  } | null>(() => {
+    if (!content || content.text == null) return null;
+    const extension = content.path.split(".").pop()?.toLowerCase();
+    if (extension === "csv" || extension === "tsv") {
+      return { format: extension, precomputed: null };
+    }
+    if (extension !== "json") return null;
+    if (content.truncated) {
+      return content.text.trimStart().startsWith("[")
+        ? { format: "json", precomputed: null }
+        : null;
+    }
+    if (content.validation_error) {
+      return { format: "json", precomputed: null };
+    }
+    try {
+      const data = parseTabularData(content.text, "json");
+      return { format: "json", precomputed: { data, error: null } };
+    } catch (caught) {
+      if (caught instanceof TabularDataError && caught.code === "unsupported-json") {
+        return null;
+      }
+      return {
+        format: "json",
+        precomputed: {
+          data: null,
+          error: caught instanceof TabularDataError ? caught.code : "unknown",
+        },
+      };
+    }
+  }, [content]);
+  const tableFormat = tableCandidate?.format ?? null;
+  const showSource = sourceView;
+  const showTable = tableCandidate !== null && !showSource;
 
   return (
     <section className="inspector-section file-viewer" aria-label={fileName}>
@@ -333,7 +384,7 @@ export function FileViewerPane({
               <span>
                 {content.mime} · {formatBytes(content.size)}
                 {content.truncated ? ` · ${t("chrome.truncated")}` : ""}
-                {lineCapReached
+                {lineCapReached && !showTable
                   ? ` · ${t("inspector.fileLineCap", {
                       shown: FILE_VIEWER_LINE_CAP,
                       total: textLines.length,
@@ -341,14 +392,14 @@ export function FileViewerPane({
                   : ""}
               </span>
             </div>
-            {isMarkdownPath(content.path) && content.text !== undefined ? (
+            {(isMarkdownPath(content.path) || tableFormat) && content.text != null ? (
               <button
                 type="button"
                 className="ghost icon-button"
                 onClick={() => setSourceView((value) => !value)}
-                aria-pressed={sourceView}
-                aria-label={sourceView ? t("inspector.fileRendered") : t("inspector.fileSource")}
-                title={sourceView ? t("inspector.fileRendered") : t("inspector.fileSource")}
+                aria-pressed={showSource}
+                aria-label={showSource ? t("inspector.fileRendered") : t("inspector.fileSource")}
+                title={showSource ? t("inspector.fileRendered") : t("inspector.fileSource")}
               >
                 <FileTextIcon />
               </button>
@@ -411,19 +462,32 @@ export function FileViewerPane({
               {htmlPreviewError}
             </p>
           ) : null}
-          {content.validation_error ? (
+          {content.validation_error && (!showTable || content.truncated) ? (
             <p className="inspector-empty-line" role="alert">{t("chrome.invalidContent")}</p>
+          ) : null}
+          {showTable ? (
+            <InteractiveDataTable
+              key={`${workspaceId}:${content.path}`}
+              content={content.text}
+              format={tableCandidate.format}
+              precomputed={tableCandidate.precomputed}
+              label={content.path}
+              error={content.truncated
+                ? t("tablePreview.incomplete")
+                : content.validation_error ? t("chrome.invalidContent") : null}
+            />
           ) : null}
           {content.text !== undefined &&
           content.text != null &&
           isMarkdownPath(content.path) &&
-          !sourceView ? (
+          !showSource ? (
             <div className="evidence-preview__markdown">
               <RichText content={content.text} />
             </div>
           ) : null}
           {content.text !== undefined &&
-          (!isMarkdownPath(content.path) || sourceView) &&
+          (!isMarkdownPath(content.path) || showSource) &&
+          !showTable &&
           cappedLines ? (
             <Highlight
               theme={STEEL_THEME}

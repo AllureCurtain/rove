@@ -9298,3 +9298,176 @@ kbd[data-unbound="true"] {
     flex: 1;
   }
 }
+
+/* Structured file previews. Large tables keep a bounded page in the DOM while
+ * search/filter/sort still operate on every retained source row. */
+.product-app-frame[data-ui-version="v2"] .idt-root {
+  min-width: 0;
+  margin-top: 10px;
+  color: var(--cp-fg);
+}
+
+.product-app-frame[data-ui-version="v2"] .idt-toolbar {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.product-app-frame[data-ui-version="v2"] .idt-search {
+  display: grid;
+  flex: 1 1 220px;
+  gap: 4px;
+  color: var(--cp-fg-2);
+  font-size: 11px;
+}
+
+.product-app-frame[data-ui-version="v2"] .idt-search input,
+.product-app-frame[data-ui-version="v2"] .idt-filter input {
+  min-width: 0;
+  width: 100%;
+  min-height: 30px;
+  border: 1px solid var(--cp-border);
+  border-radius: var(--radius-sm);
+  background: var(--cp-surface);
+  color: var(--cp-fg);
+  padding: 5px 8px;
+  font-family: var(--font-ui);
+  font-size: 11px;
+}
+
+.product-app-frame[data-ui-version="v2"] .idt-search input:focus-visible,
+.product-app-frame[data-ui-version="v2"] .idt-filter input:focus-visible {
+  border-color: var(--cp-accent);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.product-app-frame[data-ui-version="v2"] .idt-counts,
+.product-app-frame[data-ui-version="v2"] .idt-page-status,
+.product-app-frame[data-ui-version="v2"] .idt-truncated {
+  color: var(--cp-fg-2);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.product-app-frame[data-ui-version="v2"] .idt-table-region {
+  max-width: 100%;
+  max-height: 560px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--cp-border);
+  border-radius: var(--radius-md);
+  background: var(--cp-surface);
+}
+
+.product-app-frame[data-ui-version="v2"] .idt-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  color: var(--cp-fg);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.product-app-frame[data-ui-version="v2"] .idt-table th,
+.product-app-frame[data-ui-version="v2"] .idt-table td {
+  min-width: 96px;
+  max-width: 300px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--cp-border-soft, var(--cp-border));
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.product-app-frame[data-ui-version="v2"] .idt-table thead tr:first-child th {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-inset);
+  background: var(--cp-surface-raised);
+  color: var(--cp-fg-2);
+  box-shadow: 0 1px 0 var(--cp-border);
+}
+
+.product-app-frame[data-ui-version="v2"] .idt-table tbody tr:hover {
+  background: var(--cp-surface-raised);
+}
+
+.product-app-frame[data-ui-version="v2"] .idt-row-number,
+.product-app-frame[data-ui-version="v2"] .idt-row-number-heading {
+  min-width: 56px;
+  color: var(--cp-fg-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.product-app-frame[data-ui-version="v2"] .idt-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 0;
+  color: var(--cp-fg-2);
+  font-weight: 600;
+  text-align: left;
+}
+
+.product-app-frame[data-ui-version="v2"] .idt-filter-row th,
+.product-app-frame[data-ui-version="v2"] .idt-filter-row td {
+  position: static;
+  background: var(--cp-surface);
+  box-shadow: none;
+  border-bottom: 1px solid var(--cp-border);
+  padding-top: 6px;
+  padding-bottom: 6px;
+  vertical-align: middle;
+}
+
+.product-app-frame[data-ui-version="v2"] .idt-filter-row th {
+  color: var(--cp-fg-2);
+  font-weight: 500;
+}
+
+.product-app-frame[data-ui-version="v2"] .idt-filter {
+  display: grid;
+  gap: 3px;
+}
+
+.product-app-frame[data-ui-version="v2"] .idt-filter__label {
+  color: var(--cp-fg-2);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.product-app-frame[data-ui-version="v2"] .idt-cell {
+  white-space: pre-wrap;
+}
+
+.product-app-frame[data-ui-version="v2"] .idt-no-results,
+.product-app-frame[data-ui-version="v2"] .idt-state {
+  padding: 18px;
+  text-align: center;
+}
+
+.product-app-frame[data-ui-version="v2"] .idt-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.product-app-frame[data-ui-version="v2"] .idt-page-button,
+.product-app-frame[data-ui-version="v2"] .idt-clear {
+  min-height: 28px;
+  padding: 4px 8px;
+}
+
+
+.product-app-frame[data-ui-version="v2"] .idt-table-region:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}

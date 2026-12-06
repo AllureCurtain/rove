@@ -196,10 +196,10 @@ export function RunInspector({
       : setFallbackTabs((state) => moveWorkPanelTab(state, id, toIndex));
   const openFile = (path: string, line?: number | null) => {
     if (panel) {
-      panel.openFile(path, line ?? 1);
+      panel.openFile(path, line);
     } else {
       setFallbackTabs((state) => openWorkPanelFileTab(state, path));
-      setFallbackTarget({ kind: "file", path, line: line ?? 1 });
+      setFallbackTarget({ kind: "file", path, line: line ?? null });
     }
   };
   const openPreview = (path: string) => {
@@ -532,7 +532,6 @@ export function RunInspector({
             workspaceRootPath={workspaceRootPath}
             onOpenFile={(path) => {
               openFile(path, null);
-              onOpenReviewFinding?.(path, 1);
             }}
           />
         ) : (
