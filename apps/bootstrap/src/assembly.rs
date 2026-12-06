@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use rove_agents::{AgentActivationConfig, AgentSelector};
-use rove_core::ToolRegistry;
+use rove_core::{Tool, ToolRegistry};
 use rove_engine::context::{ContextBudget, ContextManager};
 use rove_engine::engine::{
     Engine, EngineConfig, EngineEnvironmentOptions, ProviderRetryPolicy, SilentTurnRecoveryPolicy,
@@ -25,7 +25,7 @@ use rove_tools::hooks::HookRegistry;
 use crate::config::AppConfig;
 use crate::project_trust::CAP_WORKSPACE_INSTRUCTIONS;
 use crate::registry::review_tool_registry;
-use crate::registry::tool_registry_for_config_with_environment;
+use crate::registry::{register_extra_tools, tool_registry_for_config_with_environment};
 
 /// Options shared by first-party CLI/API engine construction.
 pub struct EngineOptions<'a> {
@@ -44,17 +44,27 @@ pub struct EngineOptions<'a> {
 }
 
 /// Build the shared first-party Engine used by CLI and API.
-pub async fn build_engine(mut options: EngineOptions<'_>) -> anyhow::Result<Engine> {
+pub async fn build_engine(options: EngineOptions<'_>) -> anyhow::Result<Engine> {
+    build_engine_with_extra_tools(options, Vec::new()).await
+}
+
+/// Build the same Engine with host-owned tools added to the ordinary registry.
+/// Existing callers retain the empty-tool behavior through [`build_engine`].
+pub async fn build_engine_with_extra_tools(
+    mut options: EngineOptions<'_>,
+    extra_tools: Vec<Box<dyn Tool>>,
+) -> anyhow::Result<Engine> {
     let environment = options
         .environment
         .clone()
         .unwrap_or_else(|| local_environment(options.workspace));
-    let registry = tool_registry_for_config_with_environment(
+    let mut registry = tool_registry_for_config_with_environment(
         options.workspace,
         options.config,
         environment.clone(),
     )
     .await?;
+    register_extra_tools(&mut registry, extra_tools);
     options.environment = Some(environment);
     build_engine_with_registry(options, registry)
 }

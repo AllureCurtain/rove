@@ -494,6 +494,7 @@ async fn terminal_event_updates_live_status_after_finalization_barrier() {
         attachment_storage: None,
         product_model_config: None,
         run_model_snapshot: None,
+        followup_control_id: None,
         status: Mutex::new(RunStatus::Running),
         events: Mutex::new(Vec::new()),
         pending_approvals: Mutex::new(HashMap::new()),
@@ -682,6 +683,7 @@ async fn test_job_record(temp_dir: &tempfile::TempDir) -> (ApiState, Arc<JobReco
         attachment_storage: None,
         product_model_config: None,
         run_model_snapshot: None,
+        followup_control_id: None,
         status: Mutex::new(RunStatus::Running),
         events: Mutex::new(Vec::new()),
         pending_approvals: Mutex::new(HashMap::new()),
@@ -974,6 +976,7 @@ async fn shutdown_drain_waits_for_a_superseded_same_job_supervisor() {
         attachment_storage: None,
         product_model_config: None,
         run_model_snapshot: None,
+        followup_control_id: None,
         status: Mutex::new(RunStatus::Running),
         events: Mutex::new(Vec::new()),
         pending_approvals: Mutex::new(HashMap::new()),
@@ -1866,4 +1869,423 @@ async fn stopping_a_live_subagent_cancels_only_that_child() {
     .await
     .expect_err("a repeated stop on the dead token is a miss");
     assert_eq!(error.status(), axum::http::StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn knowledge_recovery_is_independent_for_each_workspace() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let host = Workspace::detect(temp.path()).unwrap();
+    let mut config = AppConfig {
+        data_root_override: Some(temp.path().join("data")),
+        ..AppConfig::default()
+    };
+    config.rebase_to_workspace(&host.root);
+    let state = ApiState::new(host, config).unwrap();
+    let store = state.product_store().unwrap();
+    let mut roots = Vec::new();
+    for name in ["healthy", "unhealthy"] {
+        let root = temp.path().join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        roots.push(
+            store
+                .create_workspace(CreateProductWorkspaceRequest {
+                    root,
+                    kind: ProductWorkspaceKind::Folder,
+                    display_name: Some(name.to_string()),
+                    pinned: false,
+                })
+                .await
+                .unwrap(),
+        );
+    }
+    let healthy = roots.remove(0);
+    let unhealthy = roots.remove(0);
+    let unhealthy_store = state
+        .product_state_store_for_product_workspace(&unhealthy)
+        .unwrap();
+    let unhealthy_path = unhealthy_store.index.path().to_path_buf();
+    std::fs::create_dir_all(unhealthy_path.parent().unwrap()).unwrap();
+    std::fs::write(&unhealthy_path, b"not a sqlite database").unwrap();
+
+    product::knowledge::ensure_knowledge_recovered(&state, &healthy)
+        .await
+        .unwrap();
+    assert!(
+        product::knowledge::ensure_knowledge_recovered(&state, &unhealthy)
+            .await
+            .is_err()
+    );
+    product::knowledge::ensure_knowledge_recovered(&state, &healthy)
+        .await
+        .unwrap();
+    state.shutdown().await;
+}
+
+#[tokio::test]
+async fn update_product_preferences_accepts_config_toml_profile_and_rejects_unknown() {
+    let server = tempfile::TempDir::new().unwrap();
+    let workspace = Workspace::detect(server.path()).unwrap();
+    let mut config = AppConfig {
+        data_root_override: Some(server.path().join("data")),
+        ..AppConfig::default()
+    };
+    config.rebase_to_workspace(&workspace.root);
+    let user_paths = UserConfigPaths::from_root(server.path().join("user-config"));
+    let mut user_document = rove_app_bootstrap::UserConfigDocument::default();
+    user_document.provider.profiles.insert(
+        "config-only-fake".to_string(),
+        config.provider.profiles["default"].clone(),
+    );
+    rove_app_bootstrap::UserConfigWriter::new(user_paths.clone())
+        .update(None, &user_document)
+        .unwrap();
+    config.source_summary.user_config_path = user_paths.config_file;
+
+    let state = ApiState::new(workspace, config).unwrap();
+    let catalog_profile_id = ProductProviderProfileId::from_catalog_id("config-only-fake").unwrap();
+
+    let updated = product::routes::update_product_preferences(
+        axum::extract::State(state.clone()),
+        Ok(axum::Json(UpdateProductPreferencesRequest {
+            schema_version: 1,
+            expected_revision: None,
+            theme: ProductThemePreference::System,
+            default_approval_policy: None,
+            active_workspace_id: None,
+            active_session_id: None,
+            provider_selection: Some(ProductProviderSelection {
+                profile_id: Some(catalog_profile_id.clone()),
+                model: "fake".to_string(),
+                approval: ProductApprovalPreference::Ask,
+                max_steps: DEFAULT_PRODUCT_MAX_STEPS,
+            }),
+        })),
+    )
+    .await
+    .expect("config.toml-only provider profile must be selectable in preferences");
+    assert_eq!(
+        updated
+            .0
+            .provider_selection
+            .as_ref()
+            .and_then(|selection| selection.profile_id.as_ref()),
+        Some(&catalog_profile_id)
+    );
+
+    let missing_id = ProductProviderProfileId::from_catalog_id("nonexistent-profile").unwrap();
+    let missing_error = product::routes::update_product_preferences(
+        axum::extract::State(state.clone()),
+        Ok(axum::Json(UpdateProductPreferencesRequest {
+            schema_version: 1,
+            expected_revision: Some(updated.0.revision),
+            theme: ProductThemePreference::System,
+            default_approval_policy: None,
+            active_workspace_id: None,
+            active_session_id: None,
+            provider_selection: Some(ProductProviderSelection {
+                profile_id: Some(missing_id),
+                model: "fake".to_string(),
+                approval: ProductApprovalPreference::Ask,
+                max_steps: DEFAULT_PRODUCT_MAX_STEPS,
+            }),
+        })),
+    )
+    .await
+    .expect_err("unknown provider profile must still fail closed");
+    assert_eq!(missing_error.status(), axum::http::StatusCode::NOT_FOUND);
+    state.shutdown().await;
+}
+
+#[tokio::test]
+async fn product_session_execution_config_falls_back_to_config_default_profile() {
+    let server = tempfile::TempDir::new().unwrap();
+    let workspace_root = server.path().join("project");
+    std::fs::create_dir_all(&workspace_root).unwrap();
+    let host = Workspace::detect(server.path()).unwrap();
+    let trust_repo = Arc::new(rove_app_bootstrap::ProjectTrustRepository::new(
+        server.path().join("operator-trust.sqlite"),
+    ));
+
+    let user_paths = UserConfigPaths::from_root(server.path().join("user-config"));
+    let mut user_document = rove_app_bootstrap::UserConfigDocument::default();
+    user_document.provider.profiles.insert(
+        "config-ollama".to_string(),
+        rove_app_bootstrap::ProviderProfileConfig {
+            label: Some("Config Ollama".to_string()),
+            provider_type: "ollama".to_string(),
+            base_url: "http://127.0.0.1:11434".to_string(),
+            model: "llama3.2".to_string(),
+            auth: rove_app_bootstrap::ProviderAuthConfig::default(),
+            headers: BTreeMap::new(),
+            options: rove_app_bootstrap::ProviderOptions::default(),
+            protocol_options: serde_json::json!({}),
+        },
+    );
+    user_document.model.default_profile = Some("config-ollama".to_string());
+    user_document.model.default_model = Some("llama3.2".to_string());
+    rove_app_bootstrap::UserConfigWriter::new(user_paths.clone())
+        .update(None, &user_document)
+        .unwrap();
+
+    let mut config = AppConfig {
+        data_root_override: Some(server.path().join("data")),
+        ..AppConfig::default()
+    };
+    config.rebase_to_workspace(&host.root);
+    config.source_summary.user_config_path = user_paths.config_file.clone();
+    config.source_summary.project_activation =
+        rove_app_bootstrap::ProjectActivationState::Restricted;
+    config.source_summary.project_activation_source = None;
+    // Clear built-in fake fallback profiles so only the UserConfig default_profile can satisfy execution.
+    config.provider.profiles.clear();
+    config.provider.active = None;
+
+    let state =
+        ApiState::with_project_trust_repository(host, config, Arc::clone(&trust_repo)).unwrap();
+    let store = state.product_store().unwrap();
+    let product_workspace = store
+        .create_workspace(CreateProductWorkspaceRequest {
+            root: workspace_root.clone(),
+            kind: ProductWorkspaceKind::Folder,
+            display_name: Some("Default Profile Fallback".to_string()),
+            pinned: false,
+        })
+        .await
+        .unwrap();
+    let session = store
+        .create_session(CreateProductSessionRequest {
+            workspace_id: product_workspace.id.clone(),
+            title: Some("No SQLite preference".to_string()),
+        })
+        .await
+        .unwrap();
+    let model_config = store.get_session_model_config(&session.id).await.unwrap();
+    assert!(model_config.profile_id.is_none());
+
+    // Non-fake default_profile still requires explicit provider_credentials trust.
+    let trust_err = product_session_execution_config(
+        &state,
+        &product_workspace,
+        &store,
+        &model_config,
+        None,
+        false,
+    )
+    .await
+    .expect_err("non-fake default_profile must still enforce provider_credentials trust");
+    assert_eq!(trust_err.code(), "project_trust_required");
+
+    // Grant provider_credentials trust and verify fallback resolves config-ollama.
+    let catalog = state.provider_catalog().await.unwrap();
+    let selector = product::trust::product_provider_capability_selector(
+        &store,
+        &catalog,
+        &product_workspace.id,
+        &workspace_root,
+    )
+    .await
+    .unwrap();
+    let digests = rove_app_bootstrap::capability_digest_map(&workspace_root, None, Some(&selector));
+    trust_repo
+        .decide(
+            &workspace_root,
+            rove_foundation::root::WorkspaceKind::Folder,
+            rove_app_bootstrap::ProjectTrustDecision::Grant,
+            digests,
+        )
+        .unwrap();
+
+    let (_, resolved_config, snapshot) = product_session_execution_config(
+        &state,
+        &product_workspace,
+        &store,
+        &model_config,
+        None,
+        false,
+    )
+    .await
+    .expect("default_profile fallback should resolve once trusted");
+    assert_eq!(snapshot.profile_id, "config-ollama");
+    assert_eq!(snapshot.model, "llama3.2");
+    assert_eq!(resolved_config.provider.model, "llama3.2");
+    assert_eq!(
+        resolved_config.provider.active.as_deref(),
+        Some("config-ollama")
+    );
+    state.shutdown().await;
+    drop(store);
+    drop(state);
+
+    // Removing default_profile must fail closed cleanly with product_provider_profile_unavailable.
+    let server2 = tempfile::TempDir::new().unwrap();
+    let mut no_default_doc = user_document;
+    no_default_doc.model.default_profile = None;
+    let unconfigured_paths = UserConfigPaths::from_root(server2.path().join("user-config-empty"));
+    rove_app_bootstrap::UserConfigWriter::new(unconfigured_paths.clone())
+        .update(None, &no_default_doc)
+        .unwrap();
+    let host2 = Workspace::detect(server2.path()).unwrap();
+    let mut config2 = AppConfig {
+        data_root_override: Some(server2.path().join("data-empty")),
+        ..AppConfig::default()
+    };
+    config2.rebase_to_workspace(&host2.root);
+    config2.source_summary.user_config_path = unconfigured_paths.config_file;
+    config2.provider.profiles.clear();
+    config2.provider.active = None;
+    let state2 = ApiState::with_project_trust_repository(host2, config2, trust_repo).unwrap();
+    let store2 = state2.product_store().unwrap();
+    let pw2 = store2
+        .create_workspace(CreateProductWorkspaceRequest {
+            root: workspace_root,
+            kind: ProductWorkspaceKind::Folder,
+            display_name: Some("No Default".to_string()),
+            pinned: false,
+        })
+        .await
+        .unwrap();
+    let s2 = store2
+        .create_session(CreateProductSessionRequest {
+            workspace_id: pw2.id.clone(),
+            title: Some("No default profile".to_string()),
+        })
+        .await
+        .unwrap();
+    let mc2 = store2.get_session_model_config(&s2.id).await.unwrap();
+    let err2 = product_session_execution_config(&state2, &pw2, &store2, &mc2, None, false)
+        .await
+        .expect_err("missing default_profile and missing fake profile must fail closed");
+    assert_eq!(err2.code(), "product_provider_profile_unavailable");
+    state2.shutdown().await;
+}
+
+#[tokio::test]
+async fn abandoned_followup_turn_reconciles_unstarted_knowledge_job() {
+    let server = tempfile::TempDir::new().unwrap();
+    let workspace_root = server.path().join("kb-workspace");
+    std::fs::create_dir_all(&workspace_root).unwrap();
+    let host = Workspace::detect(server.path()).unwrap();
+    let mut config = AppConfig {
+        data_root_override: Some(server.path().join("data")),
+        ..AppConfig::default()
+    };
+    config.rebase_to_workspace(&host.root);
+    let state = ApiState::new(host, config).unwrap();
+    let product_store = state.product_store().unwrap();
+    let product_workspace = product_store
+        .create_workspace(CreateProductWorkspaceRequest {
+            root: workspace_root,
+            kind: ProductWorkspaceKind::Folder,
+            display_name: Some("KB Failure Closure".to_string()),
+            pinned: false,
+        })
+        .await
+        .unwrap();
+    let session = product_store
+        .create_session(CreateProductSessionRequest {
+            workspace_id: product_workspace.id.clone(),
+            title: Some("KB Job Session".to_string()),
+        })
+        .await
+        .unwrap();
+
+    let (_, kb_store) =
+        product::knowledge::workspace_knowledge_store(&state, &product_workspace.id)
+            .await
+            .unwrap();
+    kb_store
+        .upsert_source_group(product_workspace.id.as_str(), "default", "Default")
+        .await
+        .unwrap();
+    kb_store
+        .import_source(rove_state::knowledge_store::WikiManagedSourceImport {
+            source: rove_state::knowledge_store::WikiSourceDescription {
+                workspace_id: product_workspace.id.to_string(),
+                group_name: "default".to_string(),
+                display_name: "Notes".to_string(),
+                path: "imports/notes.txt".to_string(),
+                format: rove_state::knowledge::WikiSourceFormat::PlainText,
+                media_kind: rove_state::knowledge::WikiSourceMediaKind::Document,
+            },
+            bytes: b"Knowledge item awaiting processing".to_vec(),
+        })
+        .await
+        .unwrap();
+    let created = kb_store
+        .create_processing_job(rove_state::knowledge_store::WikiProcessingJobRequest::new(
+            product_workspace.id.to_string(),
+        ))
+        .await
+        .unwrap();
+    let _attempt = kb_store
+        .start_processing_job(&created.job.job_id, session.id.to_string(), None)
+        .await
+        .unwrap();
+    let running = kb_store
+        .get_processing_job(&created.job.job_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        running.job.status,
+        rove_state::knowledge::WikiJobStatus::Running
+    );
+
+    let (message, replayed) = product_store
+        .create_message(
+            &session.id,
+            CreateProductMessageRequest {
+                content: "process knowledge".to_string(),
+                idempotency_key: Some("kb-closure-test-1".to_string()),
+                attachments: Vec::new(),
+                workbench: Some(ProductTurnWorkbenchRequest {
+                    skill_refs: Vec::new(),
+                    action: Some(ProductTurnWorkbenchAction::KnowledgeProcess {
+                        job_id: created.job.job_id.clone(),
+                    }),
+                }),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!replayed);
+    let claim = product_store
+        .claim_next_followup_turn(&session.id)
+        .await
+        .unwrap()
+        .expect("followup turn claim");
+    assert_eq!(claim.control.id, message.id);
+
+    abandon_failed_followup_start(
+        &state,
+        &session.id,
+        &product_store,
+        &claim.turn.claim_id,
+        &claim.control.id,
+        "workspace validation",
+    )
+    .await;
+
+    let reconciled = kb_store
+        .get_processing_job(&created.job.job_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        reconciled.job.status,
+        rove_state::knowledge::WikiJobStatus::Interrupted
+    );
+    assert!(
+        reconciled
+            .attempts
+            .iter()
+            .all(|attempt| attempt.status == rove_state::knowledge::WikiJobStatus::Interrupted)
+    );
+    let updated_session = product_store
+        .get_session_context(&session.id)
+        .await
+        .unwrap()
+        .session;
+    assert_eq!(updated_session.status, ProductSessionStatus::NeedsAttention);
+    state.shutdown().await;
 }

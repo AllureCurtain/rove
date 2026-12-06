@@ -35,6 +35,8 @@ pub(crate) async fn prepare_claimed_product_job_launch(
             if let Some(control_id) = &followup_control_id {
                 if provider_resume_failure {
                     abandon_failed_followup_start(
+                        state,
+                        product_session_id,
                         &store,
                         &claim_id,
                         control_id,
@@ -78,7 +80,7 @@ pub(crate) async fn prepare_claimed_product_job_launch(
     // the run will dispatch through, before anything is composed: a model
     // without image support composes the labelled "not sent" line instead of
     // carrying bytes the provider would refuse.
-    let images_supported = model_supports_images(&config, &product_model_config.model);
+    let images_supported = model_supports_images(&config, &run_model_snapshot.model);
     let (launch_message, launch_blocks) = match &followup_control_id {
         Some(control_id) => {
             compose_message_for_model(
@@ -105,6 +107,8 @@ pub(crate) async fn prepare_claimed_product_job_launch(
                 Err(error) => {
                     if let Some(control_id) = &followup_control_id {
                         abandon_failed_followup_start(
+                            state,
+                            product_session_id,
                             &store,
                             &claim_id,
                             control_id,
@@ -132,6 +136,8 @@ pub(crate) async fn prepare_claimed_product_job_launch(
                 Err(error) => {
                     if let Some(control_id) = &followup_control_id {
                         abandon_failed_followup_start(
+                            state,
+                            product_session_id,
                             &store,
                             &claim_id,
                             control_id,
@@ -195,6 +201,7 @@ pub(crate) async fn prepare_claimed_product_job_launch(
         attachment_storage: Some(state.attachment_storage()),
         product_model_config: Some(product_model_config),
         run_model_snapshot: Some(run_model_snapshot),
+        followup_control_id: followup_control_id.clone(),
     });
     let engine = match assemble_job_engine(
         state,
@@ -244,8 +251,15 @@ pub(crate) async fn prepare_claimed_product_job_launch(
             .await
     {
         release_runtime_resume_claim(&state_store, resume_claim.take()).await;
-        abandon_failed_followup_start(&store, &claim_id, control_id, "runtime run reservation")
-            .await;
+        abandon_failed_followup_start(
+            state,
+            product_session_id,
+            &store,
+            &claim_id,
+            control_id,
+            "runtime run reservation",
+        )
+        .await;
         return Err(error.into());
     }
     let run = match state_store.start_run(record.session_id, record.job_id, record.run_id) {
@@ -253,8 +267,15 @@ pub(crate) async fn prepare_claimed_product_job_launch(
         Err(error) => {
             release_runtime_resume_claim(&state_store, resume_claim.take()).await;
             if let Some(control_id) = &followup_control_id {
-                abandon_failed_followup_start(&store, &claim_id, control_id, "runtime run start")
-                    .await;
+                abandon_failed_followup_start(
+                    state,
+                    product_session_id,
+                    &store,
+                    &claim_id,
+                    control_id,
+                    "runtime run start",
+                )
+                .await;
             } else {
                 finish_failed_product_start(
                     &store,
@@ -306,6 +327,8 @@ pub(crate) async fn prepare_claimed_product_job_launch(
             .await;
             if let Some(control_id) = &followup_control_id {
                 abandon_failed_followup_start(
+                    state,
+                    product_session_id,
                     &store,
                     &claim_id,
                     control_id,
@@ -408,6 +431,7 @@ pub(crate) struct NewJobRecord<'a> {
     pub(crate) attachment_storage: Option<product::attachments::AttachmentStorage>,
     pub(crate) product_model_config: Option<ProductSessionModelConfig>,
     pub(crate) run_model_snapshot: Option<RunModelSnapshot>,
+    pub(crate) followup_control_id: Option<ProductControlId>,
 }
 
 pub(crate) fn new_job_record(input: NewJobRecord<'_>) -> Arc<JobRecord> {
@@ -427,6 +451,7 @@ pub(crate) fn new_job_record(input: NewJobRecord<'_>) -> Arc<JobRecord> {
         attachment_storage,
         product_model_config,
         run_model_snapshot,
+        followup_control_id,
     } = input;
     let run_id = RunId::new();
     let (tx, _) = broadcast::channel(EVENT_BUFFER);
@@ -447,6 +472,7 @@ pub(crate) fn new_job_record(input: NewJobRecord<'_>) -> Arc<JobRecord> {
         attachment_storage,
         product_model_config,
         run_model_snapshot,
+        followup_control_id,
         status: Mutex::new(RunStatus::Running),
         events: Mutex::new(Vec::new()),
         pending_approvals: Mutex::new(HashMap::new()),

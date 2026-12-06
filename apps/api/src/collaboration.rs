@@ -1280,6 +1280,13 @@ pub(crate) fn role_allows_tool(role: &AgentRole, name: &str, capability: Option<
         "run_shell" | "run_shell_pty" | "shell_output" | "shell_terminate" => "shell",
         "read_memory" | "save_memory" | "reindex_memory" => "memory",
         "web_fetch" => "network.http.fetch",
+        "knowledge_navigation"
+        | "knowledge_search"
+        | "knowledge_read_page"
+        | "knowledge_read_source"
+        | "knowledge_apply_source" => "knowledge",
+        "skill_load" | "skill_load_resource" | "skill_save_draft" => "skills",
+        "canvas_create" | "canvas_update" => "canvas",
         "task" => "delegation",
         "request_input" => "input",
         _ if name.starts_with("mcp_") => "mcp",
@@ -1539,5 +1546,11 @@ mod tests {
             "admin_delete_everything",
             None
         ));
+
+        let knowledge = role(&["knowledge", "skills"]);
+        assert!(role_allows_tool(&knowledge, "knowledge_search", None));
+        assert!(role_allows_tool(&knowledge, "skill_load", None));
+        assert!(!role_allows_tool(&knowledge, "canvas_create", None));
+        assert!(role_allows_tool(&wildcard, "canvas_update", None));
     }
 }

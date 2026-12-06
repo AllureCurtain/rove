@@ -44,6 +44,7 @@ The 2026-12-03 repository audit follow-up is implemented and integrated on 2026-
 
 Keep only the last 10 entries; detailed historical evidence remains under `evidence/` and in Git.
 
+- 2026-12-06 Skills, Knowledge Base, and Canvas API/Tools/Bootstrap (Task 57 Batches 3b/4b/5b Backend): added `apps/api/src/product/{workbench_tools,skill_files,skills,knowledge*,canvases}.rs`, `.rove/skills` trust digests in `apps/bootstrap`, `document_extraction` re-export in `crates/tools`, `config.toml` profile fallback fixes in preferences & session execution, and abandoned follow-up KB job reconciliation, while keeping memory governance and auth intact.
 - 2026-12-06 Workbench, skill snapshot, and versioned canvas stores (Task 57 Batch 3b/5b Storage): added `apps/product-store` migrations `028–030` (`WorkbenchControlStore`, `CanvasStore`, `render_canvas_html`, `AgentRole.skill_refs`, `CreateProductMessageRequest.workbench`) while preserving `memory_procedures`.
 - 2026-12-06 Multi-workspace knowledge store and StateIndex migrations 007–009 (Task 57 Batch 4a): added `rove_state::knowledge` and `knowledge_store` with per-workspace SQLite FTS5 wiki pages, stable-key forward links, crash recovery, and watch directories.
 - 2026-12-06 Sandboxed Mermaid and SVG diagram previews (Task 57 Batch 5a): added sanitized, no-script iframe `MermaidPreview` / `SvgPreview` to `FileViewerPane` with zoom controls, `en-US`/`zh-CN` copy, and unit/E2E coverage.
@@ -53,4 +54,3 @@ Keep only the last 10 entries; detailed historical evidence remains under `evide
 - 2026-12-04 Reliability and product completion: #149, #155–177; see the checked capabilities above and the closure validation record.
 - 2026-11-30 Durable collaboration: #140. Persistent roles and hidden child sessions share Engine, approvals, events, artifacts, usage and recovery; deterministic HTTP and hard-kill/restart evidence is in `evidence/pilot/2026-11-30-collaboration/VALIDATION.md`.
 - 2026-11-25 Pending-interaction transitions and running indicators: #137–139 merged.
-- 2026-11-24 Session tags and manage-sessions overlay: #132 merged.

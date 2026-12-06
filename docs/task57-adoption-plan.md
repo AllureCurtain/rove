@@ -1,6 +1,6 @@
 # Task 57 Selective Adoption Plan
 
-Status: Batch 1 complete in `feature/task57-table-preview`; Batches 2–5 scoped for sequential follow-up branches.
+Status: Batch 1, 2, 3a, 4a, 5a, ProductStore storage (3b/5b), and Backend API/Tools/Bootstrap (3b/4b/5b API + bug fixes) complete; Web UI Batches 3b/4b/5b remaining.
 
 ## Baseline & Review Findings
 
@@ -34,22 +34,22 @@ The five Task 57 submissions in `coding_task_57` were built against an earlier b
 
 - **Batch 3a (Done in `feature/task57-skills-core`)**: Ported `bolide`'s `crates/agents/src/skill.rs` (`SKILL.md` -> `ProcedureDocument` trust adapter and immutable `SkillRunSnapshot` with bounded resource projection).
 - **Batch 3b Storage (Done in `feature/task57-product-store`)**: Landed `apps/product-store` migrations `028` and `030` (`WorkbenchControlStore`, `product_turn_workbench`, `product_skill_drafts`, `product_skill_states`, `product_skill_run_snapshots`, `product_skill_snapshot_loads`, `AgentRole.skill_refs`, `CreateProductMessageRequest.workbench`, `ProductErrorCode::ProductMessageIdempotencyConflict`) while preserving `memory_procedures`.
-- **Batch 3b API & Web (Remaining — Skills workbench)**: Adopt `bolide`'s multi-workspace skill discovery and trust gating (`apps/api/src/product/skills.rs`, `apps/api/src/product/skill_files.rs`, `apps/web/settings/SkillsSettings.tsx`, `apps/web/chat/SkillAttachmentControl.tsx`) — explicitly avoiding `aecium`'s `--cwd` leak onto untrusted workspaces — and integrate with `main`'s governed procedure/skill review and publication model (`apps/product-store/src/memory_procedures.rs`, `apps/api/src/product/procedures.rs`), translate all remaining English labels (`Distill this session`, `Attach Skills`, etc.), and preserve immutable run-time skill snapshots for collaboration subagents.
+- **Batch 3b API, Tools & Trust (Done in `feature/task57-workbench-api`)**: Ported `bolide`'s `apps/api/src/product/{workbench_tools,skill_files,skills}.rs`, `.rove/skills` trust invalidation in `apps/bootstrap/src/project_trust.rs`, `build_engine_with_extra_tools`, `document_extraction` re-export in `crates/tools`, and session message workbench wiring while preserving `main`'s `memory_procedures`, `memory_permissions`, `approval_rules`, `checkpoints`, `hooks`, and auth controls.
+- **Batch 3b Web (Remaining — Skills UI)**: Adopt `bolide`'s multi-workspace Skills Web UI (`apps/web/settings/SkillsSettings.tsx`, `apps/web/chat/SkillAttachmentControl.tsx`, `apps/web/collaboration/AgentRolesDialog.tsx`), translate all remaining English labels (`Distill this session`, `Attach Skills`, etc.), and keep `Settings -> Memory` (`MemoryProceduresSettings`) untouched.
 
 ### Batch 4 — Local Knowledge Base / Wiki & Background Agent Processing
 
 - **Batch 4a (Done in `feature/task57-knowledge-store`)**: Ported `bolide`'s multi-workspace `crates/state/src/knowledge.rs` and `knowledge_store.rs` plus `StateIndex` migrations `007–009` (`workspace_knowledge_wiki`, `knowledge_pending_links`, `knowledge_watch_directories`) while keeping `main`'s runtime index queries and memory schema v8 intact.
-- **Batch 4b (Remaining — API, scheduler & Web UI)**: Combine `bolide`'s `apps/api/src/product/knowledge*.rs` with `aecium`'s Chinese Wiki UI (`KnowledgeLibrary.tsx`, `wiki-links.ts`) and `wp_` stable-ID move reconciliation, fixing `bolide`'s verified defects before merge:
-  - Allow Settings and background KB processing to inherit `config.toml` default provider profiles cleanly without `404 product_not_found` or `409 product_provider_profile_unavailable`.
-  - Ensure failed or exhausted KB processing runs transition cleanly out of `status: "running"` (e.g., to `failed` / `needs_attention`) so subsequent KB runs are never deadlocked; add failure-closure tests.
-  - Assign new `ProductStore` migrations starting at `028+` (`apps/product-store/src/store/schema.rs`) without colliding with `main`'s schema v27 or `crates/state` memory schema v8.
+- **Batch 4b API & Scheduler (Done in `feature/task57-workbench-api`)**: Ported `bolide`'s `apps/api/src/product/{knowledge,knowledge_scheduler,knowledge_tools,knowledge_watch}.rs`, wired scheduler startup and terminal reconciliation, fixed `PUT /product/preferences` (`config.toml` profile upsert instead of `404`), fixed `product_session_execution_config` (`config.toml` `default_profile` fallback with `CAP_PROVIDER_CREDENTIALS` trust gate instead of `409`), and hooked `reconcile_knowledge_for_abandoned_session` into follow-up abandonment so KB jobs never stay stuck in `status: "running"`.
+- **Batch 4b Web (Remaining — Knowledge UI)**: Combine `bolide`'s Knowledge settings and inspector panes with `aecium`'s Chinese Wiki UI (`KnowledgeLibrary.tsx`, `wiki-links.ts`), fixing `bolide`'s mixed English labels and long-path right-edge clipping in the source list.
 
 ### Batch 5 — Interactive Canvas & Diagram Preview
 
 - **Batch 5a (Done in `feature/task57-diagram-preview`)**: Ported `bolide`'s sandboxed Mermaid/SVG diagram preview (`apps/web/inspector/diagram-preview.ts`, `DiagramPreview.tsx`) into `FileViewerPane.tsx` with `en-US` / `zh-CN` localization, token-aligned `product-v2.css` styling, and unit + production Playwright coverage.
 - **Batch 5b Storage (Done in `feature/task57-product-store`)**: Ported `apps/product-store` migration `029` (`CanvasStore`, `product_canvases`, `product_canvas_versions`, `render_canvas_html`).
-- **Batch 5b API & Web (Remaining — Interactive Canvas)**: Combine `bolide`'s canvas API/Web routes and components (`apps/api/src/product/canvases.rs`, `apps/web/canvas/*`) with `aecium`'s isolated HTML preview host (`apps/api/src/canvas_host.rs`) and clean v2 card/table rendering.
-- **Must-fix defects before Batch 5b merge**:
+- **Batch 5b API (Done in `feature/task57-workbench-api`)**: Ported `bolide`'s `apps/api/src/product/canvases.rs`, collaboration `"canvas"` capability mapping, and canvas tool injection into `assemble_job_engine`.
+- **Batch 5b Web (Remaining — Interactive Canvas)**: Adopt `bolide`'s `apps/web/canvas/*` and `CanvasHostPane` / `CanvasIndexPane`, paired with `aecium`'s clean Chinese v2 rendering and isolated HTML preview host integration.
+- **Must-fix Web defects before Batch 5b merge**:
   - Fix `aecium`'s horizontal clipping of wide comparison tables at default right-panel width.
   - Fix `bolide`'s blocked `Preview export` flow, stale metric cards on `REVISE_CANVAS` v2 updates, and leaked internal subtask prompt headers inside comparison cells.
 

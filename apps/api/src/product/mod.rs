@@ -8,10 +8,12 @@ pub(crate) mod approval_rules;
 pub(crate) mod artifacts;
 pub(crate) mod attachments;
 pub(crate) mod authorizations;
+pub(crate) mod canvases;
 pub(crate) mod compaction;
 pub(crate) mod diff;
 pub(crate) mod export;
 pub(crate) mod files;
+pub(crate) mod knowledge;
 pub(crate) mod mcp;
 pub(crate) mod memory_permissions;
 pub(crate) mod memory_worker;
@@ -28,11 +30,14 @@ pub(crate) mod review;
 pub(crate) mod routes;
 pub(crate) mod scheduled_tasks;
 pub(crate) mod session_tags;
+pub(crate) mod skill_files;
+pub(crate) mod skills;
 pub(crate) mod suggestions;
 pub(crate) mod trace_search;
 pub(crate) mod transcript;
 pub(crate) mod trust;
 pub(crate) mod usage;
+pub(crate) mod workbench_tools;
 pub(crate) mod workspace_picker;
 
 pub use artifacts::{

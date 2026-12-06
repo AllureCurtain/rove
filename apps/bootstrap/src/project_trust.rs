@@ -757,6 +757,12 @@ fn digest_workspace_instruction_authority(workspace_root: &Path) -> Option<Strin
         }
     }
 
+    // Skills are instruction-bearing workspace sources too. Hash the complete
+    // tree, including resources, under the existing workspace_instructions grant
+    // so an edit cannot become active under a stale approval. The shared budget
+    // makes an overlarge Agent+Skill source set unavailable rather than partial.
+    digest_workspace_skill_tree(&workspace_root, &mut components, &mut budget)?;
+
     stable_hash(&serde_json::to_string(&components).ok()?).into()
 }
 
@@ -811,6 +817,76 @@ fn digest_agent_tree(
         }
     }
     Some(definitions)
+}
+
+fn digest_workspace_skill_tree(
+    workspace_root: &Path,
+    components: &mut BTreeMap<String, String>,
+    budget: &mut AuthorityDigestBudget,
+) -> Option<()> {
+    let raw_root = workspace_root.join(".rove").join("skills");
+    let skills_root =
+        match resolve_workspace_read_path_without_links(workspace_root, ".rove/skills") {
+            Ok(root) => root,
+            Err(_) if authority_path_is_missing_without_links(workspace_root, &raw_root) => {
+                components.insert("skills".to_string(), "missing".to_string());
+                return Some(());
+            }
+            // A linked, unreadable, or non-directory root cannot produce a grantable
+            // constant. The capability digest is unavailable and Grant refuses it.
+            Err(_) => return None,
+        };
+    let metadata = std::fs::symlink_metadata(&skills_root).ok()?;
+    if !metadata.is_dir() || is_symlink_or_reparse(&metadata) {
+        return None;
+    }
+
+    for entry in walkdir::WalkDir::new(&skills_root)
+        .follow_links(false)
+        .sort_by_file_name()
+    {
+        budget.entries = budget.entries.checked_add(1)?;
+        if budget.entries > MAX_AUTHORITY_SOURCE_ENTRIES {
+            return None;
+        }
+        let entry = entry.ok()?;
+        let path = entry.path();
+        let metadata = std::fs::symlink_metadata(path).ok()?;
+        let relative = authority_relative_path(workspace_root, path)?;
+        if is_symlink_or_reparse(&metadata) {
+            components.insert(
+                format!("skill_source:{relative}"),
+                "linked_refused".to_string(),
+            );
+            continue;
+        }
+        if !metadata.is_file() {
+            continue;
+        }
+        let bytes = read_authority_file(path, metadata.len(), budget)?;
+        components.insert(
+            format!("skill_source:{relative}"),
+            authority_bytes_hash(&bytes, metadata.len()),
+        );
+    }
+    Some(())
+}
+
+fn authority_path_is_missing_without_links(root: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(root) else {
+        return false;
+    };
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        current.push(component.as_os_str());
+        match std::fs::symlink_metadata(&current) {
+            Ok(metadata) if is_symlink_or_reparse(&metadata) => return false,
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 fn digest_external_procedure_roots(
@@ -1457,6 +1533,120 @@ max_selected = 2
                     .contains(CAP_WORKSPACE_INSTRUCTIONS)
             );
         }
+    }
+
+    #[test]
+    fn workspace_instruction_grant_tracks_skill_documents_and_resources() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let store = ProjectTrustRepository::new(temp.path().join("operator/trust.sqlite"));
+        let root = temp.path().join("workspace");
+        std::fs::create_dir_all(root.join(".rove/skills/review/references")).unwrap();
+        std::fs::write(
+            root.join(".rove/skills/review/SKILL.md"),
+            "---\nname: review\ndescription: Review safely.\n---\n\nRead first.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(".rove/skills/review/references/checklist.md"),
+            "original resource\n",
+        )
+        .unwrap();
+
+        for (path, replacement) in [
+            (
+                ".rove/skills/review/SKILL.md",
+                "---\nname: review\ndescription: Review differently.\n---\n\nRead first.\n",
+            ),
+            (
+                ".rove/skills/review/references/checklist.md",
+                "changed resource\n",
+            ),
+        ] {
+            store
+                .decide(
+                    &root,
+                    WorkspaceKind::Folder,
+                    ProjectTrustDecision::Grant,
+                    workspace_instruction_digest(&root),
+                )
+                .unwrap();
+            std::fs::write(root.join(path), replacement).unwrap();
+            let changed = store
+                .resolve(
+                    &root,
+                    WorkspaceKind::Folder,
+                    &capability_digest_map(&root, None, None),
+                )
+                .unwrap();
+            assert_eq!(
+                changed.invalidated_capabilities,
+                vec![CAP_WORKSPACE_INSTRUCTIONS.to_string()],
+                "{path} must invalidate the Skill-bearing workspace grant"
+            );
+            assert!(
+                !changed
+                    .granted_capabilities
+                    .contains(CAP_WORKSPACE_INSTRUCTIONS)
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_skill_resource_changes_the_trust_digest_without_following_the_link() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = temp.path().join("workspace");
+        std::fs::create_dir_all(root.join(".rove/skills/review")).unwrap();
+        std::fs::write(temp.path().join("outside.md"), "outside").unwrap();
+        let before = capability_digest_map(&root, None, None);
+        std::os::unix::fs::symlink(
+            temp.path().join("outside.md"),
+            root.join(".rove/skills/review/linked.md"),
+        )
+        .unwrap();
+        let after = capability_digest_map(&root, None, None);
+        assert_ne!(
+            before.get(CAP_WORKSPACE_INSTRUCTIONS),
+            after.get(CAP_WORKSPACE_INSTRUCTIONS)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_skill_root_has_no_grantable_authority_digest() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let store = ProjectTrustRepository::new(temp.path().join("operator/trust.sqlite"));
+        let root = temp.path().join("workspace");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(root.join(".rove")).unwrap();
+        std::fs::create_dir_all(outside.join("skills/review")).unwrap();
+        std::fs::write(
+            outside.join("skills/review/SKILL.md"),
+            "---\nname: review\ndescription: Outside.\n---\n\nBody.\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(outside.join("skills"), root.join(".rove/skills")).unwrap();
+
+        let digests = capability_digest_map(&root, None, None);
+        assert!(
+            digests
+                .get(CAP_WORKSPACE_INSTRUCTIONS)
+                .is_some_and(|digest| digest.starts_with("unavailable:"))
+        );
+        let selected = BTreeMap::from([(
+            CAP_WORKSPACE_INSTRUCTIONS.to_string(),
+            digests.get(CAP_WORKSPACE_INSTRUCTIONS).unwrap().clone(),
+        )]);
+        assert!(
+            store
+                .decide(
+                    &root,
+                    WorkspaceKind::Folder,
+                    ProjectTrustDecision::Grant,
+                    selected,
+                )
+                .is_err()
+        );
     }
 
     #[test]

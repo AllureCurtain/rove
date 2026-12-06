@@ -64,6 +64,7 @@ pub(crate) async fn start_product_review_runtime(
         attachment_storage: None,
         product_model_config: None,
         run_model_snapshot: Some(run_model_snapshot.clone()),
+        followup_control_id: None,
     });
     let (engine, submission_store) = build_review_engine(
         model,

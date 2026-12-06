@@ -150,6 +150,14 @@ struct ApiStateInner {
     /// Direct SQLite collaboration control store. Canonical events remain in
     /// the child product sessions and their runtime StateStores.
     collaboration: Option<Arc<rove_product_store::CollaborationStore>>,
+    /// Product-local workbench controls and versioned Canvas artifacts share the
+    /// pinned product.sqlite, never a request-selected database.
+    workbench_control: Option<Arc<rove_product_store::WorkbenchControlStore>>,
+    canvases: Option<Arc<rove_product_store::CanvasStore>>,
+    /// Conservative recovery is independent per workspace identity/root. The
+    /// map is bounded by the ProductStore workspace catalog limit; pressure may
+    /// evict an entry, which only repeats an idempotent recovery pass.
+    knowledge_recovery: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<()>>>>,
     collaboration_actions: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
     /// Session-scoped attachment payloads, a sibling of `product.sqlite` under
     /// the same pinned user-data root and therefore never inside a workspace.
@@ -256,6 +264,9 @@ pub(crate) struct JobRecord {
     /// immutable for the lifetime of the runtime job.
     product_model_config: Option<ProductSessionModelConfig>,
     run_model_snapshot: Option<RunModelSnapshot>,
+    /// The durable product message whose atomic workbench context this run
+    /// inherits. Generic jobs and review runs have no product control context.
+    pub(crate) followup_control_id: Option<ProductControlId>,
     status: Mutex<RunStatus>,
     events: Mutex<Vec<JobStreamEvent>>,
     pending_approvals: Mutex<HashMap<CallId, PendingApproval>>,
@@ -403,6 +414,14 @@ fn router_composed(state: ApiState) -> Router {
     let attachment_read_router: OpenApiRouter<ApiState> = OpenApiRouter::new().routes(routes!(
         product::attachments::get_product_session_attachment
     ));
+    let knowledge_raw_router: OpenApiRouter<ApiState> = OpenApiRouter::new()
+        .routes(routes!(product::knowledge::import_knowledge_source))
+        .routes(routes!(
+            product::knowledge::replace_knowledge_source_content
+        ))
+        .route_layer(DefaultBodyLimit::max(
+            product::knowledge::MAX_KNOWLEDGE_SOURCE_BYTES,
+        ));
     // Materializing the document walks the whole schema tree (StreamEvent's
     // event-kind union alone nests several levels of payload schemas), which
     // overflows the 1 MiB stack Windows hands to the binary's main thread.
@@ -535,9 +554,56 @@ fn router_composed(state: ApiState) -> Router {
         .routes(routes!(product::trust::get_project_trust))
         .routes(routes!(product::trust::decide_project_trust))
         .routes(routes!(product::platform::get_product_runtime_info))
+        .routes(routes!(product::knowledge::get_knowledge_dashboard))
+        .routes(routes!(product::knowledge::link_knowledge_source))
+        .routes(routes!(product::knowledge::update_knowledge_source))
+        .routes(routes!(product::knowledge::delete_knowledge_source))
+        .routes(routes!(product::knowledge::get_knowledge_source))
+        .routes(routes!(product::knowledge::download_knowledge_source))
+        .routes(routes!(product::knowledge::list_knowledge_pages))
+        .routes(routes!(product::knowledge::get_knowledge_page))
+        .routes(routes!(product::knowledge::get_knowledge_page_links))
+        .routes(routes!(product::knowledge::move_knowledge_page))
+        .routes(routes!(product::knowledge::knowledge_navigation))
+        .routes(routes!(product::knowledge::search_knowledge))
+        .routes(routes!(product::knowledge::process_knowledge))
+        .routes(routes!(product::knowledge::list_knowledge_jobs))
+        .routes(routes!(product::knowledge::get_knowledge_job))
+        .routes(routes!(product::knowledge::resume_knowledge_job))
+        .routes(routes!(product::knowledge::get_knowledge_settings))
+        .routes(routes!(product::knowledge::set_knowledge_settings))
+        .routes(routes!(
+            product::knowledge::watch::get_knowledge_watch_directories
+        ))
+        .routes(routes!(
+            product::knowledge::watch::set_knowledge_watch_directories
+        ))
+        .routes(routes!(product::skills::list_product_skills))
+        .routes(routes!(product::skills::create_product_skill))
+        .routes(routes!(product::skills::import_product_skill))
+        .routes(routes!(product::skills::get_product_skill))
+        .routes(routes!(product::skills::update_product_skill))
+        .routes(routes!(product::skills::delete_product_skill))
+        .routes(routes!(product::skills::set_product_skill_enabled))
+        .routes(routes!(product::skills::list_product_skill_drafts))
+        .routes(routes!(product::skills::create_product_skill_draft))
+        .routes(routes!(product::skills::get_product_skill_draft))
+        .routes(routes!(product::skills::update_product_skill_draft))
+        .routes(routes!(product::skills::delete_product_skill_draft))
+        .routes(routes!(product::skills::save_product_skill_draft))
+        .routes(routes!(product::skills::list_product_skill_snapshots))
+        .routes(routes!(product::skills::get_product_skill_snapshot))
+        .routes(routes!(product::canvases::list_product_workspace_canvases))
+        .routes(routes!(product::canvases::list_product_session_canvases))
+        .routes(routes!(product::canvases::get_product_canvas))
+        .routes(routes!(product::canvases::list_product_canvas_versions))
+        .routes(routes!(product::canvases::get_product_canvas_version))
+        .routes(routes!(product::canvases::export_product_canvas))
+        .routes(routes!(product::canvases::save_product_canvas_export))
         .merge(migration_router)
         .merge(attachment_router)
         .merge(attachment_read_router)
+        .merge(knowledge_raw_router)
         .routes(routes!(create_job))
         .routes(routes!(job_events))
         .routes(routes!(job_state))

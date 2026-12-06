@@ -14,9 +14,15 @@ pub(crate) async fn assemble_job_engine(
         config.pinned_mcp_catalog = Some(config.workspace_bounded_mcp_config_path()?);
     }
     let model_id = record
-        .product_model_config
+        .run_model_snapshot
         .as_ref()
-        .map(|model_config| model_config.model.clone())
+        .map(|snapshot| snapshot.model.clone())
+        .or_else(|| {
+            record
+                .product_model_config
+                .as_ref()
+                .map(|model_config| model_config.model.clone())
+        })
         .or_else(|| req.model.clone())
         .unwrap_or_else(|| config.provider.model.clone());
     let model: Box<dyn ModelClient> = match model_id.as_str() {
@@ -70,23 +76,135 @@ pub(crate) async fn assemble_job_engine(
         },
         None => None,
     };
-    let mut engine = build_engine(EngineOptions {
-        model,
-        workspace: &workspace,
-        config: &config,
-        max_steps: record
-            .product_model_config
-            .as_ref()
-            .map(|model_config| model_config.max_steps)
-            .or(req.max_steps)
-            .unwrap_or(config.runtime.max_steps),
-        agent_selector: req.agent.clone(),
-        approval_policy,
-        input_provider: Some(input_provider),
-        approval_provider,
-        environment: None,
-        run_model_snapshot: record.run_model_snapshot.clone(),
-    })
+    let workbench = match (
+        record.product_session_id.as_ref(),
+        record.followup_control_id.as_ref(),
+    ) {
+        (Some(session_id), Some(control_id)) => {
+            state
+                .workbench_control()
+                .map_err(anyhow::Error::new)?
+                .get_context(session_id, control_id)
+                .await?
+        }
+        (None, Some(_)) => anyhow::bail!("product workbench control is missing its session"),
+        _ => ProductTurnWorkbenchRequest::default(),
+    };
+    let mut extra_tools: Vec<Box<dyn rove_core::Tool>> = Vec::new();
+    let mut knowledge_metadata = Vec::new();
+    let mut prepared_skill_run = None;
+    if let Some(session_id) = record.product_session_id.as_ref() {
+        match product::knowledge::prepare_knowledge_run(
+            state,
+            &record,
+            session_id,
+            workbench.action.as_ref(),
+        )
+        .await
+        {
+            Ok(knowledge) => {
+                knowledge_metadata = knowledge.metadata_instructions;
+                extend_product_tools(&mut extra_tools, knowledge.tools)?;
+            }
+            Err(error)
+                if matches!(
+                    &workbench.action,
+                    Some(ProductTurnWorkbenchAction::KnowledgeProcess { .. })
+                ) =>
+            {
+                return Err(anyhow::Error::new(error));
+            }
+            Err(error) => {
+                tracing::warn!(
+                    run_id = %record.run_id,
+                    code = error.code,
+                    "Knowledge tools are unavailable for an ordinary product turn"
+                );
+                knowledge_metadata.push(format!(
+                    "Local Knowledge is unavailable for this turn ({}); Knowledge tools are omitted. Continue ordinary work without claiming Knowledge access.",
+                    error.code
+                ));
+            }
+        }
+
+        let product_workspace = state
+            .product_store()
+            .map_err(anyhow::Error::new)?
+            .get_session_context(session_id)
+            .await?
+            .workspace;
+        let explicit_refs = workbench
+            .skill_refs
+            .iter()
+            .map(|raw| rove_agents::skill::SkillRef::parse(raw).map_err(anyhow::Error::new))
+            .collect::<Result<Vec<_>, _>>()?;
+        let skills = product::skills::prepare_skill_run(
+            state,
+            &product_workspace,
+            session_id,
+            &record.run_id.to_string(),
+            &explicit_refs,
+            collaboration_task.as_ref().map(|task| &task.role),
+        )
+        .await
+        .map_err(anyhow::Error::new)?;
+        if !skills.persisted.is_empty() {
+            let control = product::knowledge::workbench_control(state);
+            extend_product_tools(
+                &mut extra_tools,
+                vec![
+                    Box::new(product::skills::skill_load_tool(
+                        skills.snapshot.clone(),
+                        control.clone(),
+                        record.run_id.to_string(),
+                    )),
+                    Box::new(product::skills::skill_resource_load_tool(
+                        skills.snapshot.clone(),
+                        control,
+                        record.run_id.to_string(),
+                    )),
+                ],
+            )?;
+        }
+        if collaboration_task.is_none()
+            && matches!(
+                &workbench.action,
+                Some(ProductTurnWorkbenchAction::SkillDistill)
+            )
+        {
+            extend_product_tools(
+                &mut extra_tools,
+                vec![Box::new(product::skills::skill_save_draft_tool(
+                    product::knowledge::workbench_control(state),
+                    product_workspace.id.clone(),
+                    session_id.clone(),
+                ))],
+            )?;
+        }
+        prepared_skill_run = Some(skills);
+        let canvases = product::canvases::canvas_tools_for_product_job(state, &record).await?;
+        extend_product_tools(&mut extra_tools, canvases)?;
+    }
+    let mut engine = rove_app_bootstrap::assembly::build_engine_with_extra_tools(
+        EngineOptions {
+            model,
+            workspace: &workspace,
+            config: &config,
+            max_steps: record
+                .product_model_config
+                .as_ref()
+                .map(|model_config| model_config.max_steps)
+                .or(req.max_steps)
+                .unwrap_or(config.runtime.max_steps),
+            agent_selector: req.agent.clone(),
+            approval_policy,
+            input_provider: Some(input_provider),
+            approval_provider,
+            environment: None,
+            run_model_snapshot: record.run_model_snapshot.clone(),
+        },
+        extra_tools,
+    )
     .await?
     // The job's record and this Engine share one registry, so the
     // per-subagent stop route cancels the exact tokens the run's `task`
@@ -142,12 +260,13 @@ pub(crate) async fn assemble_job_engine(
                 .iter()
                 .map(|role| {
                     format!(
-                        "- role=\"{}\" (id={}): {}; model={}; capabilities={}",
+                        "- role=\"{}\" (id={}): {}; model={}; capabilities={}; skills={}",
                         role.name,
                         role.id,
                         role.description,
                         role.model.as_deref().unwrap_or("继承主模型"),
-                        role.capabilities.join(", ")
+                        role.capabilities.join(", "),
+                        role.skill_refs.join(", ")
                     )
                 })
                 .collect::<Vec<_>>()
@@ -156,6 +275,29 @@ pub(crate) async fn assemble_job_engine(
                 "你可以使用 create_subtask_group 把独立工作并行分配给以下已配置角色，并用 wait_subtasks 收集结果：\n{catalog}\n只把互不依赖的工作并行分派；每个任务给出完整上下文和明确产物。子任务会独立执行、等待审批并保留尝试记录。"
             ));
         }
+    }
+    for instruction in knowledge_metadata {
+        engine = engine.append_system_instructions(&instruction);
+    }
+    if let Some(skills) = prepared_skill_run.as_ref()
+        && !skills.persisted.is_empty()
+    {
+        engine = engine.append_system_instructions(&skills.system_instruction);
+    }
+    if matches!(
+        &workbench.action,
+        Some(ProductTurnWorkbenchAction::KnowledgeProcess { .. })
+    ) {
+        engine = engine.restrict_tools_to(|descriptor| {
+            matches!(
+                descriptor.name.as_str(),
+                "knowledge_navigation"
+                    | "knowledge_search"
+                    | "knowledge_read_page"
+                    | "knowledge_read_source"
+                    | "knowledge_apply_source"
+            )
+        });
     }
     if let Some(provider) = plan_approval_provider {
         engine = engine.with_plan_approval_provider(provider);
@@ -166,6 +308,20 @@ pub(crate) async fn assemble_job_engine(
         engine.runtime_identity().mcp_servers.clone(),
     );
     Ok(engine)
+}
+
+fn extend_product_tools(
+    target: &mut Vec<Box<dyn rove_core::Tool>>,
+    additions: Vec<Box<dyn rove_core::Tool>>,
+) -> anyhow::Result<()> {
+    for tool in additions {
+        let name = tool.schema().name;
+        if target.iter().any(|existing| existing.schema().name == name) {
+            anyhow::bail!("duplicate product tool registration: {name}");
+        }
+        target.push(tool);
+    }
+    Ok(())
 }
 
 /// Assemble the Engine `POST /product/sessions/{id}/compact` compacts with.
@@ -321,49 +477,88 @@ pub(crate) async fn product_session_execution_config(
         ));
     }
     config.apply_project_trust_resolution(trust);
-    if let Some(profile_id) = model_config.profile_id.as_ref() {
-        let provider_identity = store.get_provider_profile(profile_id).await?;
-        if provider_identity.provider_type != ProductProviderType::Fake
-            && !config.project_capability_allowed(rove_app_bootstrap::CAP_PROVIDER_CREDENTIALS)
-        {
-            return Err(ApiError::conflict_with_code(
-                ProductErrorCode::ProjectTrustRequired.as_str(),
-                "project trust must grant provider_credentials before using the selected Provider",
-            ));
+    let (catalog_profile_id, effective_model) = match model_config.profile_id.as_ref() {
+        Some(profile_id) => {
+            let provider_identity = store.get_provider_profile(profile_id).await?;
+            if provider_identity.provider_type != ProductProviderType::Fake
+                && !config.project_capability_allowed(rove_app_bootstrap::CAP_PROVIDER_CREDENTIALS)
+            {
+                return Err(ApiError::conflict_with_code(
+                    ProductErrorCode::ProjectTrustRequired.as_str(),
+                    "project trust must grant provider_credentials before using the selected Provider",
+                ));
+            }
+            (
+                product::provider_catalog::catalog_id(profile_id)?,
+                model_config.model.clone(),
+            )
         }
-    }
-    let Some(profile_id) = model_config.profile_id.as_ref() else {
-        if matches!(model_config.model.as_str(), "fake" | "fake-raw")
-            && config
-                .provider
-                .profiles
-                .values()
-                .any(|profile| profile.provider_type == "fake")
-        {
-            config.provider.model = model_config.model.clone();
-            let snapshot = RunModelSnapshot {
-                profile_id: "programmatic-fake".to_string(),
-                provider_type: "fake".to_string(),
-                wire_protocol: "fake".to_string(),
-                endpoint: String::new(),
-                model: model_config.model.clone(),
-                reasoning: model_config.reasoning.as_str().to_string(),
-                catalog_revision: "programmatic".to_string(),
-                safe_config_digest: rove_foundation::prompt_metadata::stable_hash(
-                    "programmatic-fake",
-                ),
-            };
-            return Ok((workspace, config, snapshot));
+        None => {
+            if matches!(model_config.model.as_str(), "fake" | "fake-raw")
+                && config
+                    .provider
+                    .profiles
+                    .values()
+                    .any(|profile| profile.provider_type == "fake")
+            {
+                config.provider.model = model_config.model.clone();
+                let snapshot = RunModelSnapshot {
+                    profile_id: "programmatic-fake".to_string(),
+                    provider_type: "fake".to_string(),
+                    wire_protocol: "fake".to_string(),
+                    endpoint: String::new(),
+                    model: model_config.model.clone(),
+                    reasoning: model_config.reasoning.as_str().to_string(),
+                    catalog_revision: "programmatic".to_string(),
+                    safe_config_digest: rove_foundation::prompt_metadata::stable_hash(
+                        "programmatic-fake",
+                    ),
+                };
+                return Ok((workspace, config, snapshot));
+            }
+            if catalog.document().model.default_profile.is_some()
+                && let Ok(default_selection) = catalog.default_selection()
+            {
+                let profile = catalog
+                    .profile_config(&default_selection.profile_id)
+                    .map_err(|error| {
+                        if resume_expected {
+                            ApiError::conflict_with_code(
+                                ProductErrorCode::ProviderUnavailableForResume.as_str(),
+                                "the Provider profile required to resume this session is unavailable",
+                            )
+                        } else {
+                            product::provider_catalog::catalog_error(error)
+                        }
+                    })?;
+                if profile.provider_type != "fake"
+                    && !config
+                        .project_capability_allowed(rove_app_bootstrap::CAP_PROVIDER_CREDENTIALS)
+                {
+                    return Err(ApiError::conflict_with_code(
+                        ProductErrorCode::ProjectTrustRequired.as_str(),
+                        "project trust must grant provider_credentials before using the selected Provider",
+                    ));
+                }
+                let effective_model = if model_config.model.trim().is_empty()
+                    || matches!(model_config.model.as_str(), "fake" | "fake-raw")
+                {
+                    default_selection.model
+                } else {
+                    model_config.model.clone()
+                };
+                (default_selection.profile_id, effective_model)
+            } else {
+                return Err(ApiError::conflict_with_code(
+                    ProductErrorCode::ProductProviderProfileUnavailable.as_str(),
+                    "product session has no Provider profile selection; configure ~/.rove/config.toml and select a profile",
+                ));
+            }
         }
-        return Err(ApiError::conflict_with_code(
-            ProductErrorCode::ProductProviderProfileUnavailable.as_str(),
-            "product session has no Provider profile selection; configure ~/.rove/config.toml and select a profile",
-        ));
     };
-    let catalog_profile_id = product::provider_catalog::catalog_id(profile_id)?;
     let selection = rove_app_bootstrap::ModelSelection {
         profile_id: catalog_profile_id.clone(),
-        model: model_config.model.clone(),
+        model: effective_model.clone(),
         reasoning: model_config.reasoning.as_str().to_string(),
         revision: catalog.revision().to_string(),
     };
@@ -393,7 +588,7 @@ pub(crate) async fn product_session_execution_config(
         })?
         .clone();
     profile
-        .resolve(&workspace.root, true, Some(&model_config.model))
+        .resolve(&workspace.root, true, Some(&effective_model))
         .map_err(|_| {
             let (code, message) = if resume_expected {
                 (
@@ -416,7 +611,7 @@ pub(crate) async fn product_session_execution_config(
         .insert(catalog_profile_id.to_string(), profile.clone());
     config.provider.fallback_profiles.clear();
     config.provider.fallback_models.clear();
-    config.provider.model = model_config.model.clone();
+    config.provider.model = effective_model;
     let provider_type = profile.provider_type;
     apply_product_reasoning(&mut config, &provider_type, model_config.reasoning)?;
     Ok((workspace, config, run_model_snapshot))

@@ -2,6 +2,16 @@
 //!
 //! Extracted from the runtime crate (the historic `runtime/src/tools/` tree).
 
+/// Pure local document parsing shared by product tools without exposing the
+/// lower-level text-kernel crate directly to application shells.
+pub mod document_extraction {
+    pub use rove_tools_text::{
+        DEFAULT_MAX_INPUT_BYTES, DEFAULT_MAX_OUTPUT_BYTES, DocumentFormat, DocumentParser,
+        ExtractedDocument, ExtractionError, ExtractionErrorCode, ExtractionOptions, SizeLimitKind,
+        TruncationMetadata, extract_document, extract_document_with_options,
+    };
+}
+
 pub mod apply_patch;
 pub mod coding;
 pub mod collaboration;
