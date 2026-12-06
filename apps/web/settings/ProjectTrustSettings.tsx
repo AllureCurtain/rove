@@ -6,7 +6,7 @@ import {
   LockClosedIcon,
   ReloadIcon,
 } from "@radix-ui/react-icons";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useCopy } from "../copy/CopyProvider";
 import {
@@ -41,6 +41,7 @@ export function ProjectTrustSettings({
   const [loading, setLoading] = useState(false);
   const [decision, setDecision] = useState<ProductTrustDecision | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const selectionTouched = useRef(false);
 
   async function load(signal?: AbortSignal) {
     if (!workspaceId) {
@@ -52,15 +53,15 @@ export function ProjectTrustSettings({
     try {
       const next = await client.getProjectTrust(workspaceId, { signal });
       setStatus(next);
-      if (next.granted_capabilities.length > 0) {
+      if (!selectionTouched.current && next.granted_capabilities.length > 0) {
         setSelected(
-        new Set(
-          next.granted_capabilities.filter(
-            (capability): capability is ProductTrustCapability =>
-              (PRODUCT_TRUST_CAPABILITIES as readonly string[]).includes(capability),
+          new Set(
+            next.granted_capabilities.filter(
+              (capability): capability is ProductTrustCapability =>
+                (PRODUCT_TRUST_CAPABILITIES as readonly string[]).includes(capability),
+            ),
           ),
-        ),
-      );
+        );
       }
     } catch (loadError) {
       if (!signal?.aborted) {
@@ -74,6 +75,7 @@ export function ProjectTrustSettings({
   }
 
   useEffect(() => {
+    selectionTouched.current = false;
     const controller = new AbortController();
     void load(controller.signal);
     return () => controller.abort();
@@ -100,6 +102,7 @@ export function ProjectTrustSettings({
         capabilities: nextDecision === "grant" ? selectedCapabilities : [],
       });
       setStatus(next);
+      selectionTouched.current = false;
     } catch (decisionError) {
       setError(
         decisionError instanceof Error
@@ -112,6 +115,7 @@ export function ProjectTrustSettings({
   }
 
   function toggleCapability(capability: ProductTrustCapability) {
+    selectionTouched.current = true;
     setSelected((current) => {
       const next = new Set(current);
       if (next.has(capability)) {

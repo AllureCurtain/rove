@@ -2320,6 +2320,36 @@ export async function installMockProductApi(
       };
       return json(route, state.preferences);
     }
+    const knowledgeMatch = path.match(/^\/product\/workspaces\/([^/]+)\/knowledge$/);
+    if (knowledgeMatch && method === "GET") {
+      const workspaceId = decodeURIComponent(knowledgeMatch[1] ?? "");
+      if (!state.workspaces.some((workspace) => workspace.id === workspaceId)) {
+        return json(route, { code: "product_not_found", error: "workspace not found" }, 404);
+      }
+      return json(route, {
+        workspace_id: workspaceId,
+        groups: [],
+        jobs: [],
+        navigation: [],
+        pages: [],
+        partial: false,
+        settings: {
+          workspace_id: workspaceId,
+          auto_enabled: false,
+          interval_seconds: 300,
+          last_scan_at: null,
+        },
+        watch_directories: [],
+      });
+    }
+    const knowledgeWatchMatch = path.match(/^\/product\/workspaces\/([^/]+)\/knowledge\/watch-directories$/);
+    if (knowledgeWatchMatch && method === "GET") {
+      const workspaceId = decodeURIComponent(knowledgeWatchMatch[1] ?? "");
+      if (!state.workspaces.some((workspace) => workspace.id === workspaceId)) {
+        return json(route, { code: "product_not_found", error: "workspace not found" }, 404);
+      }
+      return json(route, { paths: [] });
+    }
     const skillsMatch = path.match(/^\/product\/workspaces\/([^/]+)\/skills$/);
     if (skillsMatch && method === "GET") {
       const workspaceId = decodeURIComponent(skillsMatch[1] ?? "");

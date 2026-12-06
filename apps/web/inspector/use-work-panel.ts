@@ -18,8 +18,10 @@ import {
   defaultWorkPanelTabs,
   moveWorkPanelTab,
   openWorkPanelFileTab,
+  openWorkPanelKnowledgeSourceTab,
   openWorkPanelPreviewTab,
   openWorkPanelSubtaskTab,
+  openWorkPanelWikiPageTab,
   openWorkPanelTab,
   parseStoredWorkPanelTabs,
   replaceWorkPanelTab,
@@ -292,6 +294,26 @@ export function useWorkPanel(
     });
     writeStoredPanelOpen(true);
   }
+  function openResource(
+    opener: (state: WorkPanelTabsState, resourceId: string) => WorkPanelTabsState,
+    resourceId: string,
+    trigger?: HTMLElement | null,
+    reveal = true,
+  ) {
+    update({
+      // Internal citations can prepare a destination without covering the text.
+      collapsed: reveal ? false : selection.collapsed,
+      tabs: opener(selection.tabs, resourceId),
+      returnFocus: trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null),
+    });
+    if (reveal) writeStoredPanelOpen(true);
+  }
+  function openWikiPage(pageId: string, trigger?: HTMLElement | null, reveal = true) {
+    openResource(openWorkPanelWikiPageTab, pageId, trigger, reveal);
+  }
+  function openKnowledgeSource(sourceId: string, trigger?: HTMLElement | null, reveal = true) {
+    openResource(openWorkPanelKnowledgeSourceTab, sourceId, trigger, reveal);
+  }
   function close() {
     update({ collapsed: true });
     writeStoredPanelOpen(false);
@@ -325,6 +347,8 @@ export function useWorkPanel(
     openFile,
     openPreview,
     openSubtask,
+    openWikiPage,
+    openKnowledgeSource,
     close,
     openTab: (kind: WorkPanelTabKind) =>
       setTabs(openWorkPanelTab(selection.tabs, kind)),

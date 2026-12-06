@@ -32,6 +32,9 @@ export const WORK_PANEL_TAB_KINDS = [
   "subagents",
   /** One durable collaboration subtask; `taskId` is its stable identity. */
   "subtask",
+  /** One Wiki page or Knowledge source; `resourceId` is stable. */
+  "wiki",
+  "knowledge_source",
 ] as const;
 
 export type WorkPanelTabKind = (typeof WORK_PANEL_TAB_KINDS)[number];
@@ -46,6 +49,8 @@ export type WorkPanelTab = {
   taskId?: string;
   /** Subtask tabs only: the snapshotted role name for readable tab labels. */
   taskLabel?: string;
+  /** Wiki/Knowledge source tabs only: server-owned stable identity. */
+  resourceId?: string;
 };
 
 export type WorkPanelTabsState = {
@@ -72,6 +77,7 @@ export function workPanelTabId(
   kind: WorkPanelTabKind,
   path?: string,
   taskId?: string,
+  resourceId?: string,
 ): string {
   if ((kind === "file" || kind === "preview") && path) {
     return `${kind}:${path}`;
@@ -79,7 +85,17 @@ export function workPanelTabId(
   if (kind === "subtask" && taskId) {
     return `subtask:${taskId}`;
   }
+  if (isWorkPanelResourceKind(kind) && resourceId) {
+    const prefix = kind === "knowledge_source" ? "source" : kind;
+    return `${prefix}:${resourceId}`;
+  }
   return kind;
+}
+
+function isWorkPanelResourceKind(
+  kind: WorkPanelTabKind,
+): kind is "wiki" | "knowledge_source" {
+  return kind === "wiki" || kind === "knowledge_source";
 }
 
 /**
@@ -125,7 +141,14 @@ export function sanitizeWorkPanelTabs(state: WorkPanelTabsState): WorkPanelTabsS
     if (tab.kind === "subtask" && !taskId) {
       continue;
     }
-    const id = workPanelTabId(tab.kind, path, taskId);
+    const resourceId = isWorkPanelResourceKind(tab.kind) &&
+      typeof tab.resourceId === "string" && tab.resourceId !== ""
+      ? tab.resourceId
+      : undefined;
+    if (isWorkPanelResourceKind(tab.kind) && !resourceId) {
+      continue;
+    }
+    const id = workPanelTabId(tab.kind, path, taskId, resourceId);
     if (tabs.some((existing) => existing.id === id)) {
       continue;
     }
@@ -135,6 +158,7 @@ export function sanitizeWorkPanelTabs(state: WorkPanelTabsState): WorkPanelTabsS
       ...(path ? { path } : {}),
       ...(taskId ? { taskId } : {}),
       ...(taskLabel ? { taskLabel } : {}),
+      ...(resourceId ? { resourceId } : {}),
     });
   }
   const activeId =
@@ -195,6 +219,34 @@ export function openWorkPanelSubtaskTab(
       taskId,
       ...(taskLabel ? { taskLabel } : {}),
     }],
+    activeId: id,
+  };
+}
+
+export function openWorkPanelWikiPageTab(
+  state: WorkPanelTabsState,
+  pageId: string,
+): WorkPanelTabsState {
+  return openWorkPanelResourceTab(state, "wiki", pageId);
+}
+
+export function openWorkPanelKnowledgeSourceTab(
+  state: WorkPanelTabsState,
+  sourceId: string,
+): WorkPanelTabsState {
+  return openWorkPanelResourceTab(state, "knowledge_source", sourceId);
+}
+
+function openWorkPanelResourceTab(
+  state: WorkPanelTabsState,
+  kind: "wiki" | "knowledge_source",
+  resourceId: string,
+): WorkPanelTabsState {
+  const id = workPanelTabId(kind, undefined, undefined, resourceId);
+  const existing = state.tabs.find((tab) => tab.id === id);
+  if (existing) return { ...state, activeId: id };
+  return {
+    tabs: [...state.tabs, { id, kind, resourceId }],
     activeId: id,
   };
 }
@@ -332,6 +384,7 @@ export function serializeWorkPanelTabs(state: WorkPanelTabsState): string {
       ...(tab.path ? { path: tab.path } : {}),
       ...(tab.taskId ? { taskId: tab.taskId } : {}),
       ...(tab.taskLabel ? { taskLabel: tab.taskLabel } : {}),
+      ...(tab.resourceId ? { resourceId: tab.resourceId } : {}),
     })),
     activeId: state.activeId,
   });
@@ -368,16 +421,24 @@ export function parseStoredWorkPanelTabs(input: unknown): WorkPanelTabsState | n
           typeof record.taskLabel === "string" && record.taskLabel !== ""
             ? record.taskLabel
             : undefined;
+        const resourceId =
+          typeof record.resourceId === "string" && record.resourceId !== ""
+            ? record.resourceId
+            : undefined;
         if (record.kind === "subtask" && !taskId) {
+          return [];
+        }
+        if (isWorkPanelResourceKind(record.kind) && !resourceId) {
           return [];
         }
         return [
           {
-            id: workPanelTabId(record.kind, path, taskId),
+            id: workPanelTabId(record.kind, path, taskId, resourceId),
             kind: record.kind,
             ...(path ? { path } : {}),
             ...(taskId ? { taskId } : {}),
             ...(taskLabel ? { taskLabel } : {}),
+            ...(resourceId ? { resourceId } : {}),
           },
         ];
       }),

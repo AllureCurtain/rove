@@ -275,4 +275,9 @@ Global-memory cleanup from CLI/TUI covers the current workspace and remains pend
 In **Settings → Skills**, switch between **Global** (`~/.rove/skills`) and **Workspace** (`.rove/skills`) scopes to inspect metadata, load bodies and UTF-8 resources on demand, create or import a `SKILL.md` / bundle, or toggle durable enablement. Workspace Skills require explicit Project Trust for the current content digest before they can be mounted. In the session composer, select enabled Skills to attach per turn or use **Distill this session** after a completed run to save a Skill draft and optionally promote it into your library; editing a current Skill never alters frozen run snapshots or collaborator role snapshots in **Agent Roles**.
 
 
+### Local Knowledge Base and Wiki inspection
+
+In **Settings → Knowledge**, link workspace-relative files or import local documents (Markdown, plain text, source code, CSV/TSV, JSON, HTML, PDF) by source group, configure optional incremental watch directories and scan intervals, trigger or resume processing batches linked to real product sessions, move Wiki logical paths without altering stable `page_id`/`key`/links, and inspect extraction diagnostics. Clicking `rove:wiki/...` or `rove:source/...` citations in messages prepares the corresponding Wiki page or source inspector tab without covering the conversation until opened.
+
+
 Completed-turn transcript refreshes retain the current session's message attachments while the server message ledger reloads, so an open image preview stays open. Switching sessions shows only the new session's attachments; retained inactive panes remain hidden and inert.

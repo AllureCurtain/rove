@@ -1,7 +1,14 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { memo, useMemo, useState, type ComponentPropsWithoutRef } from "react";
+import {
+  createContext,
+  memo,
+  useContext,
+  useMemo,
+  useState,
+  type ComponentPropsWithoutRef,
+} from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -34,7 +41,31 @@ const MAX_MARKDOWN_CHARACTERS = 300_000;
 const REMARK_PLUGINS = [remarkGfm];
 const MARKDOWN_COMPONENTS = { a: SafeLink, code: MarkdownCode, img: BlockedImage };
 
-export function RichText({ content }: { content: string }) {
+export type RoveInternalLink = {
+  kind: "wiki" | "canvas" | "source";
+  id: string;
+};
+
+type InternalLinkHandler = ((link: RoveInternalLink) => void) | null;
+const InternalLinkContext = createContext<InternalLinkHandler>(null);
+
+/** Only exact, bounded internal resource citations are admitted. */
+export function parseRoveInternalLink(value: string): RoveInternalLink | null {
+  const match = /^rove:(wiki|canvas|source)\/([A-Za-z0-9][A-Za-z0-9._~-]{0,255})$/u.exec(
+    value.trim(),
+  );
+  return match
+    ? { kind: match[1] as RoveInternalLink["kind"], id: match[2]! }
+    : null;
+}
+
+export function RichText({
+  content,
+  onInternalLink,
+}: {
+  content: string;
+  onInternalLink?: (link: RoveInternalLink) => void;
+}) {
   const bounded = content.slice(0, MAX_MARKDOWN_CHARACTERS);
   // An unclosed fence stays plain text (inside segmentMarkdown's prose), so it
   // cannot swallow the prose that follows it — including the tail of a message
@@ -43,16 +74,18 @@ export function RichText({ content }: { content: string }) {
   const segments = useMemo(() => segmentMarkdown(bounded), [bounded]);
 
   return (
-    <div className="rich-text">
-      {segments.map((segment, index) => (
-        <RichTextMarkdown key={index} text={segment.text} />
-      ))}
-      {truncated ? (
-        <p className="rich-text__limit" role="note">
-          Message rendering stopped at the browser safety limit.
-        </p>
-      ) : null}
-    </div>
+    <InternalLinkContext.Provider value={onInternalLink ?? null}>
+      <div className="rich-text">
+        {segments.map((segment, index) => (
+          <RichTextMarkdown key={index} text={segment.text} />
+        ))}
+        {truncated ? (
+          <p className="rich-text__limit" role="note">
+            Message rendering stopped at the browser safety limit.
+          </p>
+        ) : null}
+      </div>
+    </InternalLinkContext.Provider>
   );
 }
 
@@ -92,6 +125,7 @@ function MarkdownCode({ className, children }: ComponentPropsWithoutRef<"code">)
 
 function SafeLink({ href, children, ...props }: ComponentPropsWithoutRef<"a">) {
   const { t } = useCopy();
+  const onInternalLink = useContext(InternalLinkContext);
   const [status, setStatus] = useState<string | null>(null);
   // react-markdown passes the parsed MDAST node alongside the anchor props;
   // spreading it onto the DOM element would emit an unknown `node` attribute.
@@ -101,6 +135,25 @@ function SafeLink({ href, children, ...props }: ComponentPropsWithoutRef<"a">) {
   const safeHref = href ? safeRichTextUrl(href) : "";
   if (!safeHref) {
     return <span className="rich-text__blocked-link">{children}</span>;
+  }
+  const internal = parseRoveInternalLink(safeHref);
+  if (internal) {
+    return (
+      <a
+        className="rich-text__internal-link"
+        href={safeHref}
+        data-rove-kind={internal.kind}
+        data-rove-id={internal.id}
+        onClick={(event) => {
+          // The shell's capture handler can route this without a component-level
+          // callback. Unknown schemes never become browser navigation.
+          event.preventDefault();
+          onInternalLink?.(internal);
+        }}
+      >
+        {children}
+      </a>
+    );
   }
   const external = /^https?:/iu.test(safeHref);
   return (
@@ -160,6 +213,7 @@ function BlockedImage({ alt, title }: ComponentPropsWithoutRef<"img">) {
 
 export function safeRichTextUrl(url: string): string {
   const trimmed = url.trim();
+  if (parseRoveInternalLink(trimmed)) return trimmed;
   if (trimmed.startsWith("#")) {
     return trimmed;
   }

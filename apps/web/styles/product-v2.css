@@ -10453,3 +10453,802 @@ kbd[data-unbound="true"] {
     display: grid;
   }
 }
+
+/* ─── Knowledge settings, internal citations, Wiki & source panes ────────────── */
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-root {
+  display: grid;
+  width: min(1080px, 100%);
+  min-width: 0;
+  margin-inline: auto;
+  gap: 16px;
+  color: var(--cp-fg);
+  font-family: var(--font-ui);
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-root *,
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-root *::before,
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-root *::after {
+  box-sizing: border-box;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-root :is(h1, h2, h3, h4, p, dl) {
+  margin: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-root :is(code, pre) {
+  font-family: var(--font-mono);
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-root :is(button, input, textarea, select, summary, pre):focus-visible {
+  outline: 2px solid var(--cp-focus-ring);
+  outline-offset: 2px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-root button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-header,
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-header {
+  justify-content: space-between;
+  align-items: flex-start;
+  padding: 2px 0 4px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-header > div:first-child {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-header h1 {
+  color: var(--cp-fg);
+  font-size: 24px;
+  line-height: 1.2;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-header .lede {
+  max-width: 72ch;
+  color: var(--cp-fg-2);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-root .settings-card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--cp-surface-raised);
+  padding: 16px;
+  box-shadow: var(--cp-shadow-xs);
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-root .settings-card:last-child {
+  border-bottom: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-root .settings-card :is(h2, h3, h4) {
+  color: var(--cp-fg);
+  line-height: 1.35;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-root .settings-card h2 {
+  font-size: 14px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-root .settings-card h3 {
+  font-size: 13px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-root .settings-card h4 {
+  font-size: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-live,
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-error {
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-live {
+  background: var(--cp-surface);
+  color: var(--cp-fg-2);
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-live:empty {
+  display: none;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-error {
+  background: var(--cp-danger-soft);
+  color: var(--cp-danger);
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-partial {
+  border: 0;
+  background: var(--cp-warning-soft);
+  color: var(--cp-warning);
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-auto {
+  grid-template-columns: minmax(190px, 0.8fr) minmax(220px, 1fr) auto;
+  align-items: end;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-auto > h2,
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-auto > p {
+  grid-column: 1 / -1;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-auto-toggle {
+  display: flex;
+  min-height: 58px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-radius: var(--radius-md);
+  background: var(--cp-surface);
+  padding: 10px 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-auto-toggle input {
+  flex: 0 0 auto;
+  width: 18px;
+  min-height: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--cp-accent);
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-auto .field-actions {
+  align-self: end;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-root :is(input, textarea, select) {
+  min-width: 0;
+  border-color: var(--cp-border-strong);
+  background: var(--cp-bg);
+  color: var(--cp-fg);
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-root input[aria-invalid="true"] {
+  border-color: var(--cp-danger);
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-sources,
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-link-form,
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-source-editor,
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-extraction,
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-import-result {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-source-group {
+  gap: 14px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-add-source,
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-import,
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-replace,
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-source-editor,
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-extraction {
+  min-width: 0;
+  border-radius: var(--radius-md);
+  background: var(--cp-surface);
+  padding: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-add-source {
+  padding-block: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-add-source > summary {
+  min-height: 40px;
+  align-content: center;
+  color: var(--cp-fg-2);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-add-source[open] {
+  padding-bottom: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-add-source[open] > summary {
+  margin-bottom: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-import {
+  margin-top: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-import input[type="file"],
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-replace input[type="file"] {
+  width: 100%;
+  min-height: 38px;
+  border-radius: var(--radius-md);
+  background: var(--cp-bg);
+  padding: 4px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-root input[type="file"]::file-selector-button {
+  min-height: 28px;
+  margin-right: 8px;
+  border: 1px solid var(--cp-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--cp-surface-raised);
+  color: var(--cp-fg);
+  padding: 4px 9px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-source-list {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-source.profile-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px;
+  border: 0;
+  background: var(--cp-surface);
+  padding: 12px;
+  box-shadow: none;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-source .profile-row__body {
+  min-width: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-source .profile-row__title {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-source .profile-row__meta {
+  display: block;
+  margin-top: 4px;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-source .field-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-source-id {
+  display: inline-block;
+  margin-top: 6px;
+  color: var(--cp-muted);
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-status {
+  min-height: 24px;
+  padding: 3px 8px;
+  font-size: 10px;
+  gap: 4px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-status code {
+  font-size: 9px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-error-badge {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: start;
+  gap: 6px 10px;
+  margin-top: 8px;
+  border-radius: var(--radius-md);
+  background: var(--cp-danger-soft);
+  color: var(--cp-danger);
+  padding: 8px 10px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-error-reason,
+.product-app-frame[data-ui-version="v2"] .profile-row .knowledge-settings-error-reason {
+  color: var(--cp-danger);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-delete-confirm {
+  margin-top: 10px;
+  border: 0;
+  background: var(--cp-warning-soft);
+  color: var(--cp-fg);
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-delete-confirm p {
+  margin-block: 6px 10px;
+  color: var(--cp-fg-2);
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-root .inspector-kv {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-root .inspector-kv > div {
+  min-width: 0;
+  border-radius: var(--radius-md);
+  background: var(--cp-surface);
+  padding: 9px 10px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-root .inspector-kv dt {
+  color: var(--cp-muted);
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-root .inspector-kv dd {
+  min-width: 0;
+  margin: 4px 0 0;
+  color: var(--cp-fg-2);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-extracted-text,
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-page-body {
+  max-height: 360px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  border-radius: var(--radius-md);
+  background: var(--cp-bg);
+  color: var(--cp-fg);
+  padding: 12px;
+  font-size: 12px;
+  line-height: 1.55;
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-search,
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-page-move {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--cp-fg-2);
+  font-size: 11px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-tag {
+  min-height: 28px;
+  border: 0;
+  background: var(--cp-surface);
+  color: var(--cp-fg-2);
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-tag:hover:not(:disabled),
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-tag[aria-pressed="true"] {
+  background: var(--cp-accent-soft);
+  color: var(--cp-fg);
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-tag[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px var(--cp-accent);
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-search-results {
+  display: grid;
+  gap: 6px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-search-results > button {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--cp-surface);
+  color: var(--cp-fg);
+  padding: 10px 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-search-results > button:hover:not(:disabled) {
+  background: var(--cp-accent-soft);
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-search-results :is(code, span) {
+  color: var(--cp-fg-2);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-wiki-browser {
+  display: grid;
+  grid-template-columns: minmax(220px, 0.85fr) minmax(0, 1.15fr);
+  align-items: start;
+  gap: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-wiki-browser > section {
+  min-width: 0;
+  max-height: 440px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--radius-md);
+  background: var(--cp-bg);
+  padding: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-wiki-browser h3 {
+  margin-bottom: 10px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-tree,
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-navigation-section ul {
+  display: grid;
+  gap: 3px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-tree .knowledge-settings-tree {
+  margin-left: 9px;
+  border-left: 1px solid var(--cp-border-strong);
+  padding-left: 8px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-tree-folder > summary,
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-navigation-section > summary {
+  min-height: 30px;
+  align-content: center;
+  color: var(--cp-fg-2);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-tree-page {
+  width: 100%;
+  min-height: 30px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--cp-fg-2);
+  padding: 5px 8px;
+  font-size: 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-tree-page:hover:not(:disabled),
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-tree-page[aria-pressed="true"] {
+  background: var(--cp-accent-soft);
+  color: var(--cp-fg);
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-tree-page[aria-pressed="true"] {
+  box-shadow: inset 2px 0 0 var(--cp-accent);
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-navigation-section + .knowledge-settings-navigation-section {
+  margin-top: 8px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-navigation-section li {
+  min-width: 0;
+  padding: 5px 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-navigation-section li > button,
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-page-detail section li button {
+  min-height: 26px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--cp-accent);
+  padding: 3px 5px;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-page-detail {
+  gap: 14px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-page-detail > section {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-page-detail section :is(ul, ol) {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding-left: 18px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-jobs {
+  gap: 14px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-job {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  border-radius: var(--radius-md);
+  background: var(--cp-surface);
+  padding: 14px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-job :is(h3, h4, p) {
+  margin: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-job-items,
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-job-attempts {
+  display: grid;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-job-items > li,
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-job-attempts > li {
+  min-width: 0;
+  border-radius: var(--radius-md);
+  background: var(--cp-bg);
+  color: var(--cp-fg-2);
+  padding: 9px 10px;
+  font-size: 11px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-job-attempts > li {
+  border-left: 2px solid var(--cp-border-strong);
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-job > button {
+  justify-self: start;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-settings-job .field-actions {
+  margin-top: 7px;
+}
+
+.product-app-frame[data-ui-version="v2"] .rich-text__internal-link {
+  color: var(--cp-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.product-app-frame[data-ui-version="v2"] .wiki-page,
+.product-app-frame[data-ui-version="v2"] .knowledge-source {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .wiki-page__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .wiki-page__tags li {
+  border-radius: var(--radius-pill);
+  background: var(--cp-surface);
+  color: var(--cp-fg-2);
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.product-app-frame[data-ui-version="v2"] .wiki-page__body {
+  border-radius: var(--radius-md);
+  background: var(--cp-surface);
+  padding: 12px;
+  min-width: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .wiki-page__evidence {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.product-app-frame[data-ui-version="v2"] .wiki-page__evidence-link {
+  border: 1px solid var(--cp-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--cp-surface);
+  color: var(--cp-accent);
+  padding: 3px 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] .wiki-page__pending-link {
+  color: var(--cp-muted);
+  background: var(--cp-surface-raised);
+  cursor: default;
+}
+
+.product-app-frame[data-ui-version="v2"] .wiki-page__partial,
+.product-app-frame[data-ui-version="v2"] .knowledge-source__dirty {
+  border-radius: var(--radius-sm);
+  background: var(--cp-warning-soft);
+  color: var(--cp-warning);
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-source__error {
+  border-radius: var(--radius-sm);
+  background: var(--cp-danger-soft);
+  color: var(--cp-danger);
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .knowledge-source__text {
+  max-height: 360px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  border-radius: var(--radius-md);
+  background: var(--cp-bg);
+  color: var(--cp-fg);
+  padding: 12px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 960px) {
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-wiki-browser {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-wiki-browser > section {
+    max-height: 360px;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-auto {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-auto .field-actions {
+    grid-column: 1 / -1;
+    justify-self: end;
+  }
+}
+
+@media (max-width: 760px) {
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-root {
+    gap: 14px;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-header {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-root button {
+    min-height: 44px;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-root .settings-card {
+    padding: 14px;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-source.profile-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-source .field-actions {
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 480px) {
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-header h1 {
+    font-size: 20px;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-header-actions,
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-header-actions button,
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-search > button,
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-page-move > button {
+    width: 100%;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-auto,
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-search,
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-page-move {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-auto .field-actions {
+    grid-column: 1;
+    justify-self: stretch;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-auto .field-actions button {
+    width: 100%;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-root .inspector-kv,
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-error-badge {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-source .field-actions button,
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-delete-confirm .field-actions button {
+    flex: 1 1 100%;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-wiki-browser > section {
+    max-height: 320px;
+    padding: 10px;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .knowledge-settings-job {
+    padding: 10px;
+  }
+}
