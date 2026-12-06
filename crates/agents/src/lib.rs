@@ -27,6 +27,7 @@ pub mod package;
 pub mod procedure;
 pub mod profile;
 pub mod selector;
+pub mod skill;
 pub mod validation;
 
 pub use activation::{
