@@ -80,6 +80,7 @@ impl MessageRepository for ProductMessageRepository {
                     content: command.content,
                     idempotency_key: command.idempotency_key,
                     attachments,
+                    workbench: None,
                 },
             )
             .await

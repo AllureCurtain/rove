@@ -224,6 +224,7 @@ impl From<ProductStoreError> for ApiError {
             | ProductErrorCode::ProductMcpConflict
             | ProductErrorCode::ProjectTrustRequired
             | ProductErrorCode::MigrationIdempotencyConflict
+            | ProductErrorCode::ProductMessageIdempotencyConflict
             | ProductErrorCode::ProductControlConflict
             | ProductErrorCode::ProductControlRejected
             | ProductErrorCode::ProductForkConflict

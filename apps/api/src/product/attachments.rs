@@ -3237,6 +3237,7 @@ mod tests {
                             attachment_id: id.clone(),
                             name: None,
                         }],
+                        workbench: None,
                     },
                 )
                 .await

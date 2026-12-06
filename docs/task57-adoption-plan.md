@@ -33,7 +33,8 @@ The five Task 57 submissions in `coding_task_57` were built against an earlier b
 ### Batch 3 — Multi-Workspace Skills Workbench & Role Snapshots
 
 - **Batch 3a (Done in `feature/task57-skills-core`)**: Ported `bolide`'s `crates/agents/src/skill.rs` (`SKILL.md` -> `ProcedureDocument` trust adapter and immutable `SkillRunSnapshot` with bounded resource projection).
-- **Batch 3b (Remaining — API, ProductStore & Web workbench)**: Adopt `bolide`'s multi-workspace skill discovery and trust gating (`apps/api/src/product/skills.rs`, `apps/api/src/product/skill_files.rs`, `apps/web/settings/SkillsSettings.tsx`, `apps/web/chat/SkillAttachmentControl.tsx`) — explicitly avoiding `aecium`'s `--cwd` leak onto untrusted workspaces — and integrate with `main`'s governed procedure/skill review and publication model (`apps/product-store/src/memory_procedures.rs`, `apps/api/src/product/procedures.rs`), translate all remaining English labels (`Distill this session`, `Attach Skills`, etc.), and preserve immutable run-time skill snapshots for collaboration subagents.
+- **Batch 3b Storage (Done in `feature/task57-product-store`)**: Landed `apps/product-store` migrations `028` and `030` (`WorkbenchControlStore`, `product_turn_workbench`, `product_skill_drafts`, `product_skill_states`, `product_skill_run_snapshots`, `product_skill_snapshot_loads`, `AgentRole.skill_refs`, `CreateProductMessageRequest.workbench`, `ProductErrorCode::ProductMessageIdempotencyConflict`) while preserving `memory_procedures`.
+- **Batch 3b API & Web (Remaining — Skills workbench)**: Adopt `bolide`'s multi-workspace skill discovery and trust gating (`apps/api/src/product/skills.rs`, `apps/api/src/product/skill_files.rs`, `apps/web/settings/SkillsSettings.tsx`, `apps/web/chat/SkillAttachmentControl.tsx`) — explicitly avoiding `aecium`'s `--cwd` leak onto untrusted workspaces — and integrate with `main`'s governed procedure/skill review and publication model (`apps/product-store/src/memory_procedures.rs`, `apps/api/src/product/procedures.rs`), translate all remaining English labels (`Distill this session`, `Attach Skills`, etc.), and preserve immutable run-time skill snapshots for collaboration subagents.
 
 ### Batch 4 — Local Knowledge Base / Wiki & Background Agent Processing
 
@@ -46,7 +47,8 @@ The five Task 57 submissions in `coding_task_57` were built against an earlier b
 ### Batch 5 — Interactive Canvas & Diagram Preview
 
 - **Batch 5a (Done in `feature/task57-diagram-preview`)**: Ported `bolide`'s sandboxed Mermaid/SVG diagram preview (`apps/web/inspector/diagram-preview.ts`, `DiagramPreview.tsx`) into `FileViewerPane.tsx` with `en-US` / `zh-CN` localization, token-aligned `product-v2.css` styling, and unit + production Playwright coverage.
-- **Batch 5b (Remaining — Interactive Canvas)**: Combine `bolide`'s versioned canvas data contracts (`apps/product-store/src/canvas*.rs`, `apps/web/canvas/*`) with `aecium`'s isolated HTML preview host (`apps/api/src/canvas_host.rs`) and clean v2 card/table rendering.
+- **Batch 5b Storage (Done in `feature/task57-product-store`)**: Ported `apps/product-store` migration `029` (`CanvasStore`, `product_canvases`, `product_canvas_versions`, `render_canvas_html`).
+- **Batch 5b API & Web (Remaining — Interactive Canvas)**: Combine `bolide`'s canvas API/Web routes and components (`apps/api/src/product/canvases.rs`, `apps/web/canvas/*`) with `aecium`'s isolated HTML preview host (`apps/api/src/canvas_host.rs`) and clean v2 card/table rendering.
 - **Must-fix defects before Batch 5b merge**:
   - Fix `aecium`'s horizontal clipping of wide comparison tables at default right-panel width.
   - Fix `bolide`'s blocked `Preview export` flow, stale metric cards on `REVISE_CANVAS` v2 updates, and leaked internal subtask prompt headers inside comparison cells.

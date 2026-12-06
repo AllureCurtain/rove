@@ -4973,6 +4973,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "reqwest",
+ "rove-agents",
  "rove-app-bootstrap",
  "rove-engine",
  "rove-foundation",

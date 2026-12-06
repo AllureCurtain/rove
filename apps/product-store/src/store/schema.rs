@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::{ProductErrorCode, ProductStoreError};
 
-const CURRENT_SCHEMA_VERSION: i64 = 27;
+const CURRENT_SCHEMA_VERSION: i64 = 30;
 const MAX_BUSY_TIMEOUT_MS: u64 = 120_000;
 
 const MIGRATION_001: &str = r#"
@@ -1098,6 +1098,9 @@ fn apply_migrations(
     apply_migration_025(connection)?;
     apply_migration_026(connection)?;
     apply_migration_027(connection)?;
+    apply_migration_028(connection)?;
+    apply_migration_029(connection)?;
+    apply_migration_030(connection)?;
     Ok(())
 }
 
@@ -2005,6 +2008,341 @@ fn apply_migration_027(connection: &mut Connection) -> Result<(), ProductStoreEr
         .map_err(|_| database_error(true))?;
     transaction.commit().map_err(|_| database_error(true))?;
     Ok(())
+}
+
+/// Workbench control state only. Knowledge source/page facts stay in the
+/// workspace StateStore, and Skill snapshots never create runtime event types.
+const MIGRATION_028: &str = r#"
+CREATE TABLE IF NOT EXISTS product_turn_workbench (
+    product_session_id TEXT NOT NULL,
+    control_id TEXT NOT NULL,
+    request_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(product_session_id, control_id),
+    FOREIGN KEY(product_session_id) REFERENCES product_sessions(product_session_id)
+        ON DELETE CASCADE,
+    FOREIGN KEY(control_id) REFERENCES product_session_controls(control_id)
+        ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS product_knowledge_settings (
+    workspace_id TEXT PRIMARY KEY,
+    auto_enabled INTEGER NOT NULL CHECK(auto_enabled IN (0, 1)),
+    interval_seconds INTEGER NOT NULL CHECK(interval_seconds BETWEEN 15 AND 86400),
+    last_scan_at TEXT,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(workspace_id) REFERENCES product_workspaces(workspace_id)
+        ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_product_knowledge_settings_due
+    ON product_knowledge_settings(auto_enabled, last_scan_at, workspace_id);
+
+CREATE TABLE IF NOT EXISTS product_skill_drafts (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    body TEXT NOT NULL,
+    resources_json TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('draft', 'saved')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(workspace_id) REFERENCES product_workspaces(workspace_id)
+        ON DELETE CASCADE,
+    FOREIGN KEY(session_id) REFERENCES product_sessions(product_session_id)
+        ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_product_skill_drafts_workspace
+    ON product_skill_drafts(workspace_id, updated_at DESC, id);
+CREATE INDEX IF NOT EXISTS idx_product_skill_drafts_session
+    ON product_skill_drafts(session_id, updated_at DESC, id);
+
+CREATE TABLE IF NOT EXISTS product_skill_states (
+    workspace_id TEXT NOT NULL,
+    skill_ref TEXT NOT NULL,
+    enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(workspace_id, skill_ref),
+    FOREIGN KEY(workspace_id) REFERENCES product_workspaces(workspace_id)
+        ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_product_skill_states_enabled
+    ON product_skill_states(workspace_id, enabled, skill_ref);
+
+CREATE TABLE IF NOT EXISTS product_skill_run_snapshots (
+    run_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    skill_ref TEXT NOT NULL,
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    source_label TEXT NOT NULL,
+    binding_reason TEXT NOT NULL,
+    body TEXT NOT NULL,
+    resources_json TEXT NOT NULL,
+    attached_at TEXT NOT NULL,
+    loaded_at TEXT,
+    load_count INTEGER NOT NULL DEFAULT 0 CHECK(load_count >= 0),
+    PRIMARY KEY(run_id, skill_ref),
+    FOREIGN KEY(session_id) REFERENCES product_sessions(product_session_id)
+        ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_product_skill_run_snapshots_session_run
+    ON product_skill_run_snapshots(session_id, run_id, attached_at, skill_ref);
+CREATE INDEX IF NOT EXISTS idx_product_skill_run_snapshots_loaded
+    ON product_skill_run_snapshots(run_id, loaded_at);
+"#;
+
+fn apply_migration_028(connection: &mut Connection) -> Result<(), ProductStoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| database_error(true))?;
+    if migration_is_applied(&transaction, 28)? {
+        transaction.commit().map_err(|_| database_error(true))?;
+        return Ok(());
+    }
+    if table_exists(&transaction, "product_sessions")?
+        && table_exists(&transaction, "product_workspaces")?
+        && table_exists(&transaction, "product_session_controls")?
+    {
+        transaction
+            .execute_batch(MIGRATION_028)
+            .map_err(|_| database_error(true))?;
+    }
+    transaction
+        .execute(
+            "INSERT INTO product_schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
+            params![28, "local_workbench", super::repository::now_rfc3339()],
+        )
+        .map_err(|_| database_error(true))?;
+    transaction.commit().map_err(|_| database_error(true))?;
+    Ok(())
+}
+
+/// Immutable, session-owned Canvas artifacts and their complete version history.
+const MIGRATION_029: &str = r#"
+CREATE TABLE IF NOT EXISTS product_canvases (
+    canvas_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    product_session_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    current_version INTEGER NOT NULL CHECK(current_version >= 1),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    created_by_run_id TEXT,
+    create_idempotency_key TEXT NOT NULL UNIQUE,
+    FOREIGN KEY(workspace_id) REFERENCES product_workspaces(workspace_id)
+        ON DELETE CASCADE,
+    FOREIGN KEY(product_session_id) REFERENCES product_sessions(product_session_id)
+        ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_product_canvases_workspace
+    ON product_canvases(workspace_id, updated_at DESC, canvas_id);
+CREATE INDEX IF NOT EXISTS idx_product_canvases_session
+    ON product_canvases(product_session_id, updated_at DESC, canvas_id);
+
+CREATE TABLE IF NOT EXISTS product_canvas_versions (
+    canvas_id TEXT NOT NULL,
+    version INTEGER NOT NULL CHECK(version >= 1),
+    document_json TEXT NOT NULL,
+    change_summary TEXT NOT NULL,
+    created_by_run_id TEXT,
+    created_by_call_id TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(canvas_id, version),
+    FOREIGN KEY(canvas_id) REFERENCES product_canvases(canvas_id)
+        ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_product_canvas_versions_call
+    ON product_canvas_versions(canvas_id, created_by_call_id)
+    WHERE created_by_call_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_product_canvas_versions_run
+    ON product_canvas_versions(created_by_run_id, created_at);
+"#;
+
+fn apply_migration_029(connection: &mut Connection) -> Result<(), ProductStoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| database_error(true))?;
+    if migration_is_applied(&transaction, 29)? {
+        transaction.commit().map_err(|_| database_error(true))?;
+        return Ok(());
+    }
+    if table_exists(&transaction, "product_sessions")?
+        && table_exists(&transaction, "product_workspaces")?
+    {
+        transaction
+            .execute_batch(MIGRATION_029)
+            .map_err(|_| database_error(true))?;
+    }
+    transaction
+        .execute(
+            "INSERT INTO product_schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
+            params![29, "versioned_canvases", super::repository::now_rfc3339()],
+        )
+        .map_err(|_| database_error(true))?;
+    transaction.commit().map_err(|_| database_error(true))?;
+    Ok(())
+}
+
+/// Canonical call-ID load facts deduplicate Skill snapshot reads. Distinct
+/// calls remain distinct even when they share a millisecond timestamp.
+const MIGRATION_030: &str = r#"
+CREATE TABLE IF NOT EXISTS product_skill_snapshot_loads (
+    run_id TEXT NOT NULL,
+    skill_ref TEXT NOT NULL,
+    call_id TEXT NOT NULL,
+    loaded_at TEXT NOT NULL,
+    PRIMARY KEY(run_id, skill_ref, call_id),
+    FOREIGN KEY(run_id, skill_ref)
+        REFERENCES product_skill_run_snapshots(run_id, skill_ref)
+        ON DELETE CASCADE
+);
+"#;
+
+fn apply_migration_030(connection: &mut Connection) -> Result<(), ProductStoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| database_error(true))?;
+    if migration_is_applied(&transaction, 30)? {
+        transaction.commit().map_err(|_| database_error(true))?;
+        return Ok(());
+    }
+    if table_exists(&transaction, "product_skill_run_snapshots")? {
+        transaction
+            .execute_batch(MIGRATION_030)
+            .map_err(|_| database_error(true))?;
+    }
+    transaction
+        .execute(
+            "INSERT INTO product_schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
+            params![
+                30,
+                "skill_snapshot_call_loads",
+                super::repository::now_rfc3339()
+            ],
+        )
+        .map_err(|_| database_error(true))?;
+    transaction.commit().map_err(|_| database_error(true))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod workbench_migration_tests {
+    use super::{ProductDatabase, apply_migration_028, table_exists};
+
+    const TABLES: &[&str] = &[
+        "product_turn_workbench",
+        "product_knowledge_settings",
+        "product_skill_drafts",
+        "product_skill_states",
+        "product_skill_run_snapshots",
+    ];
+
+    #[test]
+    fn workbench_migration_upgrades_and_replays_idempotently() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let database = ProductDatabase::new(temp.path().join("product.sqlite"), 5_000).unwrap();
+        database.initialize().unwrap();
+        let mut connection = database.connect().unwrap();
+        for table in TABLES {
+            assert!(table_exists(&connection, table).unwrap(), "missing {table}");
+        }
+        connection
+            .execute_batch(
+                "DROP TABLE product_turn_workbench;
+                 DROP TABLE product_knowledge_settings;
+                 DROP TABLE product_skill_drafts;
+                 DROP TABLE product_skill_states;
+                 DROP TABLE product_skill_run_snapshots;
+                 DELETE FROM product_schema_migrations WHERE version=28;",
+            )
+            .unwrap();
+        apply_migration_028(&mut connection).unwrap();
+        apply_migration_028(&mut connection).unwrap();
+        for table in TABLES {
+            assert!(table_exists(&connection, table).unwrap(), "missing {table}");
+        }
+        let versions: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM product_schema_migrations WHERE version=28",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(versions, 1);
+    }
+}
+
+#[cfg(test)]
+mod skill_load_migration_tests {
+    use super::{ProductDatabase, apply_migration_030, table_exists};
+
+    #[test]
+    fn call_load_ledger_migration_replays_idempotently() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let database = ProductDatabase::new(temp.path().join("product.sqlite"), 5_000).unwrap();
+        database.initialize().unwrap();
+        let mut connection = database.connect().unwrap();
+        connection
+            .execute_batch(
+                "DROP TABLE product_skill_snapshot_loads;
+                 DELETE FROM product_schema_migrations WHERE version=30;",
+            )
+            .unwrap();
+        apply_migration_030(&mut connection).unwrap();
+        apply_migration_030(&mut connection).unwrap();
+        assert!(table_exists(&connection, "product_skill_snapshot_loads").unwrap());
+        let count: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM product_schema_migrations WHERE version=30",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+}
+
+#[cfg(test)]
+mod canvas_migration_tests {
+    use super::{ProductDatabase, apply_migration_029, table_exists};
+
+    #[test]
+    fn canvas_tables_upgrade_and_replay_without_duplicating_history() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let database = ProductDatabase::new(temp.path().join("product.sqlite"), 5_000).unwrap();
+        database.initialize().unwrap();
+        let mut connection = database.connect().unwrap();
+        assert!(table_exists(&connection, "product_canvases").unwrap());
+        assert!(table_exists(&connection, "product_canvas_versions").unwrap());
+        connection
+            .execute_batch(
+                "DROP TABLE product_canvas_versions;
+                 DROP TABLE product_canvases;
+                 DELETE FROM product_schema_migrations WHERE version=29;",
+            )
+            .unwrap();
+        apply_migration_029(&mut connection).unwrap();
+        apply_migration_029(&mut connection).unwrap();
+        let count: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM product_schema_migrations WHERE version=29",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+        assert!(table_exists(&connection, "product_canvases").unwrap());
+        assert!(table_exists(&connection, "product_canvas_versions").unwrap());
+    }
 }
 
 #[cfg(test)]

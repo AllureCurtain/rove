@@ -1085,6 +1085,7 @@ mod tests {
                     name: None,
                 })
                 .collect(),
+            workbench: None,
         }
     }
 
@@ -1356,6 +1357,7 @@ mod tests {
                     content: "no attachment".to_string(),
                     idempotency_key: Some("key-3".to_string()),
                     attachments: Vec::new(),
+                    workbench: None,
                 },
             )
             .unwrap();

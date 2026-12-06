@@ -7,6 +7,9 @@
 //! `rove-api` re-exports everything here under `rove_api::product`.
 
 pub mod attachment_paths;
+mod canvas;
+mod canvas_export;
+mod canvas_store;
 mod collaboration;
 mod contracts;
 pub mod cursor;
@@ -16,7 +19,12 @@ pub mod pricing;
 pub mod secret_patterns;
 pub mod store;
 pub mod text;
+mod workbench;
+mod workbench_control;
 
+pub use canvas::*;
+pub use canvas_export::{CanvasExportError, render_canvas_html};
+pub use canvas_store::CanvasStore;
 pub use collaboration::*;
 pub use contracts::*;
 pub use cursor::{
@@ -24,3 +32,5 @@ pub use cursor::{
     ProductTraceCursorPosition, SESSION_RANK_ARCHIVED, SESSION_RANK_LIVE,
 };
 pub use memory_procedures::*;
+pub use workbench::*;
+pub use workbench_control::WorkbenchControlStore;

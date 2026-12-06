@@ -44,6 +44,7 @@ The 2026-12-03 repository audit follow-up is implemented and integrated on 2026-
 
 Keep only the last 10 entries; detailed historical evidence remains under `evidence/` and in Git.
 
+- 2026-12-06 Workbench, skill snapshot, and versioned canvas stores (Task 57 Batch 3b/5b Storage): added `apps/product-store` migrations `028–030` (`WorkbenchControlStore`, `CanvasStore`, `render_canvas_html`, `AgentRole.skill_refs`, `CreateProductMessageRequest.workbench`) while preserving `memory_procedures`.
 - 2026-12-06 Multi-workspace knowledge store and StateIndex migrations 007–009 (Task 57 Batch 4a): added `rove_state::knowledge` and `knowledge_store` with per-workspace SQLite FTS5 wiki pages, stable-key forward links, crash recovery, and watch directories.
 - 2026-12-06 Sandboxed Mermaid and SVG diagram previews (Task 57 Batch 5a): added sanitized, no-script iframe `MermaidPreview` / `SvgPreview` to `FileViewerPane` with zoom controls, `en-US`/`zh-CN` copy, and unit/E2E coverage.
 - 2026-12-06 SKILL.md procedure adapter and immutable SkillRunSnapshot (Task 57 Batch 3a): added `rove_agents::skill` mapping `SKILL.md` scopes (`global`/`workspace`) onto `ProcedureDocument` trust origins with bounded run-time snapshot projections.
@@ -53,4 +54,3 @@ Keep only the last 10 entries; detailed historical evidence remains under `evide
 - 2026-11-30 Durable collaboration: #140. Persistent roles and hidden child sessions share Engine, approvals, events, artifacts, usage and recovery; deterministic HTTP and hard-kill/restart evidence is in `evidence/pilot/2026-11-30-collaboration/VALIDATION.md`.
 - 2026-11-25 Pending-interaction transitions and running indicators: #137–139 merged.
 - 2026-11-24 Session tags and manage-sessions overlay: #132 merged.
-- 2026-11-24 Quote annotations and send-as-question draft: #131 merged.

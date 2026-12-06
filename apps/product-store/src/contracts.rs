@@ -471,6 +471,9 @@ pub struct CreateProductMessageRequest {
     /// silently ignored, which is the rule this field deliberately inherits.
     #[serde(default)]
     pub attachments: Vec<ProductMessageAttachmentRequest>,
+    /// Optional local workbench controls; omission preserves the legacy request.
+    #[serde(default)]
+    pub workbench: Option<crate::ProductTurnWorkbenchRequest>,
 }
 
 /// Optional body of a message promotion. An absent body keeps the historical
@@ -3272,6 +3275,7 @@ pub enum ProductErrorCode {
     ProjectTrustUnavailable,
     ProjectTrustRequired,
     MigrationIdempotencyConflict,
+    ProductMessageIdempotencyConflict,
     ProductControlConflict,
     ProductControlRejected,
     ProductEventsExpired,
@@ -3331,6 +3335,7 @@ impl ProductErrorCode {
             Self::ProjectTrustUnavailable => rove_app_bootstrap::PROJECT_TRUST_UNAVAILABLE_CODE,
             Self::ProjectTrustRequired => rove_app_bootstrap::PROJECT_TRUST_REQUIRED_CODE,
             Self::MigrationIdempotencyConflict => "migration_idempotency_conflict",
+            Self::ProductMessageIdempotencyConflict => "product_message_idempotency_conflict",
             Self::ProductControlConflict => "product_control_conflict",
             Self::ProductControlRejected => "product_control_rejected",
             Self::ProductEventsExpired => "product_events_expired",
