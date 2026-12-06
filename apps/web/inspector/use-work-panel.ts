@@ -31,7 +31,7 @@ import {
 
 export type WorkPanelTarget =
   | { kind: "approval"; jobId: string; runId: string; callId: string }
-  | { kind: "file"; path: string; line: number }
+  | { kind: "file"; path: string; line: number | null }
   | { kind: "preview"; path: string }
   | null;
 interface PanelSelection {
@@ -266,7 +266,7 @@ export function useWorkPanel(
     update({
       collapsed: false,
       tabs: openWorkPanelFileTab(selection.tabs, path),
-      target: { kind: "file", path, line: line ?? 1 },
+      target: { kind: "file", path, line: line ?? null },
       returnFocus: trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null),
     });
     writeStoredPanelOpen(true);
