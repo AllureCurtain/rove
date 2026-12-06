@@ -32,11 +32,8 @@ The five Task 57 submissions in `coding_task_57` were built against an earlier b
 
 ### Batch 3 — Multi-Workspace Skills Workbench & Role Snapshots
 
-- **Source**: `bolide`'s multi-workspace skill discovery and trust gating (`crates/agents/src/skill.rs`, `apps/api/src/product/skills.rs`, `apps/api/src/product/skill_files.rs`, `apps/web/settings/SkillsSettings.tsx`, `apps/web/chat/SkillAttachmentControl.tsx`) — explicitly avoiding `aecium`'s `--cwd` leak onto untrusted workspaces.
-- **Integration requirements**:
-  - Connect to `main`'s existing governed procedure/skill review and publication model (`apps/product-store/src/memory_procedures.rs`, `apps/api/src/product/procedures.rs`) rather than bypassing review states.
-  - Translate all remaining English labels from `bolide` (`Distill this session`, `Attach Skills`, etc.) into `zh-CN.ts` / `en-US.ts`.
-  - Preserve immutable run-time skill snapshots for collaboration subagents.
+- **Batch 3a (Done in `feature/task57-skills-core`)**: Ported `bolide`'s `crates/agents/src/skill.rs` (`SKILL.md` -> `ProcedureDocument` trust adapter and immutable `SkillRunSnapshot` with bounded resource projection).
+- **Batch 3b (Remaining — API, ProductStore & Web workbench)**: Adopt `bolide`'s multi-workspace skill discovery and trust gating (`apps/api/src/product/skills.rs`, `apps/api/src/product/skill_files.rs`, `apps/web/settings/SkillsSettings.tsx`, `apps/web/chat/SkillAttachmentControl.tsx`) — explicitly avoiding `aecium`'s `--cwd` leak onto untrusted workspaces — and integrate with `main`'s governed procedure/skill review and publication model (`apps/product-store/src/memory_procedures.rs`, `apps/api/src/product/procedures.rs`), translate all remaining English labels (`Distill this session`, `Attach Skills`, etc.), and preserve immutable run-time skill snapshots for collaboration subagents.
 
 ### Batch 4 — Local Knowledge Base / Wiki & Background Agent Processing
 

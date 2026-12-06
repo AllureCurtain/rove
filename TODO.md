@@ -31,7 +31,7 @@ The 2026-12-03 repository audit follow-up is implemented and integrated on 2026-
 - MCP sampling and remote OAuth: not enabled by schema compatibility; require their own design and interoperability work.
 - ACP editor integration (#117): a stdio adapter reusing Engine, editor-session acceptance, documentation and tests remain a separate feature request.
 - Stranded-queue recovery: explicit consent remains the design recorded in #89. Consider a directory-level recover-all shortcut only if real use demonstrates friction; automatic confirmation stays off.
-- Task 57 Batches 3–5 (multi-workspace skills workbench, local knowledge base/Wiki, interactive canvas & diagram preview): follow the sequenced plan and defect gates in `docs/task57-adoption-plan.md`.
+- Task 57 Batches 3b–5 (multi-workspace skills API/ProductStore/Web workbench, local knowledge base/Wiki, interactive canvas): follow the sequenced plan and defect gates in `docs/task57-adoption-plan.md`.
 
 ## Known local-machine details
 
@@ -44,6 +44,7 @@ The 2026-12-03 repository audit follow-up is implemented and integrated on 2026-
 
 Keep only the last 10 entries; detailed historical evidence remains under `evidence/` and in Git.
 
+- 2026-12-06 SKILL.md procedure adapter and immutable SkillRunSnapshot (Task 57 Batch 3a): added `rove_agents::skill` mapping `SKILL.md` scopes (`global`/`workspace`) onto `ProcedureDocument` trust origins with bounded run-time snapshot projections.
 - 2026-12-06 Bounded local document text extraction (Task 57 Batch 2): added pure-Rust, zero-IO `document_extraction` in `rove-tools-text` (Markdown/PlainText/SourceCode/JSON/CSV/TSV/HTML/PDF with byte bounds and `encrypted_pdf` / `corrupt_pdf` / `no_extractable_text` error codes) and recorded ADR in `docs/decisions.md`.
 - 2026-12-06 Bounded CSV/TSV/JSON file previews and Task 57 adoption plan: selective Batch 1 adoption from Task 57 (`tabular-data`, `InteractiveDataTable`, `FileViewerPane` single-pass JSON check and truncation/line-link safeguards, i18n, Playwright E2E) plus `docs/task57-adoption-plan.md`.
 - 2026-12-04 Reliability and product completion: #149, #155–177; see the checked capabilities above and the closure validation record.
@@ -53,4 +54,3 @@ Keep only the last 10 entries; detailed historical evidence remains under `evide
 - 2026-11-24 Quote annotations and send-as-question draft: #131 merged.
 - 2026-11-24 Workspace file operations and filtering: #130 merged.
 - 2026-11-24 Scheduled tasks: #129 merged. Migration 023, CRUD/history/run-now, the scheduler tick and once/interval/daily/weekly/cron UI are implemented; delivery uses the shared successor queue and durable fire idempotency.
-- 2026-11-24 Optional follow-up suggestions: #128 merged; suggestions fill the draft and require the opt-in provider call.
