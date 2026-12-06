@@ -22,12 +22,13 @@ The five Task 57 submissions in `coding_task_57` were built against an earlier b
   - Added single-pass JSON pre-parsing in `FileViewerPane`, source fallback for truncated non-array JSON configs, single `validation_error` alerting, full `en-US` / `zh-CN` copy, and token-aligned `product-v2.css` styling.
 - **No backend, schema, or Cargo dependency changes.**
 
-### Batch 2 — Bounded Document Extraction (`crates/tools-text`)
+### Batch 2 — Bounded Document Extraction (`crates/tools-text` — Done in `feature/task57-doc-extract`)
 
 - **Source**: `bolide`'s `crates/tools-text/src/document_extraction.rs` (pure-Rust, zero-IO extraction for Markdown, PlainText, SourceCode, JSON, CSV, TSV, HTML, and PDF with input/output byte bounds and explicit `corrupt_pdf` / `encrypted_pdf` / `no_extractable_text` error codes); DOCX/XLSX extraction can optionally be adapted later from `aecium` if needed.
-- **Requirements before merge**:
-  - Audit every new Rust crate dependency (`csv`, `html-escape`, `pdf-extract`, and any future DOCX/XLSX crates) against `AGENTS.md` and `docs/decisions.md` before adding to `Cargo.toml`.
-  - Keep all filesystem reads inside the resolved workspace trust boundary and avoid blocking Tokio worker threads in higher-level callers.
+- **Delivered**:
+  - Added `crates/tools-text/src/document_extraction.rs` and re-exported its types/entry points from `crates/tools-text/src/lib.rs`.
+  - Audited and documented `csv = "1.4.0"`, `html-escape = "0.3.1"`, and `pdf-extract = "0.12.1"` in `crates/tools-text/Cargo.toml` and `docs/decisions.md`.
+  - Higher-level callers added in Batches 3–4 must keep filesystem reads inside the resolved workspace trust boundary and offload parsing off Tokio async worker threads.
 
 ### Batch 3 — Multi-Workspace Skills Workbench & Role Snapshots
 

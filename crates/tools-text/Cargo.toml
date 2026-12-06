@@ -6,6 +6,12 @@ description = "Pure text-editing and patch-application kernel for Rove tools (no
 publish = false
 
 [dependencies]
+# The existing text/JSON dependencies do not parse quoted delimited records,
+# decode HTML entities, or decode PDF fonts/content streams. These pure-Rust
+# parsers keep document extraction local and in-memory (no OCR or service).
+csv = "1.4.0"
+html-escape = "0.3.1"
+pdf-extract = "0.12.1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

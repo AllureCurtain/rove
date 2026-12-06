@@ -25,11 +25,17 @@
 
 mod apply;
 mod diff;
+mod document_extraction;
 mod matching;
 mod patch;
 
 pub use apply::{ApplyError, ApplyOutcome, FileChange, FileChangeKind, apply_patch, replace_once};
 pub use diff::{DIFF_CONTEXT_LINES, localized_diff, render_unified_diff};
+pub use document_extraction::{
+    DEFAULT_MAX_INPUT_BYTES, DEFAULT_MAX_OUTPUT_BYTES, DocumentFormat, DocumentParser,
+    ExtractedDocument, ExtractionError, ExtractionErrorCode, ExtractionOptions, SizeLimitKind,
+    TruncationMetadata, extract_document, extract_document_with_options,
+};
 pub use matching::{MatchConfidence, MatchOutcome, locate_context};
 pub use patch::{FileOperation, Hunk, Patch, PatchParseError, parse_patch};
 
