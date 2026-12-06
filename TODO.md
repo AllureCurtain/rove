@@ -31,7 +31,6 @@ The 2026-12-03 repository audit follow-up is implemented and integrated on 2026-
 - MCP sampling and remote OAuth: not enabled by schema compatibility; require their own design and interoperability work.
 - ACP editor integration (#117): a stdio adapter reusing Engine, editor-session acceptance, documentation and tests remain a separate feature request.
 - Stranded-queue recovery: explicit consent remains the design recorded in #89. Consider a directory-level recover-all shortcut only if real use demonstrates friction; automatic confirmation stays off.
-- Task 57 Batches 3b–5b (multi-workspace skills API/ProductStore/Web workbench, knowledge base API/scheduler/Web UI, interactive canvas): follow the sequenced plan and defect gates in `docs/task57-adoption-plan.md`.
 
 ## Known local-machine details
 
@@ -44,6 +43,7 @@ The 2026-12-03 repository audit follow-up is implemented and integrated on 2026-
 
 Keep only the last 10 entries; detailed historical evidence remains under `evidence/` and in Git.
 
+- 2026-12-06 Interactive Canvas Web UI, export preview fix, and comparison sanitization (Task 57 Batch 5b Web): added `apps/web/canvas/*`, `CanvasHostPane`, `CanvasIndexPane`, work-panel `canvases`/`canvas` tabs and `rove:canvas/` citations, synchronous `window.open` + built-in preview fallback for export previews, leaked-header comparison cell sanitization, wide-table horizontal scroll safety, atomic revision guidance in `canvases.rs`, and full `zh-CN`/`en-US` copy.
 - 2026-12-06 Local Knowledge Base settings, Wiki browser, and inspector panes (Task 57 Batch 4b Web): added `Settings -> Knowledge` (`KnowledgeSettings.tsx`), `ProjectTrustSettings` late-response guard, `WikiPagePane`, `KnowledgeSourcePane`, internal `rove:` citation tabs, full `zh-CN`/`en-US` copy, and source-list long-path wrapping fix.
 - 2026-12-06 Multi-workspace Skills Web UI, composer attachment, and role snapshots (Task 57 Batch 3b Web): added `Settings -> Skills`, on-demand `SKILL.md`/bundle import and draft saving, Composer Skill attachment and session distillation, and immutable `AgentRolesDialog`/`SubtaskTab` Skill snapshots with full `zh-CN`/`en-US` copy while preserving `Settings -> Memory`.
 - 2026-12-06 Skills, Knowledge Base, and Canvas API/Tools/Bootstrap (Task 57 Batches 3b/4b/5b Backend): added `apps/api/src/product/{workbench_tools,skill_files,skills,knowledge*,canvases}.rs`, `.rove/skills` trust digests in `apps/bootstrap`, `document_extraction` re-export in `crates/tools`, `config.toml` profile fallback fixes in preferences & session execution, and abandoned follow-up KB job reconciliation, while keeping memory governance and auth intact.
@@ -53,4 +53,3 @@ Keep only the last 10 entries; detailed historical evidence remains under `evide
 - 2026-12-06 SKILL.md procedure adapter and immutable SkillRunSnapshot (Task 57 Batch 3a): added `rove_agents::skill` mapping `SKILL.md` scopes (`global`/`workspace`) onto `ProcedureDocument` trust origins with bounded run-time snapshot projections.
 - 2026-12-06 Bounded local document text extraction (Task 57 Batch 2): added pure-Rust, zero-IO `document_extraction` in `rove-tools-text` (Markdown/PlainText/SourceCode/JSON/CSV/TSV/HTML/PDF with byte bounds and `encrypted_pdf` / `corrupt_pdf` / `no_extractable_text` error codes) and recorded ADR in `docs/decisions.md`.
 - 2026-12-06 Bounded CSV/TSV/JSON file previews and Task 57 adoption plan: selective Batch 1 adoption from Task 57 (`tabular-data`, `InteractiveDataTable`, `FileViewerPane` single-pass JSON check and truncation/line-link safeguards, i18n, Playwright E2E) plus `docs/task57-adoption-plan.md`.
-- 2026-12-04 Reliability and product completion: #149, #155–177; see the checked capabilities above and the closure validation record.

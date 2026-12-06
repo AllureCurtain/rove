@@ -1109,6 +1109,20 @@ export async function installMockProductApi(
       });
       return json(route, { scope: canonical, ...page });
     }
+    const sessionCanvasesMatch = path.match(
+      /^\/product\/sessions\/([^/]+)\/canvases$/u,
+    );
+    if (sessionCanvasesMatch && method === "GET") {
+      const sessionId = decodeURIComponent(sessionCanvasesMatch[1]!);
+      if (!state.sessions.some((session) => session.id === sessionId)) {
+        return json(
+          route,
+          { code: "product_not_found", error: "session not found" },
+          404,
+        );
+      }
+      return json(route, { canvases: [] });
+    }
     const sessionSearchMatch = path.match(
       /^\/product\/sessions\/([^/]+)\/search$/u,
     );

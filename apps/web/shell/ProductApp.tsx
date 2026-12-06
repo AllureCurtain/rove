@@ -1929,9 +1929,9 @@ function ServerProductApp({ draftStore }: {
 
   function openInternalCitation(link: RoveInternalLink): void {
     // Prepare the real resource tab without covering the response by opening a
-    // previously closed panel. Wiki & Knowledge source routes are wired here;
-    // Canvas routes follow in PR #187.
-    if (link.kind === "wiki") panel.openWikiPage(link.id, null, false);
+    // previously closed panel.
+    if (link.kind === "canvas") panel.openCanvas(link.id, null, false);
+    else if (link.kind === "wiki") panel.openWikiPage(link.id, null, false);
     else if (link.kind === "source") panel.openKnowledgeSource(link.id, null, false);
   }
 

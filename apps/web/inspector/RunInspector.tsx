@@ -43,6 +43,8 @@ import { FileViewerPane } from "./FileViewerPane";
 import { InspectorEmpty } from "./InspectorEmpty";
 import { KnowledgeSourcePane } from "./KnowledgeSourcePane";
 import { WikiPagePane } from "./WikiPagePane";
+import { CanvasHostPane } from "./CanvasHostPane";
+import { CanvasIndexPane } from "./CanvasIndexPane";
 import { MessageEvidence } from "./MessageEvidence";
 import { SessionAuthorizationPanel } from "./SessionAuthorizationPanel";
 import { FilesPanel } from "./FilesPanel";
@@ -67,6 +69,7 @@ import {
   closeAllWorkPanelTabs,
   defaultWorkPanelTabs,
   moveWorkPanelTab,
+  openWorkPanelCanvasTab,
   openWorkPanelFileTab,
   openWorkPanelKnowledgeSourceTab,
   openWorkPanelPreviewTab,
@@ -213,6 +216,10 @@ export function RunInspector({
       setFallbackTabs((state) => openWorkPanelPreviewTab(state, path));
       setFallbackTarget({ kind: "preview", path });
     }
+  };
+  const openCanvas = (canvasId: string) => {
+    if (panel) panel.openCanvas(canvasId);
+    else setFallbackTabs((state) => openWorkPanelCanvasTab(state, canvasId));
   };
   const openWikiPage = (pageId: string) => {
     if (panel) panel.openWikiPage(pageId);
@@ -577,6 +584,41 @@ export function RunInspector({
             icon={<GlobeIcon />}
             title={t("inspector.previewUnavailable")}
             body={t("inspector.previewNoWorkspace")}
+          />
+        );
+      case "canvases":
+        return workspaceId && productSessionId ? (
+          <CanvasIndexPane
+            workspaceId={workspaceId}
+            sessionId={productSessionId}
+            onOpenCanvas={openCanvas}
+          />
+        ) : (
+          <InspectorEmpty
+            icon={<Component2Icon />}
+            title={t("inspector.canvasesUnavailableTitle")}
+            body={t("inspector.canvasesUnavailableBody")}
+          />
+        );
+      case "canvas":
+        return workspaceId && tab.resourceId ? (
+          <CanvasHostPane
+            workspaceId={workspaceId}
+            sessionId={productSessionId}
+            canvasId={tab.resourceId}
+            onOpenWikiPage={openWikiPage}
+            onOpenKnowledgeSource={openKnowledgeSource}
+            onOpenFile={(path) => openFile(path, null)}
+            onOpenPreview={openPreview}
+            onOpenSubtask={(taskId, taskLabel) => {
+              panel?.openSubtask(taskId, taskLabel);
+            }}
+          />
+        ) : (
+          <InspectorEmpty
+            icon={<Component2Icon />}
+            title={t("inspector.canvasUnavailableTitle")}
+            body={t("inspector.canvasUnavailableBody")}
           />
         );
       case "wiki":
@@ -1136,6 +1178,10 @@ export function workPanelTabLabel(
       return t("inspector.tabSubagents");
     case "subtask":
       return tab.taskLabel ?? "子任务";
+    case "canvases":
+      return t("inspector.tabCanvases");
+    case "canvas":
+      return tab.resourceId ?? t("inspector.tabCanvas");
     case "wiki":
       return tab.resourceId ?? t("inspector.tabWiki");
     case "knowledge_source":
@@ -1168,6 +1214,8 @@ function workPanelTabIcon(kind: WorkPanelTabKind): ReactNode {
       return <MagnifyingGlassIcon aria-hidden="true" />;
     case "subagents":
     case "subtask":
+    case "canvases":
+    case "canvas":
       return <Component2Icon aria-hidden="true" />;
   }
 }

@@ -32,6 +32,9 @@ export const WORK_PANEL_TAB_KINDS = [
   "subagents",
   /** One durable collaboration subtask; `taskId` is its stable identity. */
   "subtask",
+  /** Session Canvas index and individual versioned Canvas document. */
+  "canvases",
+  "canvas",
   /** One Wiki page or Knowledge source; `resourceId` is stable. */
   "wiki",
   "knowledge_source",
@@ -49,7 +52,7 @@ export type WorkPanelTab = {
   taskId?: string;
   /** Subtask tabs only: the snapshotted role name for readable tab labels. */
   taskLabel?: string;
-  /** Wiki/Knowledge source tabs only: server-owned stable identity. */
+  /** Canvas/Wiki/Knowledge source tabs only: server-owned stable identity. */
   resourceId?: string;
 };
 
@@ -66,6 +69,7 @@ export const WORK_PANEL_LAUNCHER_KINDS = [
   "changes",
   "review",
   "subagents",
+  "canvases",
 ] as const satisfies readonly WorkPanelTabKind[];
 
 /**
@@ -94,8 +98,8 @@ export function workPanelTabId(
 
 function isWorkPanelResourceKind(
   kind: WorkPanelTabKind,
-): kind is "wiki" | "knowledge_source" {
-  return kind === "wiki" || kind === "knowledge_source";
+): kind is "canvas" | "wiki" | "knowledge_source" {
+  return kind === "canvas" || kind === "wiki" || kind === "knowledge_source";
 }
 
 /**
@@ -223,6 +227,13 @@ export function openWorkPanelSubtaskTab(
   };
 }
 
+export function openWorkPanelCanvasTab(
+  state: WorkPanelTabsState,
+  canvasId: string,
+): WorkPanelTabsState {
+  return openWorkPanelResourceTab(state, "canvas", canvasId);
+}
+
 export function openWorkPanelWikiPageTab(
   state: WorkPanelTabsState,
   pageId: string,
@@ -239,7 +250,7 @@ export function openWorkPanelKnowledgeSourceTab(
 
 function openWorkPanelResourceTab(
   state: WorkPanelTabsState,
-  kind: "wiki" | "knowledge_source",
+  kind: "canvas" | "wiki" | "knowledge_source",
   resourceId: string,
 ): WorkPanelTabsState {
   const id = workPanelTabId(kind, undefined, undefined, resourceId);

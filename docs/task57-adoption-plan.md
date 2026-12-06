@@ -1,6 +1,6 @@
 # Task 57 Selective Adoption Plan
 
-Status: Batch 1, 2, 3a, 3b, 4a, 4b, 5a, 5b (Storage + API) complete; Web UI Batch 5b remaining.
+Status: All batches complete (1, 2, 3a, 3b, 4a, 4b, 5a, 5b).
 
 ## Baseline & Review Findings
 
@@ -48,10 +48,7 @@ The five Task 57 submissions in `coding_task_57` were built against an earlier b
 - **Batch 5a (Done in `feature/task57-diagram-preview`)**: Ported `bolide`'s sandboxed Mermaid/SVG diagram preview (`apps/web/inspector/diagram-preview.ts`, `DiagramPreview.tsx`) into `FileViewerPane.tsx` with `en-US` / `zh-CN` localization, token-aligned `product-v2.css` styling, and unit + production Playwright coverage.
 - **Batch 5b Storage (Done in `feature/task57-product-store`)**: Ported `apps/product-store` migration `029` (`CanvasStore`, `product_canvases`, `product_canvas_versions`, `render_canvas_html`).
 - **Batch 5b API (Done in `feature/task57-workbench-api`)**: Ported `bolide`'s `apps/api/src/product/canvases.rs`, collaboration `"canvas"` capability mapping, and canvas tool injection into `assemble_job_engine`.
-- **Batch 5b Web (Remaining — Interactive Canvas)**: Adopt `bolide`'s `apps/web/canvas/*` and `CanvasHostPane` / `CanvasIndexPane`, paired with `aecium`'s clean Chinese v2 rendering and isolated HTML preview host integration.
-- **Must-fix Web defects before Batch 5b merge**:
-  - Fix `aecium`'s horizontal clipping of wide comparison tables at default right-panel width.
-  - Fix `bolide`'s blocked `Preview export` flow, stale metric cards on `REVISE_CANVAS` v2 updates, and leaked internal subtask prompt headers inside comparison cells.
+- **Batch 5b Web (Done in `feature/task57-canvas-web`)**: Ported `bolide`'s `apps/web/canvas/*` (`canvas-utils`, `CanvasChart`, `CanvasPane`), `CanvasHostPane`, `CanvasIndexPane`, work-panel `canvases` / `canvas` tabs, internal `rove:canvas/...` citation routing, and `--cp-chart-1..4` + `.canvas-*` styles; localized all UI copy across `zh-CN` / `en-US`; fixed blocked `Preview export` by synchronously pre-opening the popup before async export/preview calls and falling back to an in-panel preview tab; fixed comparison cell leaked subtask headers via `sanitizeCanvasComparisonCell`; ensured bounded horizontal scroll for wide tables; and strengthened `canvas_create` / `canvas_update` tool descriptions to enforce atomic cross-block consistency on revisions.
 
 ## Cross-Cutting Guardrails
 

@@ -7,6 +7,7 @@ import {
   closeAllWorkPanelTabs,
   defaultWorkPanelTabs,
   moveWorkPanelTab,
+  openWorkPanelCanvasTab,
   openWorkPanelFileTab,
   openWorkPanelKnowledgeSourceTab,
   openWorkPanelSubtaskTab,
@@ -355,24 +356,29 @@ describe("workPanelTabStep", () => {
 
 describe("Knowledge work-panel resources", () => {
   test("uses stable host-owned IDs and reuses resource tabs", () => {
-    let state = openWorkPanelWikiPageTab(defaultWorkPanelTabs(), "page-a");
+    let state = openWorkPanelCanvasTab(defaultWorkPanelTabs(), "canvas-a");
+    state = openWorkPanelWikiPageTab(state, "page-a");
     state = openWorkPanelKnowledgeSourceTab(state, "source-a");
     expect(state.tabs.map((tab) => tab.id)).toEqual([
       "changes",
+      "canvas:canvas-a",
       "wiki:page-a",
       "source:source-a",
     ]);
-    const reopened = openWorkPanelWikiPageTab(state, "page-a");
+    const reopened = openWorkPanelCanvasTab(state, "canvas-a");
     expect(reopened.tabs).toHaveLength(state.tabs.length);
-    expect(reopened.activeId).toBe("wiki:page-a");
+    expect(reopened.activeId).toBe("canvas:canvas-a");
   });
 
   test("round-trips resource identity and drops malformed resource tabs", () => {
-    let state = openWorkPanelWikiPageTab(defaultWorkPanelTabs(), "page-one");
+    let state = openWorkPanelCanvasTab(defaultWorkPanelTabs(), "canvas-one");
+    state = openWorkPanelWikiPageTab(state, "page-one");
     state = openWorkPanelKnowledgeSourceTab(state, "source-one");
     expect(parseStoredWorkPanelTabs(serializeWorkPanelTabs(state))).toEqual(state);
     const malformed = JSON.stringify({
       tabs: [
+        { kind: "canvas" },
+        { kind: "canvas", resourceId: "canvas-one" },
         { kind: "wiki" },
         { kind: "wiki", resourceId: "page-one" },
         { kind: "knowledge_source" },
@@ -382,6 +388,7 @@ describe("Knowledge work-panel resources", () => {
     });
     expect(parseStoredWorkPanelTabs(malformed)).toEqual({
       tabs: [
+        { id: "canvas:canvas-one", kind: "canvas", resourceId: "canvas-one" },
         { id: "wiki:page-one", kind: "wiki", resourceId: "page-one" },
         { id: "source:source-one", kind: "knowledge_source", resourceId: "source-one" },
       ],

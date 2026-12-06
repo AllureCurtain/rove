@@ -280,4 +280,9 @@ In **Settings → Skills**, switch between **Global** (`~/.rove/skills`) and **W
 In **Settings → Knowledge**, link workspace-relative files or import local documents (Markdown, plain text, source code, CSV/TSV, JSON, HTML, PDF) by source group, configure optional incremental watch directories and scan intervals, trigger or resume processing batches linked to real product sessions, move Wiki logical paths without altering stable `page_id`/`key`/links, and inspect extraction diagnostics. Clicking `rove:wiki/...` or `rove:source/...` citations in messages prepares the corresponding Wiki page or source inspector tab without covering the conversation until opened.
 
 
+### Interactive Canvas and HTML export
+
+Open **Canvases** from the work-panel `+` launcher (or follow `rove:canvas/...` citations in messages) to browse session Canvases and open each Canvas in a stable host-owned tab. Each Canvas renders bounded structured blocks (`metric`, `comparison`, interactive multi-series `chart` with accessible data-table toggle, `timeline`, `evidence_gallery`, and sanitized `text`/Markdown), lets you inspect and switch immutable historical snapshots while keeping `current_version` visible, routes evidence cards to their backing Wiki page, Knowledge source, workspace file, or subtask tab, and exports the selected immutable snapshot as either a standalone HTML download or a live isolated preview (opening in a new window when allowed, or falling back to an in-panel preview tab if popups are blocked).
+
+
 Completed-turn transcript refreshes retain the current session's message attachments while the server message ledger reloads, so an open image preview stays open. Switching sessions shows only the new session's attachments; retained inactive panes remain hidden and inert.
