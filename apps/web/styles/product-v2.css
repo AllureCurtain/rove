@@ -9471,3 +9471,168 @@ kbd[data-unbound="true"] {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
+
+/* Mermaid and untrusted SVG share an inert, sandboxed visual stage. */
+.product-app-frame[data-ui-version="v2"] .diagram-preview-root {
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+  flex-direction: column;
+  margin-top: 10px;
+  border: 1px solid var(--cp-border);
+  border-radius: var(--radius-md);
+  background: var(--cp-surface);
+  color: var(--cp-fg);
+  font-family: var(--font-ui);
+}
+
+.product-app-frame[data-ui-version="v2"] .diagram-preview-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 42px;
+  padding: 5px 8px 5px 12px;
+  border-bottom: 1px solid var(--cp-border);
+  background: var(--cp-surface-raised);
+}
+
+.product-app-frame[data-ui-version="v2"] .diagram-preview-kind {
+  color: var(--cp-fg-2);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+}
+
+.product-app-frame[data-ui-version="v2"] .diagram-preview-controls {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.product-app-frame[data-ui-version="v2"] .diagram-preview-control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  padding: 0;
+  background: transparent;
+  color: var(--cp-fg-2);
+  cursor: pointer;
+}
+
+.product-app-frame[data-ui-version="v2"] .diagram-preview-control:hover:not(:disabled),
+.product-app-frame[data-ui-version="v2"] .diagram-preview-control[aria-pressed="true"] {
+  background: var(--cp-accent-soft);
+  color: var(--cp-accent);
+}
+
+.product-app-frame[data-ui-version="v2"] .diagram-preview-control:focus-visible,
+.product-app-frame[data-ui-version="v2"] .diagram-preview-stage:focus-visible,
+.product-app-frame[data-ui-version="v2"] .diagram-preview-source:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.product-app-frame[data-ui-version="v2"] .diagram-preview-control:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.product-app-frame[data-ui-version="v2"] .diagram-preview-divider {
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--cp-border);
+}
+
+.product-app-frame[data-ui-version="v2"] .diagram-preview-zoom {
+  min-width: 42px;
+  color: var(--cp-fg-2);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.product-app-frame[data-ui-version="v2"] .diagram-preview-stage {
+  min-width: 0;
+  min-height: 280px;
+  overflow: hidden;
+  background: var(--cp-bg);
+}
+
+.product-app-frame[data-ui-version="v2"] .diagram-preview-frame {
+  display: block;
+  width: 100%;
+  height: 320px;
+  border: 0;
+  background: transparent;
+}
+
+.product-app-frame[data-ui-version="v2"] .diagram-preview-source {
+  box-sizing: border-box;
+  min-height: 280px;
+  max-height: 480px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 16px;
+  background: var(--cp-bg);
+  color: var(--cp-fg);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.product-app-frame[data-ui-version="v2"] .diagram-preview-status,
+.product-app-frame[data-ui-version="v2"] .diagram-preview-error {
+  display: grid;
+  align-content: center;
+  gap: 6px;
+  min-height: 280px;
+  box-sizing: border-box;
+  padding: 24px;
+  background: var(--cp-bg);
+  color: var(--cp-fg-2);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.product-app-frame[data-ui-version="v2"] .diagram-preview-error {
+  min-height: 0;
+  background: var(--cp-danger-soft);
+  color: var(--cp-danger);
+}
+
+.product-app-frame[data-ui-version="v2"] .diagram-preview-error strong {
+  color: var(--cp-danger);
+  font-size: 12px;
+}
+
+.product-app-frame[data-ui-version="v2"] .diagram-preview-root[data-state="source"] .diagram-preview-error,
+.product-app-frame[data-ui-version="v2"] .diagram-preview-root[data-state="error"]:has(.diagram-preview-source) .diagram-preview-error {
+  border-bottom: 1px solid var(--cp-border);
+}
+
+@media (max-width: 480px) {
+  .product-app-frame[data-ui-version="v2"] .diagram-preview-toolbar {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .idt-table th,
+  .product-app-frame[data-ui-version="v2"] .idt-table td {
+    min-width: 80px;
+    padding: 7px;
+  }
+}

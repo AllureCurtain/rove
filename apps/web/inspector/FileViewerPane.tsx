@@ -20,6 +20,7 @@ import {
   revealDesktopPath,
 } from "../platform/desktop-commands";
 import { InspectorEmpty } from "./InspectorEmpty";
+import { MermaidPreview, SvgPreview } from "./DiagramPreview";
 import { InteractiveDataTable } from "./InteractiveDataTable";
 import {
   parseTabularData,
@@ -40,6 +41,12 @@ function isHtmlPath(path: string): boolean {
 
 function isMarkdownPath(path: string): boolean {
   return /\.(md|markdown|mdx)$/i.test(path);
+}
+
+function diagramKindForPath(path: string): "mermaid" | "svg" | null {
+  if (/\.(mmd|mermaid)$/i.test(path)) return "mermaid";
+  if (/\.svg$/i.test(path)) return "svg";
+  return null;
 }
 
 /** Prism language from a file extension; unknown extensions read as text. */
@@ -359,8 +366,12 @@ export function FileViewerPane({
     }
   }, [content]);
   const tableFormat = tableCandidate?.format ?? null;
+  const diagramKind = !content || content.text == null || content.truncated || content.validation_error
+    ? null
+    : diagramKindForPath(content.path);
   const showSource = sourceView;
   const showTable = tableCandidate !== null && !showSource;
+  const showDiagram = diagramKind !== null && !showSource;
 
   return (
     <section className="inspector-section file-viewer" aria-label={fileName}>
@@ -384,7 +395,7 @@ export function FileViewerPane({
               <span>
                 {content.mime} · {formatBytes(content.size)}
                 {content.truncated ? ` · ${t("chrome.truncated")}` : ""}
-                {lineCapReached && !showTable
+                {lineCapReached && !showTable && !showDiagram
                   ? ` · ${t("inspector.fileLineCap", {
                       shown: FILE_VIEWER_LINE_CAP,
                       total: textLines.length,
@@ -392,7 +403,7 @@ export function FileViewerPane({
                   : ""}
               </span>
             </div>
-            {(isMarkdownPath(content.path) || tableFormat) && content.text != null ? (
+            {(isMarkdownPath(content.path) || tableFormat || diagramKind) && content.text != null ? (
               <button
                 type="button"
                 className="ghost icon-button"
@@ -477,6 +488,20 @@ export function FileViewerPane({
                 : content.validation_error ? t("chrome.invalidContent") : null}
             />
           ) : null}
+          {showDiagram && content.text != null && diagramKind === "mermaid" ? (
+            <MermaidPreview
+              key={`${workspaceId}:${content.path}`}
+              source={content.text}
+              title={content.path}
+            />
+          ) : null}
+          {showDiagram && content.text != null && diagramKind === "svg" ? (
+            <SvgPreview
+              key={`${workspaceId}:${content.path}`}
+              source={content.text}
+              title={content.path}
+            />
+          ) : null}
           {content.text !== undefined &&
           content.text != null &&
           isMarkdownPath(content.path) &&
@@ -488,6 +513,7 @@ export function FileViewerPane({
           {content.text !== undefined &&
           (!isMarkdownPath(content.path) || showSource) &&
           !showTable &&
+          !showDiagram &&
           cappedLines ? (
             <Highlight
               theme={STEEL_THEME}
@@ -525,7 +551,7 @@ export function FileViewerPane({
               )}
             </Highlight>
           ) : null}
-          {content.image && content.preview_allowed ? (
+          {content.image && content.preview_allowed && !showDiagram ? (
             <figure className="evidence-preview__image">
               <img
                 src={previewUrl ?? undefined}

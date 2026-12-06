@@ -45,8 +45,9 @@ The five Task 57 submissions in `coding_task_57` were built against an earlier b
 
 ### Batch 5 — Interactive Canvas & Diagram Preview
 
-- **Source**: Combine `bolide`'s Mermaid/SVG preview (`apps/web/inspector/diagram-preview.ts`, `DiagramPreview.tsx`) and versioned canvas data contracts (`apps/product-store/src/canvas*.rs`, `apps/web/canvas/*`) with `aecium`'s isolated HTML preview host (`apps/api/src/canvas_host.rs`) and clean v2 card/table rendering.
-- **Must-fix defects before merge**:
+- **Batch 5a (Done in `feature/task57-diagram-preview`)**: Ported `bolide`'s sandboxed Mermaid/SVG diagram preview (`apps/web/inspector/diagram-preview.ts`, `DiagramPreview.tsx`) into `FileViewerPane.tsx` with `en-US` / `zh-CN` localization, token-aligned `product-v2.css` styling, and unit + production Playwright coverage.
+- **Batch 5b (Remaining — Interactive Canvas)**: Combine `bolide`'s versioned canvas data contracts (`apps/product-store/src/canvas*.rs`, `apps/web/canvas/*`) with `aecium`'s isolated HTML preview host (`apps/api/src/canvas_host.rs`) and clean v2 card/table rendering.
+- **Must-fix defects before Batch 5b merge**:
   - Fix `aecium`'s horizontal clipping of wide comparison tables at default right-panel width.
   - Fix `bolide`'s blocked `Preview export` flow, stale metric cards on `REVISE_CANVAS` v2 updates, and leaked internal subtask prompt headers inside comparison cells.
 
