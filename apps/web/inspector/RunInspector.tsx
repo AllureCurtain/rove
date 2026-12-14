@@ -1,4 +1,7 @@
 "use client";
+
+import { WorktreeReview } from "../delivery/WorktreeReview";
+import type { DeliveryWorktreeStatus } from "../product/product-api-types";
 import type { ApprovalRuleChoice } from "../lib/rove-types";
 
 
@@ -122,6 +125,8 @@ export function RunInspector({
   onStopSubagent,
   collaborationRefreshToken = 0,
   onCollaborationMutated,
+  deliveryStatus,
+  onDeliveryStatus,
 }: {
   productSessionId: string;
   workspaceId?: string;
@@ -169,6 +174,8 @@ export function RunInspector({
   /** External invalidation from group-level stop/retry actions. */
   collaborationRefreshToken?: number;
   onCollaborationMutated?: () => void;
+  deliveryStatus?: DeliveryWorktreeStatus;
+  onDeliveryStatus?: (workspaceId: string, status: DeliveryWorktreeStatus) => void;
 }) {
   const { t } = useCopy();
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -649,6 +656,9 @@ export function RunInspector({
       case "changes":
         return (
           <>
+            {deliveryStatus ? (
+              <WorktreeReview key={productSessionId} sessionId={productSessionId} onStatus={onDeliveryStatus} />
+            ) : null}
             <section className="inspector-section">
               <h3>{t("inspector.filesTitle")}</h3>
               {mutations.length === 0 ? (
@@ -675,7 +685,9 @@ export function RunInspector({
             </section>
 
             <ArtifactPanel sessionId={productSessionId} />
-            <DiffPanel sessionId={productSessionId} />
+            {deliveryStatus !== "cleaned" && deliveryStatus !== "discarded" ? (
+              <DiffPanel sessionId={productSessionId} />
+            ) : null}
           </>
         );
       case "review":

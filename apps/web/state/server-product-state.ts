@@ -10,7 +10,7 @@ import type { ProductApiClient } from "../product/product-client";
 import type { ProductCatalog } from "./product-catalog";
 import { defaultProviderSelection } from "./provider-store";
 import type { ActiveProviderSelection } from "./product-types";
-import type { SessionRecord } from "./product-types";
+import type { SessionRecord, WorkspaceRecord } from "./product-types";
 import { fromProductSession, fromProductWorkspace } from "./product-types";
 
 export function selectionFromPreferences(
@@ -108,8 +108,10 @@ export function mergeWorkspaceSnapshot(
   catalog: ProductCatalog,
   workspace: ProductWorkspace,
   sessions: ProductSession[],
+  delivery?: WorkspaceRecord["delivery"],
 ): ProductCatalog {
   const workspaceRecord = fromProductWorkspace(workspace);
+  if (delivery) workspaceRecord.delivery = delivery;
   const sessionRecords = sessions.map(fromProductSession);
   return {
     ...catalog,

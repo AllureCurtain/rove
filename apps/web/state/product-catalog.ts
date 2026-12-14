@@ -1,6 +1,7 @@
 import type { PlatformAdapter } from "../platform/types";
 import { webPlatform } from "../platform/web";
 import type {
+  DeliveryWorkspaceBinding,
   ProductPreferences,
   ProductSession,
   ProductWorkspace,
@@ -44,8 +45,14 @@ export function productCatalogFromApi(
   workspaces: ProductWorkspace[],
   sessions: ProductSession[],
   preferences: ProductPreferences,
+  deliveryWorkspaces: DeliveryWorkspaceBinding[] = [],
 ): ProductCatalog {
-  const workspaceRecords = workspaces.map(fromProductWorkspace);
+  const bindings = new Map(deliveryWorkspaces.map((item) => [item.workspace_id, item]));
+  const workspaceRecords = workspaces.map((workspace) => {
+    const record = fromProductWorkspace(workspace);
+    const delivery = bindings.get(record.id);
+    return delivery ? { ...record, delivery } : record;
+  });
   const workspaceIds = new Set(workspaceRecords.map((workspace) => workspace.id));
   const sessionRecords = sessions
     // Archived sessions stay in the catalog: the rail files them under the

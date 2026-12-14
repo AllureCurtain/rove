@@ -19,6 +19,7 @@ import {
   DotsHorizontalIcon,
   DrawingPinFilledIcon,
   GearIcon,
+  LayersIcon,
   MagnifyingGlassIcon,
   MixerHorizontalIcon,
   PlusIcon,
@@ -106,13 +107,14 @@ function useWindowBlur(): boolean {
 export function SessionRail({
   workspaces,
   sessions,
-  activeWorkspaceId,
+  activeWorkspaceId: currentWorkspaceId,
   activeSessionId,
   mutationBusy,
   onOpenWorkspace,
   onSelectWorkspace,
   onSelectSession,
   onNewSession,
+  onNewIsolatedSession,
   onTogglePin,
   onRenameWorkspace,
   onRemoveWorkspace,
@@ -147,6 +149,7 @@ export function SessionRail({
   onSelectWorkspace: (workspaceId: string) => void;
   onSelectSession: (workspaceId: string, sessionId: string) => void;
   onNewSession: (workspaceId: string) => void;
+  onNewIsolatedSession?: (workspaceId: string) => void;
   onTogglePin: (workspaceId: string) => void;
   /** Persists a project rename; resolves false when the server refused. */
   onRenameWorkspace: (workspaceId: string, displayName: string) => Promise<boolean>;
@@ -264,19 +267,33 @@ export function SessionRail({
     [sessions, activeTagFilter],
   );
 
-  const sessionsByWorkspace = useMemo(() => {
-    const map = new Map<string, SessionRecord[]>();
-    for (const session of tagFilteredSessions) {
-      const list = map.get(session.workspaceId) ?? [];
-      list.push(session);
-      map.set(session.workspaceId, list);
-    }
-    return map;
-  }, [tagFilteredSessions]);
   const workspaceById = useMemo(
     () => new Map(workspaces.map((workspace) => [workspace.id, workspace])),
     [workspaces],
   );
+  // Group worktrees under their original project for navigation only. All
+  // session actions still address the registered worktree workspace.
+  const projectByWorkspace = useMemo(() => {
+    const projects = new Map<string, string>();
+    for (const workspace of workspaces) {
+      const origin = workspace.delivery?.origin_workspace_id;
+      projects.set(workspace.id, origin && workspaceById.has(origin) ? origin : workspace.id);
+    }
+    return projects;
+  }, [workspaces, workspaceById]);
+  const activeWorkspaceId = currentWorkspaceId
+    ? projectByWorkspace.get(currentWorkspaceId) ?? currentWorkspaceId
+    : null;
+  const sessionsByWorkspace = useMemo(() => {
+    const map = new Map<string, SessionRecord[]>();
+    for (const session of tagFilteredSessions) {
+      const project = projectByWorkspace.get(session.workspaceId) ?? session.workspaceId;
+      const list = map.get(project) ?? [];
+      list.push(session);
+      map.set(project, list);
+    }
+    return map;
+  }, [tagFilteredSessions, projectByWorkspace]);
 
   // ── Zones (§7.1) ──────────────────────────────────────────────────────────
 
@@ -291,8 +308,11 @@ export function SessionRail({
   );
 
   const orderedWorkspaces = useMemo(
-    () => orderWorkspaces(workspaces, projectOrder),
-    [workspaces, projectOrder],
+    () => orderWorkspaces(
+      workspaces.filter((workspace) => projectByWorkspace.get(workspace.id) === workspace.id),
+      projectOrder,
+    ),
+    [workspaces, projectOrder, projectByWorkspace],
   );
 
   // The flat row order the range selection resolves against: the Pinned strip
@@ -420,6 +440,16 @@ export function SessionRail({
     search: searchSessions,
     enabled: Boolean(searchSessions),
   });
+  const projectMatches = useMemo(() => {
+    const matches = new Map<string, SessionRecord[]>();
+    for (const [id, rows] of Object.entries(serverSearch.matchesByWorkspace ?? {})) {
+      const project = projectByWorkspace.get(id) ?? id;
+      const grouped = matches.get(project) ?? [];
+      grouped.push(...rows);
+      matches.set(project, grouped);
+    }
+    return matches;
+  }, [serverSearch.matchesByWorkspace, projectByWorkspace]);
   const visibleWorkspaces = orderedWorkspaces.flatMap((workspace) => {
     const allSessions = applySessionOrder(
       sessionsByWorkspace.get(workspace.id) ?? [],
@@ -431,7 +461,7 @@ export function SessionRail({
       : false;
     // F11: the server's rows win while it answered; with no answer the tested
     // local projection decides (design §12's offline degradation).
-    const serverMatches = serverSearch.matchesByWorkspace?.[workspace.id];
+    const serverMatches = projectMatches.get(workspace.id);
     const resolved = resolveSessionRows({
       localSessions: allSessions,
       serverMatches: serverMatches
@@ -533,7 +563,7 @@ export function SessionRail({
     options: { showProject: boolean; allSessions?: SessionRecord[] },
     children?: ReactNode,
   ) {
-    const workspace = workspaceById.get(session.workspaceId);
+    const workspace = workspaceById.get(projectByWorkspace.get(session.workspaceId) ?? session.workspaceId);
     const allSessions = options.allSessions ?? sessions;
     const parentTitle = session.parentSessionId
       ? (allSessions.find((parent) => parent.id === session.parentSessionId)?.title ?? null)
@@ -955,6 +985,18 @@ export function SessionRail({
                     setSortMenuOpen(false);
                   }}
                 />
+                {activeWorkspaceId && onNewIsolatedSession && workspaceById.get(activeWorkspaceId)?.kind === "repo" ? (
+                  <button
+                    type="button"
+                    className="ghost icon-button"
+                    aria-label={t("delivery.isolated.title")}
+                    title={t("delivery.isolated.title")}
+                    disabled={mutationBusy}
+                    onClick={() => onNewIsolatedSession(activeWorkspaceId)}
+                  >
+                    <LayersIcon />
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="ghost icon-button"

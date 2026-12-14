@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -16,6 +17,8 @@ import {
   M1_BROWSER_STORAGE_KEYS,
 } from "../../product/m1-storage-keys";
 import type {
+  DeliveryWorktree,
+  ProductApprovalPreference,
   ProductMessageStatus,
   ProductSession,
   ProductSessionsResponse,
@@ -727,6 +730,89 @@ test.describe("real API product shell integration", () => {
       );
     }
   });
+
+  for (const mode of ["manual", "checked"]) {
+    test(`delivery isolates ${mode} edits, reviews a real Git diff, merges and reopens cleaned history`, async ({ page, request }) => {
+      test.setTimeout(120_000);
+      const baseline = await readPreferences(request);
+      const workspaceRoot = await mkdtemp(join(tmpdir(), "rove-delivery-e2e-"));
+      const created = emptyCreatedRecords();
+      let primaryError: unknown | null = null;
+      let worktree: DeliveryWorktree | undefined;
+      let delivered = false;
+      let cleaned = false;
+      try {
+        const git = (...args: string[]) => execFileSync("git", ["-C", workspaceRoot, ...args]);
+        git("init", "-q", "-b", "main");
+        await writeFile(join(workspaceRoot, "notes.txt"), "baseline\n");
+        git("add", "notes.txt");
+        git("-c", "user.name=Rove E2E", "-c", "user.email=rove@example.test", "commit", "-qm", "baseline");
+        await detachActiveProductRoute(request, baseline);
+        await page.goto("/");
+        const origin = await openWorkspace(page, workspaceRoot, created, "repo");
+        await page.getByRole("button", { name: "New isolated-worktree session" }).click();
+        const dialog = page.getByRole("dialog", { name: "New isolated-worktree session" });
+        await dialog.getByLabel("Session title").fill("Review isolated changes");
+        await dialog.getByLabel("Tool write approval policy").selectOption("auto");
+        const createdResponse = page.waitForResponse((response) =>
+          new URL(response.url()).pathname === `/api/product/workspaces/${origin.workspaceId}/isolated-sessions`,
+        );
+        await dialog.getByRole("button", { name: "Create isolated session" }).click();
+        const response = await createdResponse;
+        expect(response.ok()).toBe(true);
+        worktree = (await response.json()) as DeliveryWorktree;
+        created.workspaceIds.push(worktree.workspace_id);
+        created.sessionIds.push(worktree.product_session_id);
+        expect(worktree.origin_workspace_id).toBe(origin.workspaceId);
+        expect(worktree.workspace_id).not.toBe(origin.workspaceId);
+        const route = productSessionRoute(worktree.workspace_id, worktree.product_session_id);
+        await expect(page).toHaveURL(route);
+        if (mode === "checked") {
+          const prompt = "Confirm isolated delivery.";
+          await sendMessage(page, request, worktree.product_session_id, prompt, created, worktree.approval_policy);
+          await expectTurnCompleted(page, `fake response: ${prompt}`);
+        }
+        await writeFile(join(worktree.worktree_path, "notes.txt"), "isolated change\n");
+        await page.getByRole("button", { name: "Review worktree changes" }).click();
+        const review = page.locator(".worktree-review");
+        if (mode === "checked") {
+          await review.getByRole("button", { name: "Add check command" }).click();
+          await review.getByLabel("Check command", { exact: true }).fill("git diff --check");
+        }
+        await review.getByRole("button", { name: "Create preview and validate" }).click();
+        await expect(review.locator(".delivery-diff")).toContainText("+isolated change");
+        expect(await readFile(join(workspaceRoot, "notes.txt"), "utf8")).toBe("baseline\n");
+        await review.getByRole("button", { name: "Approve final merge…" }).click();
+        await review.getByRole("button", { name: "Confirm merge into target branch" }).click();
+        await expect(review.getByRole("button", { name: "Clean up delivered worktree" })).toBeVisible();
+        delivered = true;
+        expect(await readFile(join(workspaceRoot, "notes.txt"), "utf8")).toBe("isolated change\n");
+        await review.getByRole("button", { name: "Clean up delivered worktree" }).click();
+        await review.getByRole("button", { name: "Confirm cleanup of delivered worktree" }).click();
+        await expect(review).toContainText("The worktree is cleaned");
+        cleaned = true;
+        expect(git("worktree", "list", "--porcelain").toString()).not.toContain(worktree.worktree_path);
+        expect(git("branch", "--list", worktree.worktree_branch).toString().trim()).toBe("");
+        await expect(realpath(worktree.worktree_path)).rejects.toMatchObject({ code: "ENOENT" });
+        await page.reload();
+        await expect(page).toHaveURL(route);
+        await expect(page.getByRole("textbox", { name: "Type a message" })).toBeDisabled();
+        await page.getByRole("button", { name: "Review worktree changes" }).click();
+        await expect(review.locator(".delivery-diff")).toContainText("+isolated change");
+        await expect(review).toContainText(mode === "checked" ? "Exit code 0" : "Checks optional");
+      } catch (error) {
+        primaryError = error;
+      } finally {
+        if (worktree && !cleaned) {
+          const action = delivered ? "cleanup" : "discard";
+          await request.post(`/api/product/delivery-worktrees/${worktree.id}/${action}`, {
+            data: { acknowledge_unmerged_changes: !delivered },
+          });
+        }
+        await finalizeProductTest(page, request, created, baseline, workspaceRoot, primaryError);
+      }
+    });
+  }
 });
 
 test.describe("optional real API advanced workbench smoke", () => {
@@ -798,6 +884,7 @@ async function openWorkspace(
   page: Page,
   workspaceRoot: string,
   created: CreatedProductRecords,
+  kind: "folder" | "repo" = "folder",
 ): Promise<{ workspaceId: string; sessionId: string }> {
   const workspaceResponsePromise = page.waitForResponse(
     (response) =>
@@ -813,6 +900,7 @@ async function openWorkspace(
   );
   await page.locator(".home-surface__manual summary").click();
   await page.getByLabel("Absolute path").fill(workspaceRoot);
+  await page.locator("#home-workspace-kind").selectOption(kind);
   await page.getByRole("button", { name: "Open workspace", exact: true }).click();
 
   // The POST responses confirm creation; the ids come from the navigation URL
@@ -880,6 +968,7 @@ async function sendMessage(
   sessionId: string,
   message: string,
   created: CreatedProductRecords,
+  approvalPolicy?: ProductApprovalPreference | null,
 ): Promise<StartedTurn> {
   const workspaceId = workspaceIdFromPage(page);
   const beforeTranscript = await readTranscript(request, sessionId);
@@ -973,7 +1062,7 @@ async function sendMessage(
     ? null
     : binding.resumed_from_run_id ?? null;
   pushUnique(created.jobIds, binding.runtime_job_id);
-  if (!activeBefore && (await readPreferences(request)).default_approval_policy === "ask") {
+  if (!activeBefore && (approvalPolicy ?? (await readPreferences(request)).default_approval_policy) === "ask") {
     const plan = page.getByRole("alert", { name: "Plan awaiting approval" });
     await expect(plan).toBeVisible();
     await Promise.all([
