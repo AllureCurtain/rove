@@ -1013,6 +1013,15 @@ pub struct ProductWorkspace {
     pub updated_at: String,
 }
 
+/// Workspace relationship exposed to the product UI for grouping isolated
+/// execution workspaces under their originating project.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DeliveryWorkspaceBinding {
+    pub workspace_id: ProductWorkspaceId,
+    pub origin_workspace_id: ProductWorkspaceId,
+    pub status: crate::DeliveryWorktreeStatus,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProductTrustState {
@@ -1876,6 +1885,21 @@ pub struct CreateProductSessionRequest {
     pub workspace_id: ProductWorkspaceId,
     #[serde(default)]
     pub title: Option<String>,
+}
+
+/// Inputs for atomically registering an isolated Git checkout and its product
+/// session. The checkout and branch are prepared by the API host before this
+/// transaction. Replaying an existing `worktree_id` is idempotent.
+#[derive(Debug, Clone)]
+pub struct NewIsolatedSession {
+    pub worktree_id: String,
+    pub origin_workspace_id: ProductWorkspaceId,
+    pub checkout: PathBuf,
+    pub title: Option<String>,
+    pub target_branch: String,
+    pub base_commit: String,
+    pub worktree_branch: String,
+    pub approval_policy: Option<ProductApprovalPreference>,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -3504,6 +3528,13 @@ pub trait ProductStore: Send + Sync {
     async fn recover_stale_turn_claims(&self) -> Result<u64, ProductStoreError>;
 
     async fn list_workspaces(&self) -> Result<Vec<ProductWorkspace>, ProductStoreError>;
+    async fn list_delivery_workspace_bindings(
+        &self,
+    ) -> Result<Vec<DeliveryWorkspaceBinding>, ProductStoreError>;
+    async fn create_isolated_session(
+        &self,
+        request: NewIsolatedSession,
+    ) -> Result<crate::DeliveryWorktree, ProductStoreError>;
     async fn get_workspace(
         &self,
         workspace_id: &ProductWorkspaceId,
