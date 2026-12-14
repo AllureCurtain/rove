@@ -10,6 +10,7 @@ import {
 } from "../platform/server-theme-cache";
 import { applyDocumentTheme } from "../platform/web";
 import type {
+  DeliveryWorktreeStatus,
   ProductApprovalPreference,
   ProductPreferences,
 } from "../product/product-api-types";
@@ -282,6 +283,7 @@ export function useServerProductState() {
         workspaceResponse.workspaces,
         sessions,
         loadedPreferences,
+        workspaceResponse.delivery_workspaces,
       );
       catalogRef.current = nextCatalog;
       preferencesRef.current = loadedPreferences;
@@ -502,6 +504,48 @@ export function useServerProductState() {
   const markSession = useCallback(
     (sessionId: string, patch: Parameters<typeof updateSession>[2]) => {
       patchCatalog((current) => updateSession(current, sessionId, patch));
+    },
+    [patchCatalog],
+  );
+
+  // Delivery already registered a workspace and session. Opening that pair
+  // must also work after cleanup, when its former Git path no longer exists.
+  const loadDeliverySession = useCallback(
+    async (workspaceId: string, sessionId: string) => {
+      const mutation = beginCatalogMutation();
+      if (mutation === null) return false;
+      try {
+        const [response, sessions] = await Promise.all([
+          productClient.listWorkspaces(),
+          listSessionsBounded(productClient, [workspaceId]),
+        ]);
+        const workspace = response.workspaces.find((item) => item.id === workspaceId);
+        const delivery = response.delivery_workspaces?.find((item) => item.workspace_id === workspaceId);
+        if (
+          mutationGenerationRef.current !== mutation || !workspace || !delivery ||
+          !sessions.some((item) => item.id === sessionId && item.workspace_id === workspaceId)
+        ) return false;
+        patchCatalog((current) => mergeWorkspaceSnapshot(current, workspace, sessions, delivery));
+        return true;
+      } finally {
+        finishCatalogMutation(mutation);
+      }
+    },
+    [beginCatalogMutation, finishCatalogMutation, patchCatalog, productClient],
+  );
+
+  const updateDeliveryStatus = useCallback(
+    (workspaceId: string, status: DeliveryWorktreeStatus) => {
+      patchCatalog((current) => {
+        const binding = current.workspaces.find((workspace) => workspace.id === workspaceId)?.delivery;
+        if (!binding || binding.status === status) return current;
+        return {
+          ...current,
+          workspaces: current.workspaces.map((workspace) => workspace.id === workspaceId
+            ? { ...workspace, delivery: { ...binding, status } }
+            : workspace),
+        };
+      });
     },
     [patchCatalog],
   );
@@ -1215,6 +1259,8 @@ export function useServerProductState() {
     selectCatalogRoute,
     markSession,
     refreshSessionStatuses,
+    loadDeliverySession,
+    updateDeliveryStatus,
     openWorkspace,
     createSession,
     apiVersion,

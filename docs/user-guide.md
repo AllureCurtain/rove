@@ -58,6 +58,24 @@ When a turn ends with an automatic execution summary, the conversation shows its
 
 Note: a pasted key crosses the browser exactly once — into the loopback onboarding endpoint — and lands in the OS credential store; it is never persisted in app state, shown again, or written to session records. Refreshing the page restores the conversation, and incomplete recovery is stated explicitly. Settings → General also offers a skin selector (graphite or warm). Settings → Usage shows a cross-session dashboard — token trend, per-model totals, cost, and a 30-day heatmap — over a 7/30/90-day window; cost reports `unpriced` rather than estimating when no trusted rate exists.
 
+### Isolated Git sessions
+
+1. Open a Git repository in the sidebar, choose **New isolated-worktree session**, and enter an existing local target branch. ROVE checks out that branch's current commit into a private worktree. Uncommitted source edits stay in the original directory. With trusted project instructions, ROVE can copy missing `.rove/skills` resources that Git ignores in both checkouts. Project permissions follow matching trusted configuration in the checkout.
+2. Ask the Agent to work in the session or edit the displayed worktree path yourself. Select **Review worktree changes** above the conversation to open the changes panel. Add optional local checks and create a preview. The preview includes new files and lists overlapping edits in the original checkout. If the diff or file list is truncated, inspect the full changes in the worktree before approving.
+3. If the target moved, synchronize it into the isolated worktree. Resolve conflicts there, stage binary or deletion resolutions explicitly with Git, then synchronize again. Create a fresh preview after edits or synchronization. For a batch, run the plan validation again if its evidence is stale.
+4. Inspect the files and check results, then confirm the final merge into the named local branch. Each worktree needs its own confirmation, including worktrees using automatic tool approval. ROVE preserves unrelated staged, unstaged and untracked changes. If another worktree has the target checked out, release that branch there before merging.
+5. Choose **Clean up delivered worktree** to remove its checkout and private branch. **Discard undelivered worktree** requires acknowledgement that unmerged work will be lost. Reopen the session to read its transcript, saved preview and validation evidence. After an interruption, use the recovery action shown for the pending operation.
+
+Local delivery uses the installed Git executable, local branch history and built-in Git drivers. Repositories with custom local clean, smudge or merge drivers require a separate workflow. Keep personal files outside managed checkouts, including ignored files that Git can remove during cleanup.
+
+### Multi-repository batches
+
+In **Settings → Local delivery**, create a plan with a task, optional Skills, repositories and target branches. Use `{{name}}` in the task, artifact rules or checks and define `name` in each repository's parameter JSON. Set expected paths, required text, whether the file must change from its starting content and any local commands. A declared artifact must be a regular file whose bytes are present in the reviewed Git tree. Ignored output and symbolic links fail this check. Commands use the session's shell policy, timeout and write permissions. Unattended commands that require a prompt or an interactive hook need review.
+
+Start a batch with up to 64 repositories and a concurrency limit of 1–16. Assign the initial group to **Pilot** and the rest to **Rollout**. Choose manual release or automatic release when launching. With no pilots, rollout starts immediately under either policy. Otherwise, each rollout dispatch requires release and a current passing result for every pilot, including successful checks with no changes. A failed pilot recheck holds pending rollout items until the pilot passes again. Approve each repository's final merge separately.
+
+Pause stops new dispatches. Stop cancels a selected item. Retry opens a new session on the same isolated files and preserves the earlier attempt. After a successful Agent run, revalidate to check corrected files without rerunning the task. Use **Compare batches**, **Export JSON** or **Export HTML** to review changes across attempts and repositories.
+
 ## Desktop app (Windows)
 
 Purpose: a local app with no terminal required.

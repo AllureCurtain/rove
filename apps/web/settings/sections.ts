@@ -8,6 +8,7 @@ export const SETTINGS_SECTIONS = [
   { id: "skills", label: "Skills" },
   { id: "sessions", label: "Sessions" },
   { id: "schedule", label: "Scheduled tasks" },
+  { id: "delivery", label: "Local delivery" },
   { id: "usage", label: "Usage" },
   { id: "keyboard", label: "Keyboard shortcuts" },
   // Route compatibility only: hidden from navigation; renders General settings.
@@ -32,6 +33,7 @@ export const SETTINGS_SECTION_COPY_KEYS: Record<SettingsSectionId, string> = {
   skills: "settings.sectionSkills",
   sessions: "settings.sectionSessions",
   schedule: "settings.sectionSchedule",
+  delivery: "settings.sectionDelivery",
   usage: "settings.sectionUsage",
   keyboard: "settings.sectionKeyboard",
   advanced: "settings.sectionAdvanced",

@@ -95,6 +95,23 @@ import {
   type UpdateProductSessionRequest,
   type UpdateProductMessageAnnotationRequest,
   type UpdateScheduledTaskRequest,
+  type ApproveDeliveryMergeRequest,
+  type CleanupDeliveryWorktreeRequest,
+  type CreateDeliveryBatchRequest,
+  type CreateDeliveryPreviewRequest,
+  type CreateIsolatedSessionRequest,
+  type DeliveryBatch,
+  type DeliveryBatchActionRequest,
+  type DeliveryBatchItem,
+  type DeliveryBatchesResponse,
+  type DeliveryCompareResponse,
+  type DeliveryPlan,
+  type DeliveryPlanInput,
+  type DeliveryPlansResponse,
+  type DeliveryPreview,
+  type DeliveryWorktree,
+  type DeliveryWorktreeDetail,
+  type RetryDeliveryItemsRequest,
 } from "./product-api-types";
 import { STREAM_EVENT_CONTRACT_VERSION } from "../lib/rove-types";
 import {
@@ -136,6 +153,14 @@ export const PRODUCT_EXPORT_FORMATS = ["json", "html", "markdown"] as const;
 export type ProductExportFormat = (typeof PRODUCT_EXPORT_FORMATS)[number];
 
 export interface ProductSessionEvidenceDownload {
+  filename: string;
+  mediaType: string;
+  content: Blob;
+}
+
+export type DeliveryBatchExportFormat = "html" | "json";
+
+export interface DeliveryBatchDownload {
   filename: string;
   mediaType: string;
   content: Blob;
@@ -563,6 +588,42 @@ async function requestEvidenceExport(
   const fallback = `rove-session-${safeFilenamePart(sessionId)}-evidence.${extension}`;
   const filename = attachmentFilename(response.headers.get("content-disposition")) ?? fallback;
   return { filename, mediaType, content };
+}
+
+async function requestDeliveryBatchExport(
+  fetchImpl: typeof globalThis.fetch,
+  url: string,
+  batchId: string,
+  format: DeliveryBatchExportFormat,
+  signal?: AbortSignal,
+): Promise<DeliveryBatchDownload> {
+  const response = await fetchImpl(url, {
+    method: "GET",
+    cache: "no-store",
+    signal,
+  });
+  if (!response.ok) {
+    return throwProductApiError(response);
+  }
+  const expectedMediaType = format === "html" ? "text/html" : "application/json";
+  const mediaType = response.headers.get("content-type") ?? "";
+  if (!mediaType.toLowerCase().startsWith(expectedMediaType)) {
+    throw new ProductApiSchemaError(
+      `delivery batch export must use ${expectedMediaType}`,
+    );
+  }
+  const content = await response.blob();
+  if (content.size > MAX_BINARY_RESOURCE_BYTES) {
+    throw new ProductApiSchemaError(
+      `delivery batch export exceeds the ${MAX_BINARY_RESOURCE_BYTES} byte client limit`,
+    );
+  }
+  const fallback = `rove-delivery-${safeFilenamePart(batchId)}.${format}`;
+  return {
+    filename: attachmentFilename(response.headers.get("content-disposition")) ?? fallback,
+    mediaType,
+    content,
+  };
 }
 
 async function requestBinaryResource(
@@ -1801,6 +1862,178 @@ async function createProductControl(
     ),
     jsonRequest("POST", JSON.stringify(request))
       );
+}
+
+/* ─── Local multi-repository delivery ──────────────────────────────────────
+ * Kept as a separate interface so existing ProductApiClient test doubles stay
+ * source-compatible. Transport, authorization, and origin rules are identical.
+ */
+export interface DeliveryApiClient {
+  listDeliveryPlans(options?: ProductApiRequestOptions): Promise<DeliveryPlansResponse>;
+  createDeliveryPlan(request: DeliveryPlanInput, options?: ProductApiRequestOptions): Promise<DeliveryPlan>;
+  getDeliveryPlan(planId: string, options?: ProductApiRequestOptions): Promise<DeliveryPlan>;
+  updateDeliveryPlan(planId: string, request: DeliveryPlanInput, options?: ProductApiRequestOptions): Promise<DeliveryPlan>;
+  listDeliveryBatches(options?: ProductApiRequestOptions): Promise<DeliveryBatchesResponse>;
+  createDeliveryBatch(request: CreateDeliveryBatchRequest, options?: ProductApiRequestOptions): Promise<DeliveryBatch>;
+  getDeliveryBatch(batchId: string, options?: ProductApiRequestOptions): Promise<DeliveryBatch>;
+  pauseDeliveryBatch(batchId: string, request: DeliveryBatchActionRequest, options?: ProductApiRequestOptions): Promise<DeliveryBatch>;
+  resumeDeliveryBatch(batchId: string, request: DeliveryBatchActionRequest, options?: ProductApiRequestOptions): Promise<DeliveryBatch>;
+  releaseDeliveryBatch(batchId: string, request: DeliveryBatchActionRequest, options?: ProductApiRequestOptions): Promise<DeliveryBatch>;
+  retryDeliveryItems(batchId: string, request: RetryDeliveryItemsRequest, options?: ProductApiRequestOptions): Promise<DeliveryBatch>;
+  stopDeliveryItem(itemId: string, request: DeliveryBatchActionRequest, options?: ProductApiRequestOptions): Promise<DeliveryBatchItem>;
+  compareDeliveryBatches(left: string, right: string, options?: ProductApiRequestOptions): Promise<DeliveryCompareResponse>;
+  exportDeliveryBatch(batchId: string, format: DeliveryBatchExportFormat, options?: ProductApiRequestOptions): Promise<DeliveryBatchDownload>;
+  createIsolatedSession(workspaceId: string, request: CreateIsolatedSessionRequest, options?: ProductApiRequestOptions): Promise<DeliveryWorktree>;
+  getSessionDeliveryWorktree(sessionId: string, options?: ProductApiRequestOptions): Promise<DeliveryWorktreeDetail>;
+  getDeliveryWorktree(worktreeId: string, options?: ProductApiRequestOptions): Promise<DeliveryWorktreeDetail>;
+  createDeliveryPreview(worktreeId: string, request: CreateDeliveryPreviewRequest, options?: ProductApiRequestOptions): Promise<DeliveryPreview>;
+  synchronizeDeliveryWorktree(worktreeId: string, request: DeliveryBatchActionRequest, options?: ProductApiRequestOptions): Promise<DeliveryWorktreeDetail>;
+  recoverDeliveryWorktree(worktreeId: string, request: DeliveryBatchActionRequest, options?: ProductApiRequestOptions): Promise<DeliveryWorktreeDetail>;
+  revalidateDeliveryWorktree(worktreeId: string, request: DeliveryBatchActionRequest, options?: ProductApiRequestOptions): Promise<DeliveryWorktreeDetail>;
+  approveDeliveryMerge(worktreeId: string, request: ApproveDeliveryMergeRequest, options?: ProductApiRequestOptions): Promise<DeliveryWorktreeDetail>;
+  cleanupDeliveryWorktree(worktreeId: string, request: CleanupDeliveryWorktreeRequest, options?: ProductApiRequestOptions): Promise<DeliveryWorktreeDetail>;
+  discardDeliveryWorktree(worktreeId: string, request: CleanupDeliveryWorktreeRequest, options?: ProductApiRequestOptions): Promise<DeliveryWorktreeDetail>;
+  getDeliveryPreview(worktreeId: string, previewId: string, options?: ProductApiRequestOptions): Promise<DeliveryPreview>;
+}
+
+export function createDeliveryApiClient(
+  options: ProductApiClientOptions = {},
+): DeliveryApiClient {
+  const baseFetch = options.fetch ?? globalThis.fetch;
+  if (!baseFetch) {
+    throw new Error("fetch is required to create a delivery API client");
+  }
+  const desktop = desktopTransport();
+  const fetchImpl = withApiAuthorization(
+    baseFetch,
+    options.apiToken ?? desktop?.token,
+  );
+  const apiPrefix = normalizeApiPrefix(
+    options.apiPrefix ?? desktop?.apiPrefix ?? DEFAULT_API_PREFIX,
+  );
+  const plan = (planId: string) =>
+    `/product/delivery-plans/${encodeURIComponent(planId)}`;
+  const batch = (batchId: string) =>
+    `/product/delivery-batches/${encodeURIComponent(batchId)}`;
+  const worktree = (worktreeId: string) =>
+    `/product/delivery-worktrees/${encodeURIComponent(worktreeId)}`;
+  const get = <T>(path: string, requestOptions?: ProductApiRequestOptions) =>
+    requestJson<T>(fetchImpl, productUrl(apiPrefix, path), {
+      signal: requestOptions?.signal,
+    });
+  const mutate = <T>(
+    method: "POST" | "PUT",
+    path: string,
+    body: unknown,
+    requestOptions?: ProductApiRequestOptions,
+  ) =>
+    requestJson<T>(
+      fetchImpl,
+      productUrl(apiPrefix, path),
+      jsonRequest(method, JSON.stringify(body), requestOptions?.signal),
+    );
+
+  return {
+    listDeliveryPlans(requestOptions) {
+      return get("/product/delivery-plans", requestOptions);
+    },
+    createDeliveryPlan(request, requestOptions) {
+      return mutate("POST", "/product/delivery-plans", request, requestOptions);
+    },
+    getDeliveryPlan(planId, requestOptions) {
+      return get(plan(planId), requestOptions);
+    },
+    updateDeliveryPlan(planId, request, requestOptions) {
+      return mutate("PUT", plan(planId), request, requestOptions);
+    },
+    listDeliveryBatches(requestOptions) {
+      return get("/product/delivery-batches", requestOptions);
+    },
+    createDeliveryBatch(request, requestOptions) {
+      return mutate("POST", "/product/delivery-batches", request, requestOptions);
+    },
+    getDeliveryBatch(batchId, requestOptions) {
+      return get(batch(batchId), requestOptions);
+    },
+    pauseDeliveryBatch(batchId, request, requestOptions) {
+      return mutate("POST", `${batch(batchId)}/pause`, request, requestOptions);
+    },
+    resumeDeliveryBatch(batchId, request, requestOptions) {
+      return mutate("POST", `${batch(batchId)}/resume`, request, requestOptions);
+    },
+    releaseDeliveryBatch(batchId, request, requestOptions) {
+      return mutate("POST", `${batch(batchId)}/release`, request, requestOptions);
+    },
+    retryDeliveryItems(batchId, request, requestOptions) {
+      return mutate("POST", `${batch(batchId)}/retry`, request, requestOptions);
+    },
+    stopDeliveryItem(itemId, request, requestOptions) {
+      return mutate(
+        "POST",
+        `/product/delivery-items/${encodeURIComponent(itemId)}/stop`,
+        request,
+        requestOptions,
+      );
+    },
+    compareDeliveryBatches(left, right, requestOptions) {
+      const query = new URLSearchParams({ left, right });
+      return get(`/product/delivery-batches/compare?${query.toString()}`, requestOptions);
+    },
+    exportDeliveryBatch(batchId, format, requestOptions) {
+      const query = new URLSearchParams({ format });
+      return requestDeliveryBatchExport(
+        fetchImpl,
+        productUrl(apiPrefix, `${batch(batchId)}/export?${query.toString()}`),
+        batchId,
+        format,
+        requestOptions?.signal,
+      );
+    },
+    createIsolatedSession(workspaceId, request, requestOptions) {
+      return mutate(
+        "POST",
+        `/product/workspaces/${encodeURIComponent(workspaceId)}/isolated-sessions`,
+        request,
+        requestOptions,
+      );
+    },
+    getSessionDeliveryWorktree(sessionId, requestOptions) {
+      return get(
+        `/product/sessions/${encodeURIComponent(sessionId)}/delivery-worktree`,
+        requestOptions,
+      );
+    },
+    getDeliveryWorktree(worktreeId, requestOptions) {
+      return get(worktree(worktreeId), requestOptions);
+    },
+    createDeliveryPreview(worktreeId, request, requestOptions) {
+      return mutate("POST", `${worktree(worktreeId)}/preview`, request, requestOptions);
+    },
+    synchronizeDeliveryWorktree(worktreeId, request, requestOptions) {
+      return mutate("POST", `${worktree(worktreeId)}/synchronize`, request, requestOptions);
+    },
+    recoverDeliveryWorktree(worktreeId, request, requestOptions) {
+      return mutate("POST", `${worktree(worktreeId)}/recover`, request, requestOptions);
+    },
+    revalidateDeliveryWorktree(worktreeId, request, requestOptions) {
+      return mutate("POST", `${worktree(worktreeId)}/revalidate`, request, requestOptions);
+    },
+    approveDeliveryMerge(worktreeId, request, requestOptions) {
+      return mutate("POST", `${worktree(worktreeId)}/merge`, request, requestOptions);
+    },
+    cleanupDeliveryWorktree(worktreeId, request, requestOptions) {
+      return mutate("POST", `${worktree(worktreeId)}/cleanup`, request, requestOptions);
+    },
+    discardDeliveryWorktree(worktreeId, request, requestOptions) {
+      return mutate("POST", `${worktree(worktreeId)}/discard`, request, requestOptions);
+    },
+    getDeliveryPreview(worktreeId, previewId, requestOptions) {
+      return get(
+        `${worktree(worktreeId)}/previews/${encodeURIComponent(previewId)}`,
+        requestOptions,
+      );
+    },
+  };
 }
 
 /* ─── Workbench resources ──────────────────────────────────────────────────

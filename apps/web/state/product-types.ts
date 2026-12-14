@@ -1,5 +1,6 @@
 import type { CreateJobWorkspaceKind, ProviderProfile, ProviderType } from "../lib/rove-types";
 import type {
+  DeliveryWorkspaceBinding,
   ProductProviderProfile,
   ProductProviderCredentialSource,
   ProductSession,
@@ -17,6 +18,7 @@ export interface WorkspaceRecord {
   displayName: string;
   pinned: boolean;
   lastOpenedAt: string;
+  delivery?: DeliveryWorkspaceBinding;
 }
 
 export type SessionStatus = "idle" | "running" | "error" | "needs_attention";

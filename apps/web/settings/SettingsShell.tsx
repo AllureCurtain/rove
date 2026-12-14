@@ -44,6 +44,7 @@ import { MemorySettings } from "./MemorySettings";
 import { KnowledgeSettings } from "./KnowledgeSettings";
 import { SkillsSettings } from "./SkillsSettings";
 import { ScheduledTasksSettings } from "./ScheduledTasksSettings";
+import { DeliveryCenter } from "../delivery/DeliveryCenter";
 import { UsageSettings } from "./UsageSettings";
 import { MCPSettings } from "./MCPSettings";
 import { ApprovalRulesSettings } from "./ApprovalRulesSettings";
@@ -112,6 +113,7 @@ export interface SettingsShellProps {
   activeSessionId: string | null;
   onSelectWorkspace: (workspaceId: string) => MaybePromise;
   onSelectSession: (workspaceId: string, sessionId: string) => MaybePromise;
+  onOpenDeliverySession?: (sessionId: string) => MaybePromise;
   onTogglePin: (workspaceId: string) => MaybePromise;
   onRemoveWorkspace: (workspaceId: string) => MaybePromise;
   onRenameSession: (sessionId: string, title: string) => MaybePromise;
@@ -142,6 +144,7 @@ export function SettingsShell(props: SettingsShellProps) {
     activeSessionId,
     onSelectWorkspace,
     onSelectSession,
+    onOpenDeliverySession = () => undefined,
     onTogglePin,
     onRemoveWorkspace,
     onRenameSession,
@@ -323,6 +326,14 @@ export function SettingsShell(props: SettingsShellProps) {
         ) : null}
         {section === "schedule" ? (
           <ScheduledTasksSettings sessions={sessions} workspaces={workspaces} />
+        ) : null}
+        {section === "delivery" ? (
+          <DeliveryCenter
+            workspaces={workspaces.filter((workspace) => workspace.kind === "repo" && !workspace.delivery)}
+            onOpenSession={(_workspaceId, sessionId) => {
+              void onOpenDeliverySession(sessionId);
+            }}
+          />
         ) : null}
         {section === "usage" ? <UsageSettings /> : null}
         {section === "keyboard" ? <KeyboardSettings /> : null}

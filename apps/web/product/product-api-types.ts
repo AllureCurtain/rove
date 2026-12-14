@@ -544,6 +544,46 @@ export type UpdateProductMessageAnnotationRequest = Schema<"UpdateProductMessage
 export type ProductSessionTagsResponse = Schema<"ProductSessionTagsResponse">;
 export type SetProductSessionTagsRequest = Schema<"SetProductSessionTagsRequest">;
 
+// ---- Local multi-repository delivery ----
+export type DeliveryWorkspaceBinding = Schema<"DeliveryWorkspaceBinding">;
+export type DeliveryWorktreeStatus = Schema<"DeliveryWorktreeStatus">;
+export type DeliveryBatchStatus = Schema<"DeliveryBatchStatus">;
+export type DeliveryGroup = Schema<"DeliveryGroup">;
+export type DeliveryRolloutPolicy = Schema<"DeliveryRolloutPolicy">;
+export type DeliveryItemStatus = Schema<"DeliveryItemStatus">;
+export type DeliveryValidationStatus = Schema<"DeliveryValidationStatus">;
+export type DeliveryArtifactRule = Schema<"DeliveryArtifactRule">;
+export type DeliveryCheckRule = Schema<"DeliveryCheckRule">;
+export type DeliveryPlanRepositoryInput = Schema<"DeliveryPlanRepositoryInput">;
+export type DeliveryPlanInput = Schema<"DeliveryPlanInput">;
+export type DeliveryPlan = Schema<"DeliveryPlan">;
+export type DeliveryPlansResponse = Schema<"DeliveryPlansResponse">;
+export type DeliveryResolvedSkill = Schema<"DeliveryResolvedSkill">;
+export type DeliveryPlanSnapshot = Schema<"DeliveryPlanSnapshot">;
+export type CreateDeliveryBatchItem = Schema<"CreateDeliveryBatchItem">;
+export type CreateDeliveryBatchRequest = Schema<"CreateDeliveryBatchRequest">;
+export type CreateIsolatedSessionRequest = Schema<"CreateIsolatedSessionRequest">;
+export type DeliveryWorktree = Schema<"DeliveryWorktree">;
+export type DeliveryWorktreeDetail = Schema<"DeliveryWorktreeDetail">;
+export type DeliveryChangedFile = Schema<"DeliveryChangedFile">;
+export type DeliveryOriginChange = Schema<"DeliveryOriginChange">;
+export type DeliveryPreview = Schema<"DeliveryPreview">;
+export type CreateDeliveryPreviewRequest = Schema<"CreateDeliveryPreviewRequest">;
+export type ApproveDeliveryMergeRequest = Schema<"ApproveDeliveryMergeRequest">;
+export type CleanupDeliveryWorktreeRequest = Schema<"CleanupDeliveryWorktreeRequest">;
+export type DeliveryArtifactResult = Schema<"DeliveryArtifactResult">;
+export type DeliveryCheckResult = Schema<"DeliveryCheckResult">;
+export type DeliveryValidationReport = Schema<"DeliveryValidationReport">;
+export type DeliveryArtifactBaseline = Schema<"DeliveryArtifactBaseline">;
+export type DeliveryAttempt = Schema<"DeliveryAttempt">;
+export type DeliveryBatchItem = Schema<"DeliveryBatchItem">;
+export type DeliveryBatch = Schema<"DeliveryBatch">;
+export type DeliveryBatchesResponse = Schema<"DeliveryBatchesResponse">;
+export type RetryDeliveryItemsRequest = Schema<"RetryDeliveryItemsRequest">;
+export type DeliveryBatchActionRequest = Schema<"DeliveryBatchActionRequest">;
+export type DeliveryCompareRow = Schema<"DeliveryCompareRow">;
+export type DeliveryCompareResponse = Schema<"DeliveryCompareResponse">;
+
 // ---- Const arrays asserted exact against their generated unions ----
 type _AssertPRODUCT_SESSION_STATUSESExact = AssertExact<
   [(typeof PRODUCT_SESSION_STATUSES)[number]] extends [Schema<"ProductSessionStatus">]

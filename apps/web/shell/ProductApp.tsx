@@ -155,6 +155,9 @@ import { useFontScalePreference } from "../settings/use-font-scale";
 import { useCompletionNotifications } from "../settings/use-completion-notifications";
 import { AgentRolesDialog } from "../collaboration/AgentRolesDialog";
 import { TaskGroupsPanel } from "../collaboration/TaskGroupsPanel";
+import { IsolatedSessionDialog } from "../delivery/IsolatedSessionDialog";
+import { DeliveryStatusBadge, isReadOnlyDelivery } from "../delivery/shared";
+import { createDeliveryApiClient } from "../product/product-client";
 
 export type { UiSkin };
 
@@ -234,6 +237,7 @@ function ServerProductApp({ draftStore }: {
     [draftStore],
   );
   const settingsClient = useMemo(() => createSettingsPlatformClient(), []);
+  const deliveryClient = useMemo(() => createDeliveryApiClient(), []);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const workspaceButtonRef = useRef<HTMLButtonElement>(null);
   const inspectorButtonRef = useRef<HTMLButtonElement>(null);
@@ -298,6 +302,7 @@ function ServerProductApp({ draftStore }: {
   // (design §8/A11): it opens a modal instead of occupying a work-panel tab.
   const [exportSessionId, setExportSessionId] = useState<string | null>(null);
   const [agentRolesOpen, setAgentRolesOpen] = useState(false);
+  const [isolatedWorkspaceId, setIsolatedWorkspaceId] = useState<string | null>(null);
   const [sessionSkillRefs, setSessionSkillRefs] = useState<
     Record<string, readonly string[]>
   >({});
@@ -512,6 +517,7 @@ function ServerProductApp({ draftStore }: {
     leaveSession: continuity.leaveSession,
   });
   const workspaces = sortedWorkspaces(server.catalog);
+  const isolatedWorkspace = findWorkspace(server.catalog, isolatedWorkspaceId);
   useBackgroundFailureToasts({
     sessions: server.catalog.sessions,
     activeSessionId: activeSession?.id ?? null,
@@ -717,6 +723,9 @@ function ServerProductApp({ draftStore }: {
   const displayWorkspace = routeSession
     ? (findWorkspace(server.catalog, routeSession.workspaceId) ?? activeWorkspace)
     : activeWorkspace;
+  const readOnlyDelivery = displayWorkspace?.delivery
+    ? isReadOnlyDelivery(displayWorkspace.delivery.status)
+    : false;
   /** Fork/branch act on the catalog's active session: only while the route's
       session and the active pointer agree are they safe to offer. */
   const paneSettled =
@@ -846,7 +855,7 @@ function ServerProductApp({ draftStore }: {
   const composerSendPaused =
     !awaitingInitialRestore && continuity.restoreState.status === "loading";
   const composerDisabled =
-    composerPrerequisiteUnavailable && !composerSendPaused;
+    readOnlyDelivery || (composerPrerequisiteUnavailable && !composerSendPaused);
   const controlAvailable =
     !composerPrerequisiteUnavailable &&
     activeSession !== undefined &&
@@ -855,10 +864,13 @@ function ServerProductApp({ draftStore }: {
       activeSession.status === "running" ||
       activeSession.status === "needs_attention");
   const forkAvailable =
+    !displayWorkspace?.delivery &&
     activeSession?.status === "idle" &&
     Boolean(activeSession.activeRunId) &&
     !server.catalogMutationBusy;
-  const composerDisabledReason = awaitingInitialRestore
+  const composerDisabledReason = readOnlyDelivery
+    ? t("delivery.worktree.readOnly")
+    : awaitingInitialRestore
     ? t("chat.disabledRestoring")
     : continuity.restoreState.status === "loading"
       ? t("chat.disabledRestoring")
@@ -989,7 +1001,28 @@ function ServerProductApp({ draftStore }: {
     }
   }
 
-  async function handleNewSession(workspaceId: string) {
+  async function handleOpenDeliverySession(sessionId: string, registeredWorkspaceId?: string) {
+    const navigationIntent = routing.captureNavigationIntent();
+    try {
+      const workspaceId = registeredWorkspaceId ??
+        (await deliveryClient.getSessionDeliveryWorktree(sessionId)).worktree.workspace_id;
+      if (!routing.isNavigationIntentCurrent(navigationIntent)) return;
+      const loaded = await server.loadDeliverySession(workspaceId, sessionId);
+      if (!routing.isNavigationIntentCurrent(navigationIntent)) return;
+      if (loaded) {
+        routing.navigateSession(workspaceId, sessionId);
+        setWorkspaceOpen(false);
+        return;
+      }
+    } catch {
+      if (!routing.isNavigationIntentCurrent(navigationIntent)) return;
+    }
+    toast.notify({ kind: "error", message: t("delivery.actionFailed") });
+  }
+
+  async function handleNewSession(requestedWorkspaceId: string) {
+    const workspace = findWorkspace(server.catalogRef.current, requestedWorkspaceId);
+    const workspaceId = workspace?.delivery?.origin_workspace_id ?? requestedWorkspaceId;
     const activeBefore = { ...server.catalogRef.current.active };
     const navigationIntent = routing.captureNavigationIntent();
     const session = await server.createSession(workspaceId);
@@ -2018,6 +2051,7 @@ function ServerProductApp({ draftStore }: {
             activeSessionId={server.catalog.active.sessionId}
             onSelectWorkspace={routing.navigateWorkspace}
             onSelectSession={routing.navigateSession}
+            onOpenDeliverySession={handleOpenDeliverySession}
             onTogglePin={server.togglePin}
             onRemoveWorkspace={removeWorkspaceAndLeaveIfActive}
             onRenameSession={server.updateSessionTitle}
@@ -2070,6 +2104,7 @@ function ServerProductApp({ draftStore }: {
               setWorkspaceOpen(false);
             }}
             onNewSession={(workspaceId) => void handleNewSession(workspaceId)}
+            onNewIsolatedSession={setIsolatedWorkspaceId}
             onTogglePin={(workspaceId) =>
               void server.togglePin(workspaceId).catch(() => undefined)
             }
@@ -2284,12 +2319,22 @@ function ServerProductApp({ draftStore }: {
                     only other surface that names it, so the chat pane offers
                     the same one-click grant where the failure actually
                     lands. */}
-                <ProviderTrustPrompt
-                  client={settingsClient}
-                  workspaceId={displayWorkspace.id}
-                  providerIsRemote={server.sessionModelConfig?.sessionId === displaySession.id && selectedProfileIsRemote(server.profiles, server.sessionModelConfig)}
-                  workspaceName={displayWorkspace.displayName}
-                />
+                {displayWorkspace.delivery ? (
+                  <div className="delivery-session-bar">
+                    <DeliveryStatusBadge kind="worktree" status={displayWorkspace.delivery.status} />
+                    <button type="button" className="ghost" disabled={!paneSettled} onClick={() => panel.open("changes")}>
+                      {t("delivery.worktree.openReview")}
+                    </button>
+                  </div>
+                ) : null}
+                {!readOnlyDelivery ? (
+                  <ProviderTrustPrompt
+                    client={settingsClient}
+                    workspaceId={displayWorkspace.id}
+                    providerIsRemote={server.sessionModelConfig?.sessionId === displaySession.id && selectedProfileIsRemote(server.profiles, server.sessionModelConfig)}
+                    workspaceName={displayWorkspace.displayName}
+                  />
+                ) : null}
                 {server.sessionModelConfig?.sessionId === displaySession.id && isDemoModel(server.sessionModelConfig, server.profiles) ? (
                   <p className="session-demo-notice" role="note">{t("home.demoNotice")}</p>
                 ) : null}
@@ -2608,6 +2653,8 @@ function ServerProductApp({ draftStore }: {
               onStopSubagent={continuity.stopSubagent}
               collaborationRefreshToken={collaborationRefreshToken}
               onCollaborationMutated={refreshCollaboration}
+              deliveryStatus={activeWorkspace.delivery?.status}
+              onDeliveryStatus={server.updateDeliveryStatus}
               productSessionId={activeSession.id}
               workspaceId={activeWorkspace.id}
               workspaceRootPath={activeWorkspace.rootPath}
@@ -2652,6 +2699,17 @@ function ServerProductApp({ draftStore }: {
             <SessionExportDialog
               sessionId={exportSessionId}
               onClose={() => setExportSessionId(null)}
+            />
+          ) : null}
+          {isolatedWorkspace ? (
+            <IsolatedSessionDialog
+              workspace={isolatedWorkspace}
+              client={deliveryClient}
+              onClose={() => setIsolatedWorkspaceId(null)}
+              onCreated={(worktree) => {
+                setIsolatedWorkspaceId(null);
+                void handleOpenDeliverySession(worktree.product_session_id, worktree.workspace_id);
+              }}
             />
           ) : null}
           {agentRolesOpen ? (
