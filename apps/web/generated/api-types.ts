@@ -308,6 +308,326 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/product/delivery-batches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_delivery_batches"];
+        put?: never;
+        post: operations["create_delivery_batch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/delivery-batches/compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["compare_delivery_batches"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/delivery-batches/{batch_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_delivery_batch"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/delivery-batches/{batch_id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["export_delivery_batch"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/delivery-batches/{batch_id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["pause_delivery_batch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/delivery-batches/{batch_id}/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["release_delivery_rollout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/delivery-batches/{batch_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["resume_delivery_batch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/delivery-batches/{batch_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["retry_delivery_items"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/delivery-items/{item_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["stop_delivery_item"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/delivery-plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_delivery_plans"];
+        put?: never;
+        post: operations["create_delivery_plan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/delivery-plans/{plan_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_delivery_plan"];
+        put: operations["update_delivery_plan"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/delivery-worktrees/{worktree_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_delivery_worktree"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/delivery-worktrees/{worktree_id}/cleanup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["cleanup_delivery_worktree"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/delivery-worktrees/{worktree_id}/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["discard_delivery_worktree"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/delivery-worktrees/{worktree_id}/merge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["merge_delivery_worktree"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/delivery-worktrees/{worktree_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_delivery_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/delivery-worktrees/{worktree_id}/previews/{preview_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_delivery_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/delivery-worktrees/{worktree_id}/recover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["recover_delivery_worktree"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/delivery-worktrees/{worktree_id}/revalidate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["revalidate_delivery_worktree"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/delivery-worktrees/{worktree_id}/synchronize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["synchronize_delivery_worktree"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/product/events": {
         parameters: {
             query?: never;
@@ -971,6 +1291,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["revoke_product_session_control"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/product/sessions/{session_id}/delivery-worktree": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_session_delivery_worktree"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1713,6 +2049,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/product/workspaces/{workspace_id}/isolated-sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_isolated_session"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/product/workspaces/{workspace_id}/knowledge": {
         parameters: {
             query?: never;
@@ -2332,6 +2684,10 @@ export interface components {
         };
         /** @enum {string} */
         ApprovalRuleScope: "session" | "project";
+        ApproveDeliveryMergeRequest: {
+            preview_fingerprint: string;
+            preview_id: string;
+        };
         /**
          * @description Opaque durable artifact identity.
          *
@@ -2549,6 +2905,9 @@ export interface components {
         };
         /** @enum {string} */
         CapabilityMutationClass: "read_only" | "mutating";
+        CleanupDeliveryWorktreeRequest: {
+            acknowledge_unmerged_changes?: boolean;
+        };
         CollaborationUsage: {
             /** Format: int64 */
             completion_tokens: number;
@@ -2617,6 +2976,30 @@ export interface components {
             /** @description True when the retained inline form is shorter than what the tool sent. */
             truncated?: boolean;
             validation?: components["schemas"]["ArtifactValidation"];
+        };
+        CreateDeliveryBatchItem: {
+            group: components["schemas"]["DeliveryGroup"];
+            target_branch?: string | null;
+            workspace_id: string;
+        };
+        CreateDeliveryBatchRequest: {
+            /** Format: int32 */
+            concurrency_limit: number;
+            /** Format: int64 */
+            expected_revision: number;
+            idempotency_key: string;
+            items: components["schemas"]["CreateDeliveryBatchItem"][];
+            plan_id: string;
+            rollout_policy?: components["schemas"]["DeliveryRolloutPolicy"];
+        };
+        CreateDeliveryPreviewRequest: {
+            check_commands?: components["schemas"]["DeliveryCheckRule"][];
+        };
+        CreateIsolatedSessionRequest: {
+            approval_policy?: null | components["schemas"]["ProductApprovalPreference"];
+            idempotency_key: string;
+            target_branch: string;
+            title?: string | null;
         };
         CreateJobRequest: {
             /**
@@ -2807,6 +3190,266 @@ export interface components {
              */
             workspace_file_preserved: boolean;
         };
+        DeliveryArtifactBaseline: {
+            exists: boolean;
+            sha256?: string | null;
+        };
+        DeliveryArtifactResult: {
+            /** Format: int64 */
+            byte_length: number;
+            changed_from_baseline: boolean;
+            content?: string | null;
+            content_truncated: boolean;
+            exists: boolean;
+            failure_reasons: string[];
+            missing_required_text: string[];
+            path: string;
+            regular_file: boolean;
+            sha256?: string | null;
+        };
+        DeliveryArtifactRule: {
+            max_bytes?: number;
+            must_change?: boolean;
+            path: string;
+            required_text?: string[];
+        };
+        DeliveryAttempt: {
+            agent_completed_at?: string | null;
+            artifact_baseline?: {
+                [key: string]: components["schemas"]["DeliveryArtifactBaseline"];
+            };
+            /** Format: int32 */
+            attempt_no: number;
+            created_at: string;
+            delivered_commit?: string | null;
+            error_code?: string | null;
+            error_message?: string | null;
+            id: string;
+            idempotency_key: string;
+            item_id: string;
+            job_id?: string | null;
+            plan_snapshot: components["schemas"]["DeliveryPlanSnapshot"];
+            preview_id?: string | null;
+            product_session_id: string;
+            run_id?: string | null;
+            status: components["schemas"]["DeliveryItemStatus"];
+            updated_at: string;
+            validation?: null | components["schemas"]["DeliveryValidationReport"];
+            worktree_id: string;
+        };
+        DeliveryBatch: {
+            /** Format: int32 */
+            concurrency_limit: number;
+            created_at: string;
+            id: string;
+            idempotency_key: string;
+            items: components["schemas"]["DeliveryBatchItem"][];
+            plan_id: string;
+            /** Format: int64 */
+            plan_revision: number;
+            rollout_policy: components["schemas"]["DeliveryRolloutPolicy"];
+            rollout_released: boolean;
+            snapshot: components["schemas"]["DeliveryPlanSnapshot"];
+            status: components["schemas"]["DeliveryBatchStatus"];
+            updated_at: string;
+        };
+        DeliveryBatchActionRequest: {
+            idempotency_key: string;
+        };
+        DeliveryBatchItem: {
+            approval_policy?: null | components["schemas"]["ProductApprovalPreference"];
+            attempts: components["schemas"]["DeliveryAttempt"][];
+            batch_id: string;
+            created_at: string;
+            current_attempt_id?: string | null;
+            group: components["schemas"]["DeliveryGroup"];
+            id: string;
+            origin_root: string;
+            parameters: {
+                [key: string]: string;
+            };
+            /** Format: int64 */
+            revision: number;
+            status: components["schemas"]["DeliveryItemStatus"];
+            target_branch: string;
+            updated_at: string;
+            workspace_id: string;
+            workspace_name: string;
+        };
+        /** @enum {string} */
+        DeliveryBatchStatus: "running" | "paused" | "awaiting_rollout" | "awaiting_review" | "completed";
+        DeliveryBatchesResponse: {
+            batches: components["schemas"]["DeliveryBatch"][];
+        };
+        DeliveryChangedFile: {
+            /** Format: int64 */
+            additions: number;
+            binary: boolean;
+            /** Format: int64 */
+            deletions: number;
+            path: string;
+            status: string;
+        };
+        DeliveryCheckResult: {
+            command: string;
+            /** Format: int64 */
+            duration_ms: number;
+            /** Format: int32 */
+            exit_code?: number | null;
+            failure_reason?: string | null;
+            stderr: string;
+            stdout: string;
+            truncated: boolean;
+        };
+        DeliveryCheckRule: {
+            command: string;
+            /** Format: int64 */
+            timeout_ms?: number;
+        };
+        DeliveryCompareResponse: {
+            left_batch_id: string;
+            right_batch_id: string;
+            rows: components["schemas"]["DeliveryCompareRow"][];
+        };
+        DeliveryCompareRow: {
+            left?: null | components["schemas"]["DeliveryBatchItem"];
+            right?: null | components["schemas"]["DeliveryBatchItem"];
+            workspace_id: string;
+            workspace_name: string;
+        };
+        /** @enum {string} */
+        DeliveryGroup: "pilot" | "rollout";
+        /** @enum {string} */
+        DeliveryItemStatus: "pending" | "waiting_pilot" | "dispatched" | "running" | "waiting_approval" | "validating" | "awaiting_review" | "validation_failed" | "failed" | "stopping" | "stopped" | "interrupted" | "needs_review" | "no_change" | "delivered" | "skipped";
+        DeliveryOriginChange: {
+            path: string;
+            staged: boolean;
+            unstaged: boolean;
+            untracked: boolean;
+        };
+        DeliveryPlan: {
+            artifacts: components["schemas"]["DeliveryArtifactRule"][];
+            checks: components["schemas"]["DeliveryCheckRule"][];
+            created_at: string;
+            id: string;
+            name: string;
+            repositories: components["schemas"]["DeliveryPlanRepositoryInput"][];
+            /** Format: int64 */
+            revision: number;
+            skill_refs: string[];
+            task: string;
+            updated_at: string;
+        };
+        DeliveryPlanInput: {
+            artifacts?: components["schemas"]["DeliveryArtifactRule"][];
+            checks?: components["schemas"]["DeliveryCheckRule"][];
+            /** Format: int64 */
+            expected_revision?: number | null;
+            name: string;
+            repositories?: components["schemas"]["DeliveryPlanRepositoryInput"][];
+            skill_refs?: string[];
+            task: string;
+        };
+        DeliveryPlanRepositoryInput: {
+            approval_policy?: null | components["schemas"]["ProductApprovalPreference"];
+            parameters?: {
+                [key: string]: string;
+            };
+            target_branch: string;
+            workspace_id: string;
+        };
+        DeliveryPlanSnapshot: {
+            plan: components["schemas"]["DeliveryPlan"];
+            resolved_skills: components["schemas"]["DeliveryResolvedSkill"][];
+            snapshot_digest: string;
+        };
+        DeliveryPlansResponse: {
+            plans: components["schemas"]["DeliveryPlan"][];
+        };
+        DeliveryPreview: {
+            checks?: components["schemas"]["DeliveryCheckResult"][];
+            conflict_files: string[];
+            created_at: string;
+            diff: string;
+            diff_truncated: boolean;
+            files: components["schemas"]["DeliveryChangedFile"][];
+            fingerprint: string;
+            id: string;
+            merge_blockers: components["schemas"]["DeliveryOriginChange"][];
+            origin_changes: components["schemas"]["DeliveryOriginChange"][];
+            source_tree: string;
+            target_commit: string;
+            worktree_head: string;
+            worktree_id: string;
+        };
+        DeliveryResolvedSkill: {
+            body: string;
+            content_hash: string;
+            name: string;
+            resources_json: string;
+            skill_ref: string;
+            source_label: string;
+            version: string;
+        };
+        /** @enum {string} */
+        DeliveryRolloutPolicy: "manual" | "automatic";
+        DeliveryValidationReport: {
+            artifacts: components["schemas"]["DeliveryArtifactResult"][];
+            attempt_id: string;
+            checks: components["schemas"]["DeliveryCheckResult"][];
+            failure_reasons: string[];
+            finished_at: string;
+            id: string;
+            no_change: boolean;
+            source_tree?: string;
+            started_at: string;
+            status: components["schemas"]["DeliveryValidationStatus"];
+            target_commit?: string;
+            worktree_head?: string;
+        };
+        /** @enum {string} */
+        DeliveryValidationStatus: "passed" | "failed" | "needs_review";
+        /**
+         * @description Workspace relationship exposed to the product UI for grouping isolated
+         *     execution workspaces under their originating project.
+         */
+        DeliveryWorkspaceBinding: {
+            origin_workspace_id: components["schemas"]["ProductWorkspaceId"];
+            status: components["schemas"]["DeliveryWorktreeStatus"];
+            workspace_id: components["schemas"]["ProductWorkspaceId"];
+        };
+        DeliveryWorktree: {
+            approval_policy?: null | components["schemas"]["ProductApprovalPreference"];
+            base_commit: string;
+            cleanup_status?: string | null;
+            created_at: string;
+            delivered_commit?: string | null;
+            id: string;
+            origin_root: string;
+            origin_workspace_id: string;
+            product_session_id: string;
+            recovery_reason?: string | null;
+            /** Format: int64 */
+            revision: number;
+            status: components["schemas"]["DeliveryWorktreeStatus"];
+            target_branch: string;
+            updated_at: string;
+            workspace_id: string;
+            workspace_name: string;
+            worktree_branch: string;
+            worktree_path: string;
+        };
+        DeliveryWorktreeDetail: {
+            agent_completed: boolean;
+            can_revalidate: boolean;
+            is_batch: boolean;
+            latest_preview?: null | components["schemas"]["DeliveryPreview"];
+            latest_validation?: null | components["schemas"]["DeliveryValidationReport"];
+            merge_approved: boolean;
+            worktree: components["schemas"]["DeliveryWorktree"];
+        };
+        /** @enum {string} */
+        DeliveryWorktreeStatus: "creating" | "cleaning" | "synchronizing" | "active" | "conflicted" | "awaiting_review" | "merge_approved" | "merging" | "delivered" | "needs_review" | "discarded" | "cleaned";
         /**
          * @description Whether semantic plan ambiguity may invoke the model evaluator.
          * @enum {string}
@@ -5615,6 +6258,7 @@ export interface components {
             status: "unavailable";
         };
         ProductWorkspacesResponse: {
+            delivery_workspaces?: components["schemas"]["DeliveryWorkspaceBinding"][];
             workspaces: components["schemas"]["ProductWorkspace"][];
         };
         /**
@@ -5796,6 +6440,10 @@ export interface components {
          */
         ReorderProductMessagesRequest: {
             ordered_ids: components["schemas"]["ProductControlId"][];
+        };
+        RetryDeliveryItemsRequest: {
+            idempotency_key: string;
+            item_ids: string[];
         };
         RetrySubtaskRequest: {
             /** @description Required client key, 1..=114 bytes including only the client-supplied portion. */
@@ -7983,6 +8631,586 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentRole"];
+                };
+            };
+        };
+    };
+    list_delivery_batches: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delivery batches, newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryBatchesResponse"];
+                };
+            };
+        };
+    };
+    create_delivery_batch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateDeliveryBatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Idempotent replay */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryBatch"];
+                };
+            };
+            /** @description Created immutable batch and real isolated sessions */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryBatch"];
+                };
+            };
+        };
+    };
+    compare_delivery_batches: {
+        parameters: {
+            query: {
+                left: string;
+                right: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Repository-aligned batch comparison */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryCompareResponse"];
+                };
+            };
+        };
+    };
+    get_delivery_batch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delivery batch with all attempts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryBatch"];
+                };
+            };
+        };
+    };
+    export_delivery_batch: {
+        parameters: {
+            query?: {
+                format?: string;
+            };
+            header?: never;
+            path: {
+                batch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Self-contained offline HTML or structured JSON */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": unknown;
+                };
+            };
+        };
+    };
+    pause_delivery_batch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeliveryBatchActionRequest"];
+            };
+        };
+        responses: {
+            /** @description Paused new dispatch; running work is unchanged */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryBatch"];
+                };
+            };
+        };
+    };
+    release_delivery_rollout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeliveryBatchActionRequest"];
+            };
+        };
+        responses: {
+            /** @description Released rollout after every pilot passed acceptance */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryBatch"];
+                };
+            };
+        };
+    };
+    resume_delivery_batch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeliveryBatchActionRequest"];
+            };
+        };
+        responses: {
+            /** @description Resumed dispatch */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryBatch"];
+                };
+            };
+        };
+    };
+    retry_delivery_items: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetryDeliveryItemsRequest"];
+            };
+        };
+        responses: {
+            /** @description Idempotent replay */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryBatch"];
+                };
+            };
+            /** @description Created preserved retry attempts */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryBatch"];
+                };
+            };
+        };
+    };
+    stop_delivery_item: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeliveryBatchActionRequest"];
+            };
+        };
+        responses: {
+            /** @description Stopped one repository without deleting evidence */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryBatchItem"];
+                };
+            };
+        };
+    };
+    list_delivery_plans: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Reusable local delivery plans */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryPlansResponse"];
+                };
+            };
+        };
+    };
+    create_delivery_plan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeliveryPlanInput"];
+            };
+        };
+        responses: {
+            /** @description Created delivery plan */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryPlan"];
+                };
+            };
+        };
+    };
+    get_delivery_plan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                plan_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delivery plan */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryPlan"];
+                };
+            };
+        };
+    };
+    update_delivery_plan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                plan_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeliveryPlanInput"];
+            };
+        };
+        responses: {
+            /** @description Updated plan; existing batches are unchanged */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryPlan"];
+                };
+            };
+        };
+    };
+    get_delivery_worktree: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worktree_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Worktree detail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryWorktreeDetail"];
+                };
+            };
+        };
+    };
+    cleanup_delivery_worktree: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worktree_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CleanupDeliveryWorktreeRequest"];
+            };
+        };
+        responses: {
+            /** @description Removed delivered execution files and retained history */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryWorktreeDetail"];
+                };
+            };
+        };
+    };
+    discard_delivery_worktree: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worktree_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CleanupDeliveryWorktreeRequest"];
+            };
+        };
+        responses: {
+            /** @description Explicitly discarded unmerged work and retained evidence */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryWorktreeDetail"];
+                };
+            };
+        };
+    };
+    merge_delivery_worktree: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worktree_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveDeliveryMergeRequest"];
+            };
+        };
+        responses: {
+            /** @description Approved preview and reconciled target publication */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryWorktreeDetail"];
+                };
+            };
+        };
+    };
+    create_delivery_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worktree_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateDeliveryPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Captured content-bound preview and real checks */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryPreview"];
+                };
+            };
+        };
+    };
+    get_delivery_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worktree_id: string;
+                preview_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Immutable historical preview */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryPreview"];
+                };
+            };
+        };
+    };
+    recover_delivery_worktree: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worktree_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeliveryBatchActionRequest"];
+            };
+        };
+        responses: {
+            /** @description Reconciled durable intent, Git and origin evidence */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryWorktreeDetail"];
+                };
+            };
+        };
+    };
+    revalidate_delivery_worktree: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worktree_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeliveryBatchActionRequest"];
+            };
+        };
+        responses: {
+            /** @description Revalidated current disk state without rerunning the Agent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryWorktreeDetail"];
+                };
+            };
+        };
+    };
+    synchronize_delivery_worktree: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                worktree_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeliveryBatchActionRequest"];
+            };
+        };
+        responses: {
+            /** @description Synchronized target into the isolated worktree */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryWorktreeDetail"];
                 };
             };
         };
@@ -11637,6 +12865,28 @@ export interface operations {
             };
         };
     };
+    get_session_delivery_worktree: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Session worktree detail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryWorktreeDetail"];
+                };
+            };
+        };
+    };
     get_session_diff: {
         parameters: {
             query?: {
@@ -14409,6 +15659,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    create_isolated_session: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateIsolatedSessionRequest"];
+            };
+        };
+        responses: {
+            /** @description Idempotent replay */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryWorktree"];
+                };
+            };
+            /** @description Created isolated session and worktree */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryWorktree"];
                 };
             };
         };

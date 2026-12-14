@@ -1998,6 +1998,8 @@ pub struct UpdateProductPreferencesRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ProductWorkspacesResponse {
     pub workspaces: Vec<ProductWorkspace>,
+    #[serde(default)]
+    pub delivery_workspaces: Vec<DeliveryWorkspaceBinding>,
 }
 
 pub const DEFAULT_PRODUCT_SESSION_PAGE_LIMIT: usize = 50;

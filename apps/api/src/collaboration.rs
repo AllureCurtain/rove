@@ -991,7 +991,7 @@ async fn stop_task_internal(state: &ApiState, task: &Subtask) -> Result<Subtask,
     Ok(task)
 }
 
-async fn request_job_cancel(state: &ApiState, job_id: &JobId) {
+pub(crate) async fn request_job_cancel(state: &ApiState, job_id: &JobId) {
     let record = state.inner.jobs.read().await.get(job_id).cloned();
     if let Some(record) = record {
         let status = record.status.lock().await.clone();

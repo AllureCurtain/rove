@@ -470,6 +470,13 @@ pub(crate) async fn product_session_execution_config(
         &provider_selector,
     )
     .await?;
+    if let Some(delivery) = state.inner.delivery.as_ref()
+        && let Some(link) = delivery
+            .get_worktree_by_workspace(product_workspace.id.to_string())
+            .await?
+    {
+        product::delivery::ensure_worktree_authority(state, &link).await?;
+    }
     if trust.state == ProjectActivationState::Revoked {
         return Err(ApiError::conflict_with_code(
             ProductErrorCode::ProjectTrustRequired.as_str(),

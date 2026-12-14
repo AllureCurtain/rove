@@ -150,6 +150,7 @@ struct ApiStateInner {
     /// Direct SQLite collaboration control store. Canonical events remain in
     /// the child product sessions and their runtime StateStores.
     collaboration: Option<Arc<rove_product_store::CollaborationStore>>,
+    delivery: Option<Arc<rove_product_store::DeliveryStore>>,
     /// Product-local workbench controls and versioned Canvas artifacts share the
     /// pinned product.sqlite, never a request-selected database.
     workbench_control: Option<Arc<rove_product_store::WorkbenchControlStore>>,
@@ -159,6 +160,8 @@ struct ApiStateInner {
     /// evict an entry, which only repeats an idempotent recovery pass.
     knowledge_recovery: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<()>>>>,
     collaboration_actions: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
+    delivery_actions: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
+    delivery_validations: Mutex<HashMap<String, CancellationToken>>,
     /// Session-scoped attachment payloads, a sibling of `product.sqlite` under
     /// the same pinned user-data root and therefore never inside a workspace.
     attachment_storage: product::attachments::AttachmentStorage,
@@ -223,6 +226,20 @@ impl ProductRuntimeStateResolver for ApiProductRuntimeStateResolver {
         let workspace = match product_workspace.kind {
             ProductWorkspaceKind::Folder => {
                 Workspace::open_folder(&product_workspace.canonical_root)
+            }
+            ProductWorkspaceKind::Repo
+                if product::delivery::is_removed_checkout(
+                    &self.config,
+                    &product_workspace.canonical_root,
+                ) =>
+            {
+                Ok(Workspace {
+                    root: product_workspace.canonical_root.clone(),
+                    kind: rove_foundation::root::WorkspaceKind::Repo,
+                    state_dir: self
+                        .config
+                        .state_dir_for_workspace_discovery(&product_workspace.canonical_root),
+                })
             }
             ProductWorkspaceKind::Repo => Workspace::open_repo(&product_workspace.canonical_root),
         }
@@ -476,6 +493,33 @@ fn router_composed(state: ApiState) -> Router {
         .routes(routes!(product::artifacts::download_artifact))
         .routes(routes!(product::artifacts::preview_artifact))
         .routes(routes!(product::diff::get_session_diff))
+        .routes(routes!(product::delivery::list_delivery_plans))
+        .routes(routes!(product::delivery::create_delivery_plan))
+        .routes(routes!(product::delivery::get_delivery_plan))
+        .routes(routes!(product::delivery::update_delivery_plan))
+        .routes(routes!(product::delivery::create_isolated_session))
+        .routes(routes!(product::delivery::get_session_delivery_worktree))
+        .routes(routes!(product::delivery::get_delivery_worktree))
+        .routes(routes!(product::delivery::get_delivery_preview))
+        .routes(routes!(product::delivery::create_delivery_preview))
+        .routes(routes!(product::delivery::synchronize_delivery_worktree))
+        .routes(routes!(product::delivery::merge_delivery_worktree))
+        .routes(routes!(product::delivery::recover_delivery_worktree))
+        .routes(routes!(
+            product::delivery_batches::revalidate_delivery_worktree
+        ))
+        .routes(routes!(product::delivery::cleanup_delivery_worktree))
+        .routes(routes!(product::delivery::discard_delivery_worktree))
+        .routes(routes!(product::delivery_batches::list_delivery_batches))
+        .routes(routes!(product::delivery_batches::create_delivery_batch))
+        .routes(routes!(product::delivery_batches::compare_delivery_batches))
+        .routes(routes!(product::delivery_batches::get_delivery_batch))
+        .routes(routes!(product::delivery_batches::pause_delivery_batch))
+        .routes(routes!(product::delivery_batches::resume_delivery_batch))
+        .routes(routes!(product::delivery_batches::release_delivery_rollout))
+        .routes(routes!(product::delivery_batches::retry_delivery_items))
+        .routes(routes!(product::delivery_batches::stop_delivery_item))
+        .routes(routes!(product::delivery_batches::export_delivery_batch))
         .routes(routes!(product::revert::revert_product_mutation))
         .routes(routes!(
             product::authorizations::list_product_session_authorizations

@@ -97,6 +97,7 @@ pub(crate) async fn start_job_supervisor(state: ApiState, launch: JobLaunch) {
         .await
         .insert(record.job_id, Arc::clone(&record));
     crate::collaboration::on_job_started(&state, &record).await;
+    product::delivery_batches::on_job_started(&state, &record).await;
     let handle = state.inner.supervisors.spawn(async move {
         let _completion_guard = JobCompletionGuard::new(completion);
         let outcome = AssertUnwindSafe(run_job_supervisor(
@@ -291,6 +292,8 @@ pub(crate) async fn run_job_supervisor(
     };
 
     crate::collaboration::on_job_finished(&state, &record, &public_terminal, runtime_durable).await;
+    product::delivery_batches::on_job_finished(&state, &record, &public_terminal, runtime_durable)
+        .await;
     if let Err(error) = product::knowledge::reconcile_knowledge_terminal(&record).await {
         tracing::warn!(
             job_id = %record.job_id,
@@ -1060,6 +1063,7 @@ pub(crate) async fn recover_job_supervisor_panic(
         tracing::warn!(job_id = %record.job_id, "product turn recovery panicked");
     }
     crate::collaboration::on_job_finished(state, record, &terminal, false).await;
+    product::delivery_batches::on_job_finished(state, record, &terminal, false).await;
     if let Err(error) = product::knowledge::reconcile_knowledge_terminal(record).await {
         tracing::warn!(
             job_id = %record.job_id,

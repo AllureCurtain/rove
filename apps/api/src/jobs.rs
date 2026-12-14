@@ -697,7 +697,8 @@ pub(crate) async fn prepare_job_launch(
 ) -> Result<JobLaunch, ApiError> {
     match req.product_session_id.as_ref() {
         Some(product_session_id) => {
-            let approval_policy = resolve_product_job_approval_policy(state).await?;
+            let approval_policy =
+                resolve_product_job_approval_policy(state, product_session_id).await?;
             prepare_product_job_launch(state, req, product_session_id, approval_policy).await
         }
         None => {
@@ -709,7 +710,20 @@ pub(crate) async fn prepare_job_launch(
 
 pub(crate) async fn resolve_product_job_approval_policy(
     state: &ApiState,
+    product_session_id: &ProductSessionId,
 ) -> Result<ApprovalPolicy, ApiError> {
+    if let Some(delivery) = state.inner.delivery.as_ref()
+        && let Some(worktree) = delivery
+            .get_worktree_by_session(product_session_id.to_string())
+            .await?
+        && let Some(preference) = worktree.approval_policy
+    {
+        return Ok(match preference {
+            ProductApprovalPreference::Ask => ApprovalPolicy::Ask,
+            ProductApprovalPreference::Auto => ApprovalPolicy::Auto,
+            ProductApprovalPreference::Never => ApprovalPolicy::Never,
+        });
+    }
     let store = state.product_store()?;
     let preference = store.get_preferences().await?.default_approval_policy;
     Ok(match preference {

@@ -343,7 +343,7 @@ fn blocked_workspace_reason(state: &ApiState, workspace: &ProductWorkspace) -> O
     }
 }
 
-fn ensure_workspace_skill_trust(
+pub(crate) fn ensure_workspace_skill_trust(
     state: &ApiState,
     workspace: &ProductWorkspace,
 ) -> Result<(), ApiError> {

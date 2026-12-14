@@ -78,6 +78,16 @@ Clients should branch on `code` and never parse the `error` text.
 - Side-effecting creates (send message, fork, migrate, etc.) carry `idempotency_key`; retries return the same result.
 - `POST /jobs` allows only one active turn per product session.
 
+## Isolated Git sessions and delivery batches
+
+- `POST /product/workspaces/{workspace_id}/isolated-sessions` takes a local target branch, an idempotency key and optional title and approval policy. The host registers a separate workspace and product session. `GET /product/workspaces` includes `delivery_workspaces` with the origin and status of each managed checkout.
+- Read the current worktree and its latest evidence at `GET /product/sessions/{session_id}/delivery-worktree` or `GET /product/delivery-worktrees/{worktree_id}`. `is_batch` identifies a managed attempt and `can_revalidate` allows a completed attempt to be checked even after an interrupted first validation. Under the latter path, `POST /preview` captures the Git content and optional checks. `GET /previews/{preview_id}` retrieves an immutable review.
+- `POST /synchronize` updates the isolated branch from the local target. `POST /merge` requires the latest `preview_id` and `preview_fingerprint`, a synchronized target and passing checks. A batch also requires a successful, durable agent completion and validation against the same files. Review a new preview after the target or files change.
+- `POST /recover` reconciles an approved merge with the recorded Git evidence. `POST /cleanup` removes a delivered checkout. `POST /discard` requires `acknowledge_unmerged_changes` for unmerged work. Both preserve historical evidence and session transcripts.
+- `GET` and `POST /product/delivery-plans` list and create plans. `GET` and `PUT /product/delivery-plans/{plan_id}` read and revise them. `POST /product/delivery-batches` freezes the requested revision, selected repositories, parameters and Skills. Use `GET /product/delivery-batches` or `GET /product/delivery-batches/{batch_id}` to inspect progress.
+- Batch actions use `POST /product/delivery-batches/{batch_id}/{pause|resume|release|retry}`. Pause suspends new dispatch. Batches without pilots start immediately. With pilots, each rollout dispatch requires manual or automatic release and every pilot's current status must be `awaiting_review`, `no_change` or `delivered`. `POST /product/delivery-items/{item_id}/stop` requests cancellation of one item. Retry preserves earlier attempts and creates a separate session. `POST /product/delivery-worktrees/{worktree_id}/revalidate` checks the files again after a successful run. Interrupted validation requires an explicit revalidation request.
+- Use `GET /product/delivery-batches/compare?left=…&right=…` for a repository comparison and `GET /product/delivery-batches/{batch_id}/export?format=html` or `format=json` for offline evidence.
+
 ## Streaming (SSE)
 
 - `GET /jobs/{job_id}/events`: replays persisted events first, then streams live events; replay still works after a server restart.
