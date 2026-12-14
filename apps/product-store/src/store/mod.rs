@@ -11,6 +11,7 @@ mod schema;
 mod search;
 mod validation;
 
+pub(crate) use repository::insert_delivery_retry_session;
 pub use search::bounded_snippet;
 pub use validation::canonical_workspace_key;
 
@@ -119,6 +120,21 @@ impl ProductStore for SqliteProductStore {
 
     async fn list_workspaces(&self) -> Result<Vec<ProductWorkspace>, ProductStoreError> {
         self.blocking(|repository| repository.list_workspaces())
+            .await
+    }
+
+    async fn list_delivery_workspace_bindings(
+        &self,
+    ) -> Result<Vec<crate::DeliveryWorkspaceBinding>, ProductStoreError> {
+        self.blocking(|repository| repository.list_delivery_workspace_bindings())
+            .await
+    }
+
+    async fn create_isolated_session(
+        &self,
+        request: crate::NewIsolatedSession,
+    ) -> Result<crate::DeliveryWorktree, ProductStoreError> {
+        self.blocking(move |repository| repository.create_isolated_session(request))
             .await
     }
 

@@ -1,3 +1,5 @@
+//! ProductStore schema, migrations and database connections.
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -6,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::{ProductErrorCode, ProductStoreError};
 
-const CURRENT_SCHEMA_VERSION: i64 = 30;
+const CURRENT_SCHEMA_VERSION: i64 = 31;
 const MAX_BUSY_TIMEOUT_MS: u64 = 120_000;
 
 const MIGRATION_001: &str = r#"
@@ -1101,6 +1103,7 @@ fn apply_migrations(
     apply_migration_028(connection)?;
     apply_migration_029(connection)?;
     apply_migration_030(connection)?;
+    apply_migration_031(connection)?;
     Ok(())
 }
 
@@ -2228,6 +2231,212 @@ fn apply_migration_030(connection: &mut Connection) -> Result<(), ProductStoreEr
                 "skill_snapshot_call_loads",
                 super::repository::now_rfc3339()
             ],
+        )
+        .map_err(|_| database_error(true))?;
+    transaction.commit().map_err(|_| database_error(true))?;
+    Ok(())
+}
+
+/// Durable local-delivery control records. Canonical runtime events remain in
+/// their product/runtime stores; these tables contain bounded plan snapshots,
+/// delivery state, evidence, and idempotency facts only.
+const MIGRATION_031: &str = r#"
+CREATE TABLE IF NOT EXISTS product_delivery_plans (
+    plan_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    plan_json TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK(revision >= 1),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_product_delivery_plans_list
+    ON product_delivery_plans(updated_at DESC, plan_id ASC);
+
+CREATE TABLE IF NOT EXISTS product_delivery_worktrees (
+    worktree_id TEXT PRIMARY KEY,
+    origin_workspace_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL UNIQUE,
+    product_session_id TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL CHECK(status IN (
+        'creating', 'cleaning', 'synchronizing', 'active', 'conflicted', 'awaiting_review', 'merge_approved',
+        'merging', 'delivered', 'needs_review', 'discarded', 'cleaned'
+    )),
+    worktree_json TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK(revision >= 1),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_product_delivery_worktrees_list
+    ON product_delivery_worktrees(updated_at DESC, worktree_id ASC);
+CREATE INDEX IF NOT EXISTS idx_product_delivery_worktrees_origin
+    ON product_delivery_worktrees(origin_workspace_id, status);
+
+CREATE TABLE IF NOT EXISTS product_delivery_previews (
+    preview_id TEXT PRIMARY KEY,
+    worktree_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    preview_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(worktree_id) REFERENCES product_delivery_worktrees(worktree_id)
+        ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_product_delivery_previews_worktree
+    ON product_delivery_previews(worktree_id);
+CREATE INDEX IF NOT EXISTS idx_product_delivery_previews_capture
+    ON product_delivery_previews(worktree_id, fingerprint);
+
+CREATE TABLE IF NOT EXISTS product_delivery_batches (
+    batch_id TEXT PRIMARY KEY,
+    plan_id TEXT NOT NULL,
+    plan_revision INTEGER NOT NULL CHECK(plan_revision >= 1),
+    snapshot_json TEXT NOT NULL,
+    concurrency_limit INTEGER NOT NULL CHECK(concurrency_limit > 0),
+    rollout_policy TEXT NOT NULL CHECK(rollout_policy IN ('manual', 'automatic')),
+    rollout_released INTEGER NOT NULL CHECK(rollout_released IN (0, 1)),
+    status TEXT NOT NULL CHECK(status IN (
+        'running', 'paused', 'awaiting_rollout', 'awaiting_review', 'completed'
+    )),
+    idempotency_key TEXT NOT NULL UNIQUE,
+    request_digest TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(plan_id) REFERENCES product_delivery_plans(plan_id)
+);
+CREATE INDEX IF NOT EXISTS idx_product_delivery_batches_list
+    ON product_delivery_batches(created_at DESC, batch_id DESC);
+CREATE INDEX IF NOT EXISTS idx_product_delivery_batches_active
+    ON product_delivery_batches(status, updated_at DESC, batch_id ASC);
+
+CREATE TABLE IF NOT EXISTS product_delivery_batch_items (
+    item_id TEXT PRIMARY KEY,
+    batch_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    workspace_name TEXT NOT NULL,
+    origin_root TEXT NOT NULL,
+    delivery_group TEXT NOT NULL CHECK(delivery_group IN ('pilot', 'rollout')),
+    target_branch TEXT NOT NULL,
+    parameters_json TEXT NOT NULL,
+    approval_policy_json TEXT,
+    status TEXT NOT NULL CHECK(status IN (
+        'pending', 'waiting_pilot', 'dispatched', 'running', 'waiting_approval',
+        'validating', 'awaiting_review', 'validation_failed', 'failed', 'stopping',
+        'stopped', 'interrupted', 'needs_review', 'no_change', 'delivered', 'skipped'
+    )),
+    current_attempt_id TEXT,
+    revision INTEGER NOT NULL CHECK(revision >= 1),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(batch_id) REFERENCES product_delivery_batches(batch_id)
+        ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_product_delivery_items_batch
+    ON product_delivery_batch_items(batch_id, created_at ASC, item_id ASC);
+CREATE INDEX IF NOT EXISTS idx_product_delivery_items_claim
+    ON product_delivery_batch_items(batch_id, status, delivery_group, created_at, item_id);
+CREATE INDEX IF NOT EXISTS idx_product_delivery_items_attempt
+    ON product_delivery_batch_items(current_attempt_id);
+
+CREATE TABLE IF NOT EXISTS product_delivery_attempts (
+    attempt_id TEXT PRIMARY KEY,
+    item_id TEXT NOT NULL,
+    attempt_no INTEGER NOT NULL CHECK(attempt_no >= 1),
+    product_session_id TEXT NOT NULL,
+    worktree_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN (
+        'pending', 'waiting_pilot', 'dispatched', 'running', 'waiting_approval',
+        'validating', 'awaiting_review', 'validation_failed', 'failed', 'stopping',
+        'stopped', 'interrupted', 'needs_review', 'no_change', 'delivered', 'skipped'
+    )),
+    plan_snapshot_json TEXT NOT NULL,
+    artifact_baseline_json TEXT NOT NULL,
+    job_id TEXT,
+    run_id TEXT,
+    agent_completed_at TEXT,
+    preview_id TEXT,
+    delivered_commit TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    idempotency_key TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(item_id, attempt_no),
+    UNIQUE(item_id, idempotency_key),
+    FOREIGN KEY(item_id) REFERENCES product_delivery_batch_items(item_id)
+        ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_product_delivery_attempts_item
+    ON product_delivery_attempts(item_id, attempt_no ASC);
+CREATE INDEX IF NOT EXISTS idx_product_delivery_attempts_session
+    ON product_delivery_attempts(product_session_id, attempt_no DESC);
+CREATE INDEX IF NOT EXISTS idx_product_delivery_attempts_job
+    ON product_delivery_attempts(job_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_product_delivery_attempts_run
+    ON product_delivery_attempts(run_id) WHERE run_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_product_delivery_attempts_preview
+    ON product_delivery_attempts(worktree_id, preview_id);
+
+CREATE TABLE IF NOT EXISTS product_delivery_validations (
+    validation_id TEXT PRIMARY KEY,
+    attempt_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('passed', 'failed', 'needs_review')),
+    report_json TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    FOREIGN KEY(attempt_id) REFERENCES product_delivery_attempts(attempt_id)
+        ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_product_delivery_validations_attempt
+    ON product_delivery_validations(attempt_id);
+
+CREATE TABLE IF NOT EXISTS product_delivery_merge_intents (
+    intent_id TEXT PRIMARY KEY,
+    worktree_id TEXT NOT NULL,
+    preview_id TEXT NOT NULL,
+    preview_fingerprint TEXT NOT NULL,
+    attempt_id TEXT,
+    target_json TEXT NOT NULL,
+    source_json TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN (
+        'merging', 'commit_recorded', 'finished', 'needs_review'
+    )),
+    delivered_commit TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    finished_at TEXT,
+    FOREIGN KEY(worktree_id) REFERENCES product_delivery_worktrees(worktree_id)
+        ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_product_delivery_one_active_merge
+    ON product_delivery_merge_intents(worktree_id)
+    WHERE status IN ('merging', 'commit_recorded');
+CREATE INDEX IF NOT EXISTS idx_product_delivery_merge_worktree
+    ON product_delivery_merge_intents(worktree_id);
+
+CREATE TABLE IF NOT EXISTS product_delivery_operations (
+    scope TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    request_digest TEXT NOT NULL,
+    response_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(scope, idempotency_key)
+);
+"#;
+
+fn apply_migration_031(connection: &mut Connection) -> Result<(), ProductStoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| database_error(true))?;
+    if migration_is_applied(&transaction, 31)? {
+        transaction.commit().map_err(|_| database_error(true))?;
+        return Ok(());
+    }
+    transaction
+        .execute_batch(MIGRATION_031)
+        .map_err(|_| database_error(true))?;
+    transaction
+        .execute(
+            "INSERT INTO product_schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
+            params![31, "local_delivery", super::repository::now_rfc3339()],
         )
         .map_err(|_| database_error(true))?;
     transaction.commit().map_err(|_| database_error(true))?;

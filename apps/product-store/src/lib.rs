@@ -13,6 +13,11 @@ mod canvas_store;
 mod collaboration;
 mod contracts;
 pub mod cursor;
+mod delivery;
+pub mod delivery_export;
+pub mod delivery_git;
+mod delivery_store;
+pub mod delivery_validation;
 mod memory_procedures;
 pub mod ownership;
 pub mod pricing;
@@ -31,6 +36,8 @@ pub use cursor::{
     ProductCursorError, ProductMessageSearchCursor, ProductSearchCursor, ProductSessionCursor,
     ProductTraceCursorPosition, SESSION_RANK_ARCHIVED, SESSION_RANK_LIVE,
 };
+pub use delivery::*;
+pub use delivery_store::*;
 pub use memory_procedures::*;
 pub use workbench::*;
 pub use workbench_control::WorkbenchControlStore;

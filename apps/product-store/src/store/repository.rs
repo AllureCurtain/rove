@@ -1,3 +1,5 @@
+//! Product catalog transactions and persisted session operations.
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -10,11 +12,13 @@ use rove_review::{
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::de::DeserializeOwned;
 
+use crate::delivery_store;
 use crate::{
     ClaimedTaskFire, CommitProductRunBinding, CreateProductControlRequest,
     CreateProductForkRequest, CreateProductMessageAnnotationRequest, CreateProductMessageRequest,
     CreateProductProviderProfileRequest, CreateProductReviewRecord, CreateProductSessionRequest,
     CreateProductWorkspaceRequest, CreateScheduledTaskRequest, DEFAULT_PRODUCT_MAX_STEPS,
+    DeliveryWorkspaceBinding, DeliveryWorktree, DeliveryWorktreeStatus,
     M1BrowserMigrationPreflight, M1BrowserMigrationResponse, M1MigrationDisposition,
     M1MigrationIssue, M1MigrationIssueCode, M1PreferencesBaseline, M1ProviderProfileIdMapping,
     M1SessionIdMapping, M1WorkspaceIdMapping, MAX_PENDING_MESSAGES_PER_SESSION,
@@ -22,7 +26,7 @@ use crate::{
     MAX_PRODUCT_ANNOTATION_QUOTE_BYTES, MAX_PRODUCT_ANNOTATIONS_PER_SESSION,
     MAX_PRODUCT_EVENT_PAGE, MAX_PRODUCT_EVENTS_RETAINED, MAX_PRODUCT_FORK_INHERITED_RUNS,
     MAX_PRODUCT_MAX_STEPS, MAX_PRODUCT_MESSAGE_PAGE_LIMIT, MAX_PRODUCT_PROVIDER_PROFILES,
-    MAX_PRODUCT_SESSIONS, MAX_PRODUCT_TEXT_BYTES, MAX_PRODUCT_WORKSPACES,
+    MAX_PRODUCT_SESSIONS, MAX_PRODUCT_TEXT_BYTES, MAX_PRODUCT_WORKSPACES, NewIsolatedSession,
     PreparedM1BrowserMigration, ProductApprovalPreference, ProductControl, ProductControlId,
     ProductControlKind, ProductControlStatus, ProductErrorCode, ProductEvent, ProductEventKind,
     ProductEventPage, ProductFollowupTurnClaim, ProductFork, ProductForkContext, ProductForkId,
@@ -186,18 +190,7 @@ impl ProductRepository {
 
             if safely_requeue {
                 let control_id = control_id.as_ref().expect("checked above");
-                transaction
-                    .execute(
-                        r#"
-                        UPDATE product_session_controls
-                        SET status = 'pending', run_id = NULL, applied_at = NULL,
-                            abandoned_reason = NULL
-                        WHERE product_session_id = ?1 AND control_id = ?2
-                          AND status = 'accepted' AND run_id IS NULL
-                        "#,
-                        params![session_id.to_string(), control_id.to_string()],
-                    )
-                    .map_err(storage_error)?;
+                requeue_unreserved_followup(&transaction, &session_id, control_id)?;
                 // A recovered session is a real transition (`running` -> `idle`
                 // or `needs_attention`), so it reaches the directory stream and
                 // a reconnecting client learns that the interrupted turn ended.
@@ -265,6 +258,118 @@ impl ProductRepository {
         Ok(workspaces)
     }
 
+    pub(super) fn list_delivery_workspace_bindings(
+        &self,
+    ) -> Result<Vec<DeliveryWorkspaceBinding>, ProductStoreError> {
+        let connection = self.database.connect()?;
+        let mut query = connection
+            .prepare(
+                "SELECT d.workspace_id, d.origin_workspace_id, d.status
+             FROM product_delivery_worktrees d
+             JOIN product_workspaces w ON w.workspace_id = d.workspace_id
+             ORDER BY d.workspace_id",
+            )
+            .map_err(storage_error)?;
+        let rows = query
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(storage_error)?;
+        rows.map(|row| {
+            let (workspace, origin, status) = row.map_err(storage_error)?;
+            Ok(DeliveryWorkspaceBinding {
+                workspace_id: parse_product_id(&workspace, "execution workspace id")?,
+                origin_workspace_id: parse_product_id(&origin, "origin workspace id")?,
+                status: DeliveryWorktreeStatus::parse(&status)?,
+            })
+        })
+        .collect()
+    }
+
+    /// Publish the execution workspace, first session and immutable Git identity
+    /// together. The host activates it after checking its own trust and config.
+    pub(super) fn create_isolated_session(
+        &self,
+        request: NewIsolatedSession,
+    ) -> Result<DeliveryWorktree, ProductStoreError> {
+        let now = now_rfc3339();
+        let mut connection = self.database.connect()?;
+        let tx = immediate_transaction(&mut connection)?;
+        if let Some(existing) = delivery_store::read_worktree(&tx, &request.worktree_id)? {
+            if existing.origin_workspace_id != request.origin_workspace_id.to_string()
+                || existing.target_branch != request.target_branch
+                || existing.worktree_branch != request.worktree_branch
+                || existing.base_commit != request.base_commit
+                || existing.approval_policy != request.approval_policy
+                || Path::new(&existing.worktree_path) != request.checkout
+            {
+                return Err(crate::delivery_conflict(
+                    "isolated session identity changed",
+                ));
+            }
+            return Ok(existing);
+        }
+        let origin = get_workspace(&tx, &request.origin_workspace_id)?;
+        let nested: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM product_delivery_worktrees WHERE workspace_id=?1)",
+                [origin.id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)?;
+        if nested || origin.kind != ProductWorkspaceKind::Repo {
+            return Err(invalid(
+                "isolated sessions require an original Git workspace",
+            ));
+        }
+        crate::validate_branch(&request.target_branch)?;
+        crate::validate_branch(&request.worktree_branch)?;
+        let title = validate_title(request.title.as_deref().or(Some(&origin.display_name)))?;
+        let workspace = validate_workspace(
+            &request.checkout,
+            ProductWorkspaceKind::Repo,
+            Some(&origin.display_name),
+            false,
+            &now,
+        )?;
+        if Path::new(&workspace.canonical_root_text) != request.checkout
+            || find_workspace_by_key(&tx, &workspace.canonical_key)?.is_some()
+        {
+            return Err(crate::delivery_conflict(
+                "isolated workspace root is already in use or changed",
+            ));
+        }
+        let execution = insert_product_workspace(&tx, &workspace, &now)?;
+        let session = insert_product_session(&tx, &execution.id, &title, None)?;
+        let record = DeliveryWorktree {
+            id: request.worktree_id,
+            origin_workspace_id: origin.id.to_string(),
+            workspace_id: execution.id.to_string(),
+            workspace_name: origin.display_name,
+            product_session_id: session.id.to_string(),
+            origin_root: super::schema::path_to_utf8(&origin.canonical_root)?.to_owned(),
+            worktree_path: workspace.canonical_root_text,
+            target_branch: request.target_branch,
+            base_commit: request.base_commit,
+            worktree_branch: request.worktree_branch,
+            status: DeliveryWorktreeStatus::Creating,
+            approval_policy: request.approval_policy,
+            delivered_commit: None,
+            cleanup_status: None,
+            recovery_reason: None,
+            revision: 1,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        delivery_store::insert_worktree(&tx, &record)?;
+        tx.commit().map_err(storage_error)?;
+        Ok(record)
+    }
+
     pub(super) fn get_workspace(
         &self,
         workspace_id: &ProductWorkspaceId,
@@ -319,41 +424,7 @@ impl ProductRepository {
             return Ok(updated);
         }
 
-        enforce_table_limit(
-            &transaction,
-            "product_workspaces",
-            MAX_PRODUCT_WORKSPACES,
-            "workspace limit reached",
-        )?;
-        let workspace_id = ProductWorkspaceId::new();
-        transaction
-            .execute(
-                r#"
-                INSERT INTO product_workspaces(
-                    workspace_id, canonical_root, canonical_key, kind, display_name,
-                    pinned, last_opened_at, created_at, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
-                "#,
-                params![
-                    workspace_id.to_string(),
-                    workspace.canonical_root_text,
-                    workspace.canonical_key,
-                    workspace_kind_to_db(workspace.kind),
-                    workspace.display_name,
-                    bool_to_i64(workspace.pinned),
-                    workspace.last_opened_at,
-                    now,
-                ],
-            )
-            .map_err(storage_error)?;
-        let created = get_workspace(&transaction, &workspace_id)?;
-        record_product_event(
-            &transaction,
-            ProductEventKind::WorkspaceCreated,
-            None,
-            Some(&created.id),
-            None,
-        )?;
+        let created = insert_product_workspace(&transaction, &workspace, &now)?;
         transaction.commit().map_err(storage_error)?;
         Ok(created)
     }
@@ -365,6 +436,20 @@ impl ProductRepository {
         let mut connection = self.database.connect()?;
         let transaction = immediate_transaction(&mut connection)?;
         require_workspace(&transaction, workspace_id)?;
+        let managed: bool = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM product_delivery_worktrees
+             WHERE (workspace_id=?1 OR origin_workspace_id=?1)
+               AND status NOT IN ('cleaned','discarded'))",
+                [workspace_id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)?;
+        if managed {
+            return Err(crate::delivery_conflict(
+                "clean up or discard managed worktrees before deleting the workspace",
+            ));
+        }
         let active_claims: i64 = transaction
             .query_row(
                 r#"
@@ -504,51 +589,8 @@ impl ProductRepository {
         let title = validate_title(request.title.as_deref())?;
         let mut connection = self.database.connect()?;
         let transaction = immediate_transaction(&mut connection)?;
-        require_workspace(&transaction, &request.workspace_id)?;
-        enforce_table_limit(
-            &transaction,
-            "product_sessions",
-            MAX_PRODUCT_SESSIONS,
-            "product session limit reached",
-        )?;
-        let session_id = ProductSessionId::new();
-        let now = now_rfc3339();
-        transaction
-            .execute(
-                r#"
-                INSERT INTO product_sessions(
-                    product_session_id, workspace_id, title, status, created_at, updated_at
-                ) VALUES (?1, ?2, ?3, 'idle', ?4, ?4)
-                "#,
-                params![
-                    session_id.to_string(),
-                    request.workspace_id.to_string(),
-                    title,
-                    now,
-                ],
-            )
-            .map_err(storage_error)?;
-        let (profile_id, model, max_steps) = default_session_model_values(&transaction)?;
-        insert_session_model_config(
-            &transaction,
-            SessionModelConfigWrite {
-                session_id: &session_id,
-                profile_id: profile_id.as_deref(),
-                model: &model,
-                reasoning: ProductReasoningPreference::Default,
-                max_steps,
-                revision: 1,
-                updated_at: &now,
-            },
-        )?;
-        let session = get_session(&transaction, &session_id)?;
-        record_product_event(
-            &transaction,
-            ProductEventKind::SessionCreated,
-            Some(&session.id),
-            Some(&session.workspace_id),
-            None,
-        )?;
+        ensure_delivery_workspace_runnable(&transaction, &request.workspace_id)?;
+        let session = insert_product_session(&transaction, &request.workspace_id, &title, None)?;
         transaction.commit().map_err(storage_error)?;
         Ok(session)
     }
@@ -570,6 +612,13 @@ impl ProductRepository {
         if request.archived.is_some() && has_active_claim_for_session(&transaction, session_id)? {
             return Err(session_active(
                 "product session cannot be archived while a turn is active",
+            ));
+        }
+        // Dispatch reserves a batch slot before the worker claims its turn.
+        // Archiving during that gap would leave the worker unable to claim it.
+        if request.archived == Some(true) && has_dispatched_delivery(&transaction, session_id)? {
+            return Err(session_active(
+                "product session cannot be archived while a delivery is starting",
             ));
         }
         let status = match request.archived {
@@ -759,6 +808,22 @@ impl ProductRepository {
         let mut connection = self.database.connect()?;
         let transaction = immediate_transaction(&mut connection)?;
         get_session(&transaction, session_id)?;
+        let managed: bool = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM product_delivery_worktrees w
+             WHERE w.status NOT IN ('cleaned', 'discarded') AND
+               (w.product_session_id=?1 OR EXISTS(
+                   SELECT 1 FROM product_delivery_attempts a
+                   WHERE a.worktree_id=w.worktree_id AND a.product_session_id=?1)))",
+                [session_id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)?;
+        if managed {
+            return Err(crate::delivery_conflict(
+                "clean up or discard the managed worktree before deleting this session",
+            ));
+        }
         if has_active_claim_for_session(&transaction, session_id)? {
             return Err(session_active(
                 "product session cannot be deleted while a turn is active",
@@ -1589,6 +1654,7 @@ impl ProductRepository {
             return Err(session_active("product session already has an active turn"));
         }
         validate_binding_integrity(&transaction, &session)?;
+        ensure_delivery_workspace_runnable(&transaction, &session.workspace_id)?;
         let workspace = get_workspace(&transaction, &session.workspace_id)?;
         let fork = get_fork_context(&transaction, &session)?;
         ensure_session_model_config(&transaction, session_id)?;
@@ -1750,6 +1816,20 @@ impl ProductRepository {
                     ProductErrorCode::ProductControlRejected,
                     "queued follow-up was no longer claimable for the new run",
                 ));
+            }
+            if let Some(attempt_id) = delivery_store::delivery_dispatch(
+                &transaction,
+                &binding.product_session_id,
+                control_id,
+            )?
+            .claimable()?
+            {
+                delivery_store::bind_dispatched_attempt(
+                    &transaction,
+                    &attempt_id,
+                    &binding.runtime_job_id.to_string(),
+                    &binding.runtime_run_id.to_string(),
+                )?;
             }
             // A binding only proves that preparation reached a durable
             // reservation. The control becomes `applied` after the successor
@@ -2068,6 +2148,7 @@ impl ProductRepository {
             ));
         }
         validate_binding_integrity(&transaction, &session)?;
+        ensure_delivery_workspace_runnable(&transaction, &session.workspace_id)?;
         let workspace = get_workspace(&transaction, &session.workspace_id)?;
         let fork = get_fork_context(&transaction, &session)?;
         ensure_session_model_config(&transaction, &session_id)?;
@@ -2221,6 +2302,9 @@ impl ProductRepository {
             reason,
             abandoned_followups.len(),
         )?;
+        if !abandoned_followups.is_empty() {
+            delivery_store::fail_unstarted_dispatches(&transaction, &session_id)?;
+        }
         release_turn_claim_with_status(&transaction, claim_id, &session_id, status, outcome)?;
         transaction.commit().map_err(storage_error)?;
         Ok(ProductTurnControlFinish {
@@ -2944,6 +3028,17 @@ impl ProductRepository {
                 "message is no longer eligible for promotion",
             ));
         }
+        if delivery == ProductMessageDelivery::CurrentRun
+            && !matches!(
+                delivery_store::delivery_dispatch(&transaction, session_id, message_id)?,
+                delivery_store::DeliveryDispatch::Unrelated
+            )
+        {
+            return Err(ProductStoreError::new(
+                ProductErrorCode::ProductControlRejected,
+                "a delivery attempt requires its own run",
+            ));
+        }
         let changed = match delivery {
             ProductMessageDelivery::CurrentRun => transaction
                 .execute(
@@ -3246,6 +3341,7 @@ impl ProductRepository {
                 "message revoke lost its compare-and-set race",
             ));
         }
+        delivery_store::fail_unstarted_dispatches(&transaction, session_id)?;
         let updated = get_message_in_transaction(
             &transaction,
             self.attachment_root().as_path(),
@@ -3523,6 +3619,14 @@ impl ProductRepository {
                 "control status transition failed",
             ));
         }
+        if matches!(
+            to,
+            ProductControlStatus::Abandoned
+                | ProductControlStatus::Revoked
+                | ProductControlStatus::Dropped
+        ) {
+            delivery_store::fail_unstarted_dispatches(&transaction, session_id)?;
+        }
         let updated = transaction
             .query_row(
                 r#"
@@ -3594,6 +3698,15 @@ impl ProductRepository {
             return Err(ProductStoreError::new(
                 ProductErrorCode::ProductControlRejected,
                 "only an abandoned follow-up can be confirmed",
+            ));
+        }
+        if !matches!(
+            delivery_store::delivery_dispatch(&transaction, session_id, control_id)?,
+            delivery_store::DeliveryDispatch::Unrelated
+        ) {
+            return Err(ProductStoreError::new(
+                ProductErrorCode::ProductControlRejected,
+                "retry an abandoned delivery attempt from its batch",
             ));
         }
         if session.status == ProductSessionStatus::Archived {
@@ -3677,6 +3790,7 @@ impl ProductRepository {
                 params![session_id.to_string(), reason],
             )
             .map_err(storage_error)?;
+        delivery_store::fail_unstarted_dispatches(&transaction, session_id)?;
         transaction.commit().map_err(storage_error)?;
         u64::try_from(changed).map_err(storage_error)
     }
@@ -3780,6 +3894,7 @@ impl ProductRepository {
             return Ok(None);
         }
         validate_binding_integrity(&transaction, &session)?;
+        ensure_delivery_workspace_runnable(&transaction, &session.workspace_id)?;
         let workspace = get_workspace(&transaction, &session.workspace_id)?;
         let fork = get_fork_context(&transaction, &session)?;
         ensure_session_model_config(&transaction, session_id)?;
@@ -3897,24 +4012,7 @@ impl ProductRepository {
         let mut connection = self.database.connect()?;
         let transaction = immediate_transaction(&mut connection)?;
         let session_id = followup_claim_session_id(&transaction, claim_id, control_id)?;
-        let changed = transaction
-            .execute(
-                r#"
-                UPDATE product_session_controls
-                SET status = 'pending', run_id = NULL, applied_at = NULL,
-                    abandoned_reason = NULL
-                WHERE product_session_id = ?1 AND control_id = ?2
-                  AND status = 'accepted' AND run_id IS NULL
-                "#,
-                params![session_id.to_string(), control_id.to_string()],
-            )
-            .map_err(storage_error)?;
-        if changed != 1 {
-            return Err(ProductStoreError::new(
-                ProductErrorCode::ProductControlRejected,
-                "queued follow-up cannot be requeued after runtime preparation",
-            ));
-        }
+        requeue_unreserved_followup(&transaction, &session_id, control_id)?;
         release_followup_claim_with_status(
             &transaction,
             claim_id,
@@ -3933,6 +4031,7 @@ impl ProductRepository {
         let mut connection = self.database.connect()?;
         let transaction = immediate_transaction(&mut connection)?;
         let session_id = followup_claim_session_id(&transaction, claim_id, control_id)?;
+        delivery_store::delivery_dispatch(&transaction, &session_id, control_id)?.claimable()?;
         let changed = transaction
             .execute(
                 r#"
@@ -3977,6 +4076,7 @@ impl ProductRepository {
                 params![session_id.to_string(), control_id.to_string(), reason],
             )
             .map_err(storage_error)?;
+        delivery_store::fail_unstarted_dispatches(&transaction, &session_id)?;
         release_followup_claim_with_status(
             &transaction,
             claim_id,
@@ -5009,6 +5109,37 @@ fn raw_task_run_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawTaskRun
     })
 }
 
+fn requeue_unreserved_followup(
+    transaction: &Transaction<'_>,
+    session_id: &ProductSessionId,
+    control_id: &ProductControlId,
+) -> Result<(), ProductStoreError> {
+    let closed = matches!(
+        delivery_store::delivery_dispatch(transaction, session_id, control_id)?,
+        delivery_store::DeliveryDispatch::Closed
+    );
+    let changed = transaction
+        .execute(
+            r#"
+            UPDATE product_session_controls
+            SET status = CASE WHEN ?3 THEN 'abandoned' ELSE 'pending' END,
+                run_id = NULL, applied_at = NULL,
+                abandoned_reason = CASE WHEN ?3 THEN 'Delivery attempt closed before launch.' END
+            WHERE product_session_id = ?1 AND control_id = ?2
+              AND status = 'accepted' AND run_id IS NULL
+            "#,
+            params![session_id.as_str(), control_id.as_str(), closed],
+        )
+        .map_err(storage_error)?;
+    if changed != 1 {
+        return Err(ProductStoreError::new(
+            ProductErrorCode::ProductControlRejected,
+            "queued follow-up cannot be requeued after runtime preparation",
+        ));
+    }
+    Ok(())
+}
+
 fn followup_claim_session_id(
     transaction: &Transaction<'_>,
     claim_id: &ProductTurnClaimId,
@@ -5581,6 +5712,9 @@ fn transition_pending_controls(
             "pending controls changed while closing a run",
         ));
     }
+    if kind == ProductControlKind::Followup {
+        delivery_store::fail_unstarted_dispatches(&transaction, session_id)?;
+    }
     transaction.commit().map_err(storage_error)?;
     Ok(controls)
 }
@@ -6150,6 +6284,156 @@ fn raw_session_model_config_from_row(
         revision: row.get(5)?,
         updated_at: row.get(6)?,
     })
+}
+
+fn insert_product_workspace(
+    transaction: &Transaction<'_>,
+    workspace: &ValidatedWorkspace,
+    now: &str,
+) -> Result<ProductWorkspace, ProductStoreError> {
+    enforce_table_limit(
+        transaction,
+        "product_workspaces",
+        MAX_PRODUCT_WORKSPACES,
+        "workspace limit reached",
+    )?;
+    let workspace_id = ProductWorkspaceId::new();
+    transaction
+        .execute(
+            r#"
+                INSERT INTO product_workspaces(
+                    workspace_id, canonical_root, canonical_key, kind, display_name,
+                    pinned, last_opened_at, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
+                "#,
+            params![
+                workspace_id.to_string(),
+                workspace.canonical_root_text,
+                workspace.canonical_key,
+                workspace_kind_to_db(workspace.kind),
+                workspace.display_name,
+                bool_to_i64(workspace.pinned),
+                workspace.last_opened_at,
+                now,
+            ],
+        )
+        .map_err(storage_error)?;
+    let created = get_workspace(transaction, &workspace_id)?;
+    record_product_event(
+        transaction,
+        ProductEventKind::WorkspaceCreated,
+        None,
+        Some(&created.id),
+        None,
+    )?;
+    Ok(created)
+}
+
+pub(crate) fn insert_delivery_retry_session(
+    transaction: &Transaction<'_>,
+    worktree: &DeliveryWorktree,
+    previous_session: &str,
+    attempt_no: u32,
+) -> Result<ProductSessionId, ProductStoreError> {
+    let previous_id = parse_product_id(previous_session, "previous delivery session")?;
+    let previous = get_session(transaction, &previous_id)?;
+    if previous.workspace_id.to_string() != worktree.workspace_id {
+        return Err(crate::delivery_conflict(
+            "retry session does not belong to this worktree",
+        ));
+    }
+    ensure_delivery_workspace_runnable(transaction, &previous.workspace_id)?;
+    ensure_session_model_config(transaction, &previous_id)?;
+    let config = get_session_model_config_in_transaction(transaction, &previous_id)?;
+    let title = format!("{} · retry {attempt_no}", worktree.workspace_name);
+    let title = validate_title(Some(&title)).unwrap_or_else(|_| format!("Retry {attempt_no}"));
+    let session =
+        insert_product_session(transaction, &previous.workspace_id, &title, Some(&config))?;
+    Ok(session.id)
+}
+
+fn insert_product_session(
+    transaction: &Transaction<'_>,
+    workspace_id: &ProductWorkspaceId,
+    title: &str,
+    inherited_model: Option<&ProductSessionModelConfig>,
+) -> Result<ProductSession, ProductStoreError> {
+    require_workspace(transaction, workspace_id)?;
+    enforce_table_limit(
+        transaction,
+        "product_sessions",
+        MAX_PRODUCT_SESSIONS,
+        "product session limit reached",
+    )?;
+    let session_id = ProductSessionId::new();
+    let now = now_rfc3339();
+    transaction
+        .execute(
+            r#"
+                INSERT INTO product_sessions(
+                    product_session_id, workspace_id, title, status, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, 'idle', ?4, ?4)
+                "#,
+            params![session_id.to_string(), workspace_id.to_string(), title, now,],
+        )
+        .map_err(storage_error)?;
+    let (profile_id, model, reasoning, max_steps) = match inherited_model {
+        Some(config) => (
+            config.profile_id.as_ref().map(ToString::to_string),
+            config.model.clone(),
+            config.reasoning,
+            config.max_steps,
+        ),
+        None => {
+            let (profile_id, model, max_steps) = default_session_model_values(transaction)?;
+            (
+                profile_id,
+                model,
+                ProductReasoningPreference::Default,
+                max_steps,
+            )
+        }
+    };
+    insert_session_model_config(
+        transaction,
+        SessionModelConfigWrite {
+            session_id: &session_id,
+            profile_id: profile_id.as_deref(),
+            model: &model,
+            reasoning,
+            max_steps,
+            revision: 1,
+            updated_at: &now,
+        },
+    )?;
+    let session = get_session(transaction, &session_id)?;
+    record_product_event(
+        transaction,
+        ProductEventKind::SessionCreated,
+        Some(&session.id),
+        Some(&session.workspace_id),
+        None,
+    )?;
+    Ok(session)
+}
+
+/// Serialize runtime claims against cleanup, synchronization and publication.
+/// A child session or historical fork shares its execution workspace's fence.
+fn ensure_delivery_workspace_runnable(
+    connection: &Connection,
+    workspace_id: &ProductWorkspaceId,
+) -> Result<(), ProductStoreError> {
+    let blocked: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM product_delivery_worktrees
+           WHERE workspace_id=?1 AND status NOT IN ('active','conflicted','awaiting_review','needs_review'))",
+        [workspace_id.to_string()], |row| row.get(0),
+    ).map_err(storage_error)?;
+    if blocked {
+        return Err(crate::delivery_conflict(
+            "isolated workspace is unavailable for execution",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn get_workspace(
@@ -6848,6 +7132,24 @@ fn has_active_claim_for_session(
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM product_turn_claims WHERE product_session_id = ?1)",
             params![session_id.to_string()],
+            |row| row.get(0),
+        )
+        .map_err(storage_error)
+}
+
+fn has_dispatched_delivery(
+    connection: &Connection,
+    session_id: &ProductSessionId,
+) -> Result<bool, ProductStoreError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM product_delivery_attempts a
+                JOIN product_delivery_batch_items i ON i.item_id = a.item_id
+                WHERE a.product_session_id = ?1 AND a.status = 'dispatched'
+                  AND i.current_attempt_id = a.attempt_id
+            )",
+            [session_id.as_str()],
             |row| row.get(0),
         )
         .map_err(storage_error)
