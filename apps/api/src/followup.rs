@@ -23,7 +23,8 @@ pub(crate) async fn prepare_followup_job_launch(
         provider: None,
         product_session_id: Some(product_session_id.clone()),
     };
-    let approval_policy = match resolve_product_job_approval_policy(state).await {
+    let approval_policy = match resolve_product_job_approval_policy(state, product_session_id).await
+    {
         Ok(policy) => policy,
         Err(error) => {
             requeue_failed_followup_start(

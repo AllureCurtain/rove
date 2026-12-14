@@ -10,6 +10,11 @@ pub(crate) mod attachments;
 pub(crate) mod authorizations;
 pub(crate) mod canvases;
 pub(crate) mod compaction;
+pub(crate) mod delivery;
+pub(crate) mod delivery_batches;
+pub(crate) mod delivery_checks;
+#[cfg(test)]
+mod delivery_tests;
 pub(crate) mod diff;
 pub(crate) mod export;
 pub(crate) mod files;

@@ -114,6 +114,9 @@ Recovery: API construction first takes exclusive OS file ownership of the Produc
   .rove-api.lock                     OS-held API ownership; existence alone never means busy
   product.sqlite                      Linux $XDG_DATA_HOME/rove; ROVE_DATA_ROOT overrides (must be absolute)
   attachments/<product_session_id>/<attachment_id>
+  delivery/worktrees/<worktree_id>/checkout/       managed Git branch and isolated execution root
+  delivery/worktrees/<worktree_id>/integration/    temporary detached checkout for approved merges
+  delivery/scratch/                               temporary Git indexes for content previews
   workspaces/<storage_key>/           storage_key = first 16 chars of a stable hash of canonical root path + kind (repo/folder)
     workspace.json  state.sqlite  mcp_servers.json  circuit_breakers.json  repl_history
     runs/<run_id>/{trace.jsonl, task_state.json, report.json, tool_artifacts/}
@@ -128,6 +131,14 @@ Recovery: API construction first takes exclusive OS file ownership of the Produc
 - Moving or renaming a workspace produces a new key and is treated as a new workspace.
 - API ownership coordinates cooperating API hosts, including Desktop. It does not serialize external editors, CLI task execution, or custom runtime paths deliberately shared across different data roots.
 - `rove state paths` shows the resolved layout; `rove state migrate [--apply] [--on-conflict backup-target] [--prune-legacy]` migrates a legacy `.rove/`. Dry-run by default with zero writes; idempotency is judged by per-file sha256; SQLite is snapshotted via `VACUUM INTO` with paths rewritten; conflicts are never silently overwritten.
+
+## Local Git delivery
+
+ProductStore migration 031 adds worktree bindings, immutable previews, merge intents, versioned plans, batch items, attempts, validation reports and idempotency records. An isolated session owns a registered execution workspace and stores the origin workspace ID for navigation. Its StateStore uses the checkout's canonical identity. Removing a checkout retains that identity for historical reads. The workspace catalog groups these sessions under the original project.
+
+The API dispatcher claims eligible items within the batch concurrency limit. Each attempt enters the existing product message queue and runs through the shared Engine and supervisor. Session, job and run identities connect the attempt to the durable terminal event. A retry gets a new session and artifact baseline on the same checkout. The host rechecks project authority and executes local check commands through the session's tool registry and Executor. Acceptance binds file and command evidence to a target commit, worktree HEAD and Git tree. Recovery preserves unknown outcomes for review.
+
+Previews build a temporary index, hash the reviewed state and detect overlapping changes at the origin. Each explicit confirmation persists a merge intent. A detached integration checkout prepares the merge commit, whose tree must match the review. Publication uses an expected-old-commit ref update and reconciles the checked-out index and files with Git. Restart recovery recognizes delivered commits, including commits already followed by newer target work. Divergent target history requires synchronization and a fresh review. Cleanup and discard retain the product history.
 
 ## Memory and context
 

@@ -84,11 +84,11 @@ pub(crate) async fn decide_project_trust(
         product_provider_capability_selector(&store, &catalog, &workspace_id, &root).await?;
     let all_digests = capability_digest_map(&root, None, Some(&provider_selector));
     let requested = selected_capability_digests(&request, all_digests)?;
-    let trust_state = match request.decision {
-        super::ProductTrustDecision::Grant => ProjectActivationState::Trusted,
-        super::ProductTrustDecision::Deny => ProjectActivationState::Restricted,
-        super::ProductTrustDecision::Revoke => ProjectActivationState::Revoked,
-    };
+    let previous = authority
+        .resolve(&root, kind.clone(), &requested)
+        .map_err(|_| ApiError::internal("project trust lookup failed"))?;
+    let restricts_access = !matches!(request.decision, super::ProductTrustDecision::Grant)
+        || previous.state == ProjectActivationState::Trusted;
     authority
         .decide(
             &root,
@@ -106,8 +106,22 @@ pub(crate) async fn decide_project_trust(
                 format!("project trust authority failed: {error}"),
             ))
         })?;
-    if trust_state == ProjectActivationState::Revoked {
+    if request.decision == super::ProductTrustDecision::Revoke {
         state.quarantine_workspace_jobs(&root).await;
+    }
+    if restricts_access && let Some(delivery) = state.inner.delivery.as_ref() {
+        for worktree in delivery.list_worktrees().await? {
+            if worktree.origin_workspace_id == workspace_id.to_string()
+                && worktree.status.retains_worktree()
+                && super::delivery::ensure_worktree_authority(&state, &worktree)
+                    .await
+                    .is_err()
+            {
+                state
+                    .quarantine_workspace_jobs(std::path::Path::new(&worktree.worktree_path))
+                    .await;
+            }
+        }
     }
     Ok(Json(
         trust_status(&authority, &store, &catalog, &workspace_id, &root, kind).await?,

@@ -99,6 +99,7 @@ Timeout, cancellation, dropped futures and normal exit clean up ordinary Unix pr
 | Desktop dev / package | `cd apps/desktop && pnpm dlx @tauri-apps/cli@2 dev` / `... build` (native formats for the current platform; `--bundles app` for a macOS app only) |
 | Format & lint | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` |
 | Targeted Rust tests | `cargo test -p <crate>`; integration tests `cargo test -p rove-integration-tests --test it <module>::` (e.g. `e2e::`); API contract `--test api` |
+| Local Git delivery | `cargo test -p rove-product-store -p rove-api delivery` exercises local Git in disposable repositories, durable batch controls and approval checks. Use `bash scripts/serve-acceptance.sh` for the browser review and merge flow. |
 | Full Rust tests | `cargo test --workspace` (broader regression when warranted; CI runs its configured gates) |
 | Update OpenAPI snapshot | After API changes: `$env:ROVE_UPDATE_OPENAPI=1; cargo test -p rove-integration-tests --test api openapi_snapshot` (in Git Bash: `ROVE_UPDATE_OPENAPI=1 cargo test ...`); rewrites `apps/api/openapi.json` |
 | Web tests | `cd apps/web && pnpm test && pnpm typecheck && pnpm build` |

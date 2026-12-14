@@ -117,8 +117,13 @@ enum M1MigrationPreparation {
 pub(crate) async fn list_product_workspaces(
     State(state): State<ApiState>,
 ) -> Result<Json<ProductWorkspacesResponse>, ApiError> {
-    let workspaces = state.product_store()?.list_workspaces().await?;
-    Ok(Json(ProductWorkspacesResponse { workspaces }))
+    let store = state.product_store()?;
+    let workspaces = store.list_workspaces().await?;
+    let delivery_workspaces = store.list_delivery_workspace_bindings().await?;
+    Ok(Json(ProductWorkspacesResponse {
+        workspaces,
+        delivery_workspaces,
+    }))
 }
 
 #[utoipa::path(
@@ -1223,6 +1228,7 @@ pub(crate) async fn create_product_session_message(
     body: Result<Json<CreateProductMessageRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<ProductMessage>), ApiError> {
     let request = product_json(body)?;
+    super::delivery::validate_session_can_accept_message(&state, &session_id).await?;
     let store = state.product_store()?;
     let live_candidate = live_product_job(&state, &session_id).await;
     let lifecycle = match &live_candidate {

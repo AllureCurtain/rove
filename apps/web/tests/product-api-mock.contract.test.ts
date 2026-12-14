@@ -120,6 +120,30 @@ const UNMOCKED_PRODUCT_PATHS = [
   "/product/workspaces/{workspace_id}/skills/import",
   "/product/workspaces/{workspace_id}/skills/{scope}/{name}",
   "/product/workspaces/{workspace_id}/skills/{scope}/{name}/enabled",
+  // Local delivery is covered by real Git/API/browser acceptance. The generic
+  // mock deliberately has no second worktree/batch/evidence graph.
+  "/product/delivery-batches",
+  "/product/delivery-batches/compare",
+  "/product/delivery-batches/{batch_id}",
+  "/product/delivery-batches/{batch_id}/export",
+  "/product/delivery-batches/{batch_id}/pause",
+  "/product/delivery-batches/{batch_id}/release",
+  "/product/delivery-batches/{batch_id}/resume",
+  "/product/delivery-batches/{batch_id}/retry",
+  "/product/delivery-items/{item_id}/stop",
+  "/product/delivery-plans",
+  "/product/delivery-plans/{plan_id}",
+  "/product/delivery-worktrees/{worktree_id}",
+  "/product/delivery-worktrees/{worktree_id}/cleanup",
+  "/product/delivery-worktrees/{worktree_id}/discard",
+  "/product/delivery-worktrees/{worktree_id}/merge",
+  "/product/delivery-worktrees/{worktree_id}/preview",
+  "/product/delivery-worktrees/{worktree_id}/previews/{preview_id}",
+  "/product/delivery-worktrees/{worktree_id}/recover",
+  "/product/delivery-worktrees/{worktree_id}/revalidate",
+  "/product/delivery-worktrees/{worktree_id}/synchronize",
+  "/product/sessions/{session_id}/delivery-worktree",
+  "/product/workspaces/{workspace_id}/isolated-sessions",
 ] as const;
 
 /** Render an OpenAPI path template into one concrete path for matching. */

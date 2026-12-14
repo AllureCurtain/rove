@@ -326,6 +326,22 @@
         ],
         "type": "string"
       },
+      "ApproveDeliveryMergeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "preview_fingerprint": {
+            "type": "string"
+          },
+          "preview_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "preview_id",
+          "preview_fingerprint"
+        ],
+        "type": "object"
+      },
       "ArtifactId": {
         "description": "Opaque durable artifact identity.\n\nOpaque on purpose: it is generated locally from validated bytes, so a\nremote filename or URI can never steer where a payload is written or read.",
         "type": "string"
@@ -1118,6 +1134,15 @@
         ],
         "type": "string"
       },
+      "CleanupDeliveryWorktreeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "acknowledge_unmerged_changes": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "CollaborationUsage": {
         "properties": {
           "completion_tokens": {
@@ -1302,6 +1327,110 @@
         },
         "required": [
           "ordinal"
+        ],
+        "type": "object"
+      },
+      "CreateDeliveryBatchItem": {
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/DeliveryGroup"
+          },
+          "target_branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "group"
+        ],
+        "type": "object"
+      },
+      "CreateDeliveryBatchRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "concurrency_limit": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expected_revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CreateDeliveryBatchItem"
+            },
+            "type": "array"
+          },
+          "plan_id": {
+            "type": "string"
+          },
+          "rollout_policy": {
+            "$ref": "#/components/schemas/DeliveryRolloutPolicy"
+          }
+        },
+        "required": [
+          "plan_id",
+          "expected_revision",
+          "concurrency_limit",
+          "items",
+          "idempotency_key"
+        ],
+        "type": "object"
+      },
+      "CreateDeliveryPreviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "check_commands": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryCheckRule"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "CreateIsolatedSessionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "approval_policy": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProductApprovalPreference"
+              }
+            ]
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "target_branch": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "target_branch",
+          "idempotency_key"
         ],
         "type": "object"
       },
@@ -1865,6 +1994,1144 @@
           "workspace_file_preserved"
         ],
         "type": "object"
+      },
+      "DeliveryArtifactBaseline": {
+        "properties": {
+          "exists": {
+            "type": "boolean"
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "exists"
+        ],
+        "type": "object"
+      },
+      "DeliveryArtifactResult": {
+        "properties": {
+          "byte_length": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "changed_from_baseline": {
+            "type": "boolean"
+          },
+          "content": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "content_truncated": {
+            "type": "boolean"
+          },
+          "exists": {
+            "type": "boolean"
+          },
+          "failure_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "missing_required_text": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "path": {
+            "type": "string"
+          },
+          "regular_file": {
+            "type": "boolean"
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "exists",
+          "regular_file",
+          "byte_length",
+          "changed_from_baseline",
+          "missing_required_text",
+          "content_truncated",
+          "failure_reasons"
+        ],
+        "type": "object"
+      },
+      "DeliveryArtifactRule": {
+        "additionalProperties": false,
+        "properties": {
+          "max_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "must_change": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          },
+          "required_text": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "DeliveryAttempt": {
+        "properties": {
+          "agent_completed_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "artifact_baseline": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DeliveryArtifactBaseline"
+            },
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "attempt_no": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "delivered_commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "item_id": {
+            "type": "string"
+          },
+          "job_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plan_snapshot": {
+            "$ref": "#/components/schemas/DeliveryPlanSnapshot"
+          },
+          "preview_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "product_session_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeliveryItemStatus"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "validation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeliveryValidationReport"
+              }
+            ]
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "item_id",
+          "attempt_no",
+          "product_session_id",
+          "worktree_id",
+          "status",
+          "plan_snapshot",
+          "idempotency_key",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "DeliveryBatch": {
+        "properties": {
+          "concurrency_limit": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryBatchItem"
+            },
+            "type": "array"
+          },
+          "plan_id": {
+            "type": "string"
+          },
+          "plan_revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rollout_policy": {
+            "$ref": "#/components/schemas/DeliveryRolloutPolicy"
+          },
+          "rollout_released": {
+            "type": "boolean"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/DeliveryPlanSnapshot"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeliveryBatchStatus"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "plan_id",
+          "plan_revision",
+          "snapshot",
+          "concurrency_limit",
+          "rollout_policy",
+          "rollout_released",
+          "status",
+          "items",
+          "idempotency_key",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "DeliveryBatchActionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "idempotency_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "idempotency_key"
+        ],
+        "type": "object"
+      },
+      "DeliveryBatchItem": {
+        "properties": {
+          "approval_policy": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProductApprovalPreference"
+              }
+            ]
+          },
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryAttempt"
+            },
+            "type": "array"
+          },
+          "batch_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "current_attempt_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group": {
+            "$ref": "#/components/schemas/DeliveryGroup"
+          },
+          "id": {
+            "type": "string"
+          },
+          "origin_root": {
+            "type": "string"
+          },
+          "parameters": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeliveryItemStatus"
+          },
+          "target_branch": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "workspace_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "batch_id",
+          "workspace_id",
+          "workspace_name",
+          "origin_root",
+          "group",
+          "target_branch",
+          "parameters",
+          "status",
+          "attempts",
+          "revision",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "DeliveryBatchStatus": {
+        "enum": [
+          "running",
+          "paused",
+          "awaiting_rollout",
+          "awaiting_review",
+          "completed"
+        ],
+        "type": "string"
+      },
+      "DeliveryBatchesResponse": {
+        "properties": {
+          "batches": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryBatch"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "batches"
+        ],
+        "type": "object"
+      },
+      "DeliveryChangedFile": {
+        "properties": {
+          "additions": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "binary": {
+            "type": "boolean"
+          },
+          "deletions": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "status",
+          "additions",
+          "deletions",
+          "binary"
+        ],
+        "type": "object"
+      },
+      "DeliveryCheckResult": {
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "exit_code": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "failure_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stderr": {
+            "type": "string"
+          },
+          "stdout": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "command",
+          "stdout",
+          "stderr",
+          "truncated",
+          "duration_ms"
+        ],
+        "type": "object"
+      },
+      "DeliveryCheckRule": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "timeout_ms": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "command"
+        ],
+        "type": "object"
+      },
+      "DeliveryCompareResponse": {
+        "properties": {
+          "left_batch_id": {
+            "type": "string"
+          },
+          "right_batch_id": {
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryCompareRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "left_batch_id",
+          "right_batch_id",
+          "rows"
+        ],
+        "type": "object"
+      },
+      "DeliveryCompareRow": {
+        "properties": {
+          "left": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeliveryBatchItem"
+              }
+            ]
+          },
+          "right": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeliveryBatchItem"
+              }
+            ]
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "workspace_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "workspace_name"
+        ],
+        "type": "object"
+      },
+      "DeliveryGroup": {
+        "enum": [
+          "pilot",
+          "rollout"
+        ],
+        "type": "string"
+      },
+      "DeliveryItemStatus": {
+        "enum": [
+          "pending",
+          "waiting_pilot",
+          "dispatched",
+          "running",
+          "waiting_approval",
+          "validating",
+          "awaiting_review",
+          "validation_failed",
+          "failed",
+          "stopping",
+          "stopped",
+          "interrupted",
+          "needs_review",
+          "no_change",
+          "delivered",
+          "skipped"
+        ],
+        "type": "string"
+      },
+      "DeliveryOriginChange": {
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "staged": {
+            "type": "boolean"
+          },
+          "unstaged": {
+            "type": "boolean"
+          },
+          "untracked": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "staged",
+          "unstaged",
+          "untracked"
+        ],
+        "type": "object"
+      },
+      "DeliveryPlan": {
+        "properties": {
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryArtifactRule"
+            },
+            "type": "array"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryCheckRule"
+            },
+            "type": "array"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "repositories": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryPlanRepositoryInput"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skill_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "task": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "task",
+          "skill_refs",
+          "artifacts",
+          "checks",
+          "repositories",
+          "revision",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "DeliveryPlanInput": {
+        "additionalProperties": false,
+        "properties": {
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryArtifactRule"
+            },
+            "type": "array"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryCheckRule"
+            },
+            "type": "array"
+          },
+          "expected_revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "repositories": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryPlanRepositoryInput"
+            },
+            "type": "array"
+          },
+          "skill_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "task": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "task"
+        ],
+        "type": "object"
+      },
+      "DeliveryPlanRepositoryInput": {
+        "additionalProperties": false,
+        "properties": {
+          "approval_policy": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProductApprovalPreference"
+              }
+            ]
+          },
+          "parameters": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "target_branch": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "target_branch"
+        ],
+        "type": "object"
+      },
+      "DeliveryPlanSnapshot": {
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/DeliveryPlan"
+          },
+          "resolved_skills": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryResolvedSkill"
+            },
+            "type": "array"
+          },
+          "snapshot_digest": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan",
+          "resolved_skills",
+          "snapshot_digest"
+        ],
+        "type": "object"
+      },
+      "DeliveryPlansResponse": {
+        "properties": {
+          "plans": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryPlan"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "plans"
+        ],
+        "type": "object"
+      },
+      "DeliveryPreview": {
+        "properties": {
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryCheckResult"
+            },
+            "type": "array"
+          },
+          "conflict_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "diff": {
+            "type": "string"
+          },
+          "diff_truncated": {
+            "type": "boolean"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryChangedFile"
+            },
+            "type": "array"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "merge_blockers": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryOriginChange"
+            },
+            "type": "array"
+          },
+          "origin_changes": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryOriginChange"
+            },
+            "type": "array"
+          },
+          "source_tree": {
+            "type": "string"
+          },
+          "target_commit": {
+            "type": "string"
+          },
+          "worktree_head": {
+            "type": "string"
+          },
+          "worktree_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "worktree_id",
+          "target_commit",
+          "worktree_head",
+          "source_tree",
+          "fingerprint",
+          "files",
+          "diff",
+          "diff_truncated",
+          "origin_changes",
+          "merge_blockers",
+          "conflict_files",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "DeliveryResolvedSkill": {
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "content_hash": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "resources_json": {
+            "type": "string"
+          },
+          "skill_ref": {
+            "type": "string"
+          },
+          "source_label": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "skill_ref",
+          "name",
+          "version",
+          "content_hash",
+          "source_label",
+          "body",
+          "resources_json"
+        ],
+        "type": "object"
+      },
+      "DeliveryRolloutPolicy": {
+        "enum": [
+          "manual",
+          "automatic"
+        ],
+        "type": "string"
+      },
+      "DeliveryValidationReport": {
+        "properties": {
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryArtifactResult"
+            },
+            "type": "array"
+          },
+          "attempt_id": {
+            "type": "string"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryCheckResult"
+            },
+            "type": "array"
+          },
+          "failure_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "finished_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "no_change": {
+            "type": "boolean"
+          },
+          "source_tree": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeliveryValidationStatus"
+          },
+          "target_commit": {
+            "type": "string"
+          },
+          "worktree_head": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "attempt_id",
+          "status",
+          "artifacts",
+          "checks",
+          "failure_reasons",
+          "no_change",
+          "started_at",
+          "finished_at"
+        ],
+        "type": "object"
+      },
+      "DeliveryValidationStatus": {
+        "enum": [
+          "passed",
+          "failed",
+          "needs_review"
+        ],
+        "type": "string"
+      },
+      "DeliveryWorkspaceBinding": {
+        "description": "Workspace relationship exposed to the product UI for grouping isolated\nexecution workspaces under their originating project.",
+        "properties": {
+          "origin_workspace_id": {
+            "$ref": "#/components/schemas/ProductWorkspaceId"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeliveryWorktreeStatus"
+          },
+          "workspace_id": {
+            "$ref": "#/components/schemas/ProductWorkspaceId"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "origin_workspace_id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "DeliveryWorktree": {
+        "properties": {
+          "approval_policy": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProductApprovalPreference"
+              }
+            ]
+          },
+          "base_commit": {
+            "type": "string"
+          },
+          "cleanup_status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "delivered_commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "origin_root": {
+            "type": "string"
+          },
+          "origin_workspace_id": {
+            "type": "string"
+          },
+          "product_session_id": {
+            "type": "string"
+          },
+          "recovery_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeliveryWorktreeStatus"
+          },
+          "target_branch": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "workspace_name": {
+            "type": "string"
+          },
+          "worktree_branch": {
+            "type": "string"
+          },
+          "worktree_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "origin_workspace_id",
+          "workspace_id",
+          "workspace_name",
+          "product_session_id",
+          "origin_root",
+          "worktree_path",
+          "target_branch",
+          "base_commit",
+          "worktree_branch",
+          "status",
+          "revision",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "DeliveryWorktreeDetail": {
+        "properties": {
+          "agent_completed": {
+            "type": "boolean"
+          },
+          "can_revalidate": {
+            "type": "boolean"
+          },
+          "is_batch": {
+            "type": "boolean"
+          },
+          "latest_preview": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeliveryPreview"
+              }
+            ]
+          },
+          "latest_validation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeliveryValidationReport"
+              }
+            ]
+          },
+          "merge_approved": {
+            "type": "boolean"
+          },
+          "worktree": {
+            "$ref": "#/components/schemas/DeliveryWorktree"
+          }
+        },
+        "required": [
+          "worktree",
+          "agent_completed",
+          "is_batch",
+          "can_revalidate",
+          "merge_approved"
+        ],
+        "type": "object"
+      },
+      "DeliveryWorktreeStatus": {
+        "enum": [
+          "creating",
+          "cleaning",
+          "synchronizing",
+          "active",
+          "conflicted",
+          "awaiting_review",
+          "merge_approved",
+          "merging",
+          "delivered",
+          "needs_review",
+          "discarded",
+          "cleaned"
+        ],
+        "type": "string"
       },
       "EvaluatorMode": {
         "description": "Whether semantic plan ambiguity may invoke the model evaluator.",
@@ -10343,6 +11610,12 @@
       },
       "ProductWorkspacesResponse": {
         "properties": {
+          "delivery_workspaces": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryWorkspaceBinding"
+            },
+            "type": "array"
+          },
           "workspaces": {
             "items": {
               "$ref": "#/components/schemas/ProductWorkspace"
@@ -10818,6 +12091,25 @@
         },
         "required": [
           "ordered_ids"
+        ],
+        "type": "object"
+      },
+      "RetryDeliveryItemsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "idempotency_key": {
+            "type": "string"
+          },
+          "item_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "item_ids",
+          "idempotency_key"
         ],
         "type": "object"
       },
@@ -16733,6 +18025,955 @@
         ]
       }
     },
+    "/product/delivery-batches": {
+      "get": {
+        "operationId": "list_delivery_batches",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryBatchesResponse"
+                }
+              }
+            },
+            "description": "Delivery batches, newest first"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      },
+      "post": {
+        "operationId": "create_delivery_batch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDeliveryBatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryBatch"
+                }
+              }
+            },
+            "description": "Idempotent replay"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryBatch"
+                }
+              }
+            },
+            "description": "Created immutable batch and real isolated sessions"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/delivery-batches/compare": {
+      "get": {
+        "operationId": "compare_delivery_batches",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "left",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "right",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryCompareResponse"
+                }
+              }
+            },
+            "description": "Repository-aligned batch comparison"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/delivery-batches/{batch_id}": {
+      "get": {
+        "operationId": "get_delivery_batch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "batch_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryBatch"
+                }
+              }
+            },
+            "description": "Delivery batch with all attempts"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/delivery-batches/{batch_id}/export": {
+      "get": {
+        "operationId": "export_delivery_batch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "batch_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {}
+            },
+            "description": "Self-contained offline HTML or structured JSON"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/delivery-batches/{batch_id}/pause": {
+      "post": {
+        "operationId": "pause_delivery_batch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "batch_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliveryBatchActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryBatch"
+                }
+              }
+            },
+            "description": "Paused new dispatch; running work is unchanged"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/delivery-batches/{batch_id}/release": {
+      "post": {
+        "operationId": "release_delivery_rollout",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "batch_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliveryBatchActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryBatch"
+                }
+              }
+            },
+            "description": "Released rollout after every pilot passed acceptance"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/delivery-batches/{batch_id}/resume": {
+      "post": {
+        "operationId": "resume_delivery_batch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "batch_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliveryBatchActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryBatch"
+                }
+              }
+            },
+            "description": "Resumed dispatch"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/delivery-batches/{batch_id}/retry": {
+      "post": {
+        "operationId": "retry_delivery_items",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "batch_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryDeliveryItemsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryBatch"
+                }
+              }
+            },
+            "description": "Idempotent replay"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryBatch"
+                }
+              }
+            },
+            "description": "Created preserved retry attempts"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/delivery-items/{item_id}/stop": {
+      "post": {
+        "operationId": "stop_delivery_item",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliveryBatchActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryBatchItem"
+                }
+              }
+            },
+            "description": "Stopped one repository without deleting evidence"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/delivery-plans": {
+      "get": {
+        "operationId": "list_delivery_plans",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryPlansResponse"
+                }
+              }
+            },
+            "description": "Reusable local delivery plans"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      },
+      "post": {
+        "operationId": "create_delivery_plan",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliveryPlanInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryPlan"
+                }
+              }
+            },
+            "description": "Created delivery plan"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/delivery-plans/{plan_id}": {
+      "get": {
+        "operationId": "get_delivery_plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryPlan"
+                }
+              }
+            },
+            "description": "Delivery plan"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      },
+      "put": {
+        "operationId": "update_delivery_plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliveryPlanInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryPlan"
+                }
+              }
+            },
+            "description": "Updated plan; existing batches are unchanged"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/delivery-worktrees/{worktree_id}": {
+      "get": {
+        "operationId": "get_delivery_worktree",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worktree_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryWorktreeDetail"
+                }
+              }
+            },
+            "description": "Worktree detail"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/delivery-worktrees/{worktree_id}/cleanup": {
+      "post": {
+        "operationId": "cleanup_delivery_worktree",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worktree_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CleanupDeliveryWorktreeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryWorktreeDetail"
+                }
+              }
+            },
+            "description": "Removed delivered execution files and retained history"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/delivery-worktrees/{worktree_id}/discard": {
+      "post": {
+        "operationId": "discard_delivery_worktree",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worktree_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CleanupDeliveryWorktreeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryWorktreeDetail"
+                }
+              }
+            },
+            "description": "Explicitly discarded unmerged work and retained evidence"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/delivery-worktrees/{worktree_id}/merge": {
+      "post": {
+        "operationId": "merge_delivery_worktree",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worktree_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveDeliveryMergeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryWorktreeDetail"
+                }
+              }
+            },
+            "description": "Approved preview and reconciled target publication"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/delivery-worktrees/{worktree_id}/preview": {
+      "post": {
+        "operationId": "create_delivery_preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worktree_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDeliveryPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryPreview"
+                }
+              }
+            },
+            "description": "Captured content-bound preview and real checks"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/delivery-worktrees/{worktree_id}/previews/{preview_id}": {
+      "get": {
+        "operationId": "get_delivery_preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worktree_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "preview_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryPreview"
+                }
+              }
+            },
+            "description": "Immutable historical preview"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/delivery-worktrees/{worktree_id}/recover": {
+      "post": {
+        "operationId": "recover_delivery_worktree",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worktree_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliveryBatchActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryWorktreeDetail"
+                }
+              }
+            },
+            "description": "Reconciled durable intent, Git and origin evidence"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/delivery-worktrees/{worktree_id}/revalidate": {
+      "post": {
+        "operationId": "revalidate_delivery_worktree",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worktree_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliveryBatchActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryWorktreeDetail"
+                }
+              }
+            },
+            "description": "Revalidated current disk state without rerunning the Agent"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
+    "/product/delivery-worktrees/{worktree_id}/synchronize": {
+      "post": {
+        "operationId": "synchronize_delivery_worktree",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worktree_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliveryBatchActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryWorktreeDetail"
+                }
+              }
+            },
+            "description": "Synchronized target into the isolated worktree"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
     "/product/events": {
       "get": {
         "operationId": "product_events",
@@ -21506,6 +23747,41 @@
         ]
       }
     },
+    "/product/sessions/{session_id}/delivery-worktree": {
+      "get": {
+        "operationId": "get_session_delivery_worktree",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryWorktreeDetail"
+                }
+              }
+            },
+            "description": "Session worktree detail"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
+        ]
+      }
+    },
     "/product/sessions/{session_id}/diff": {
       "get": {
         "operationId": "get_session_diff",
@@ -25420,6 +27696,61 @@
         ],
         "tags": [
           "Product"
+        ]
+      }
+    },
+    "/product/workspaces/{workspace_id}/isolated-sessions": {
+      "post": {
+        "operationId": "create_isolated_session",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateIsolatedSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryWorktree"
+                }
+              }
+            },
+            "description": "Idempotent replay"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliveryWorktree"
+                }
+              }
+            },
+            "description": "Created isolated session and worktree"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "tags": [
+          "product"
         ]
       }
     },

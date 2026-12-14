@@ -172,6 +172,17 @@ impl ApiState {
         {
             tracing::warn!(error = %error, "failed to mark collaboration tasks interrupted");
         }
+        let delivery = product_store.as_ref().map(|_| {
+            Arc::new(
+                rove_product_store::DeliveryStore::new(product_store_path.clone())
+                    .with_lifetime_guard(ownership.clone()),
+            )
+        });
+        if let Some(delivery) = delivery.as_ref()
+            && let Err(error) = delivery.recover_interrupted_blocking()
+        {
+            tracing::warn!(error = %error, "failed to mark delivery attempts interrupted");
+        }
         let workbench_control = product_store.as_ref().map(|_| {
             Arc::new(
                 rove_product_store::WorkbenchControlStore::new(product_store_path.clone())
@@ -202,10 +213,13 @@ impl ApiState {
                 )),
                 product_store,
                 collaboration,
+                delivery,
                 workbench_control,
                 canvases,
                 knowledge_recovery: Mutex::new(HashMap::new()),
                 collaboration_actions: Mutex::new(HashMap::new()),
+                delivery_actions: Mutex::new(HashMap::new()),
+                delivery_validations: Mutex::new(HashMap::new()),
                 provider_catalog,
                 project_trust,
                 product_transcript_reader,
@@ -223,6 +237,19 @@ impl ApiState {
                 bench_runs: Arc::new(BenchState::default()),
             }),
         };
+        if state.inner.delivery.is_some()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let recovery = state.clone();
+            state.inner.supervisors.spawn_on(
+                async move {
+                    product::delivery_batches::recover_completed_attempts(&recovery).await;
+                    product::delivery::recover_merge_intents(&recovery).await;
+                    product::delivery_batches::spawn_delivery_dispatcher(&recovery);
+                },
+                &handle,
+            );
+        }
         // The scheduler drives delivery through the shared follow-up drain,
         // which needs a live `ApiState` (job_starts, product events, shutdown).
         // Spawning it after `Self` exists — unlike the fire-and-forget backfills
