@@ -1,6 +1,6 @@
 # TODO
 
-Updated: 2026-12-14
+Updated: 2026-12-15
 
 ## Remaining verification
 
@@ -43,6 +43,7 @@ The 2026-12-03 repository audit follow-up is implemented and integrated on 2026-
 
 Keep only the last 10 entries; detailed historical evidence remains under `evidence/` and in Git.
 
+- 2026-12-15 Documented the [GPUI Desktop and Web proposal](docs/plans/gpui-refactor-design.md), including native and WASM feasibility checks, API and SSE contracts, local delivery workflows and migration criteria. The proposal awaits validation and approval.
 - 2026-12-14 Isolated Git sessions and multi-repository delivery (Task 58). ProductStore migration 031, the shared job queue, API and Web console support content-bound previews, explicit local merges, recovery, pilot rollout, disk and command checks, retries, comparisons and offline exports.
 - 2026-12-06 Interactive Canvas Web UI, export preview fix, and comparison sanitization (Task 57 Batch 5b Web): added `apps/web/canvas/*`, `CanvasHostPane`, `CanvasIndexPane`, work-panel `canvases`/`canvas` tabs and `rove:canvas/` citations, synchronous `window.open` + built-in preview fallback for export previews, leaked-header comparison cell sanitization, wide-table horizontal scroll safety, atomic revision guidance in `canvases.rs`, and full `zh-CN`/`en-US` copy.
 - 2026-12-06 Local Knowledge Base settings, Wiki browser, and inspector panes (Task 57 Batch 4b Web): added `Settings -> Knowledge` (`KnowledgeSettings.tsx`), `ProjectTrustSettings` late-response guard, `WikiPagePane`, `KnowledgeSourcePane`, internal `rove:` citation tabs, full `zh-CN`/`en-US` copy, and source-list long-path wrapping fix.
@@ -52,4 +53,3 @@ Keep only the last 10 entries; detailed historical evidence remains under `evide
 - 2026-12-06 Multi-workspace knowledge store and StateIndex migrations 007–009 (Task 57 Batch 4a): added `rove_state::knowledge` and `knowledge_store` with per-workspace SQLite FTS5 wiki pages, stable-key forward links, crash recovery, and watch directories.
 - 2026-12-06 Sandboxed Mermaid and SVG diagram previews (Task 57 Batch 5a): added sanitized, no-script iframe `MermaidPreview` / `SvgPreview` to `FileViewerPane` with zoom controls, `en-US`/`zh-CN` copy, and unit/E2E coverage.
 - 2026-12-06 SKILL.md procedure adapter and immutable SkillRunSnapshot (Task 57 Batch 3a): added `rove_agents::skill` mapping `SKILL.md` scopes (`global`/`workspace`) onto `ProcedureDocument` trust origins with bounded run-time snapshot projections.
-- 2026-12-06 Bounded local document text extraction (Task 57 Batch 2): added pure-Rust, zero-IO `document_extraction` in `rove-tools-text` (Markdown/PlainText/SourceCode/JSON/CSV/TSV/HTML/PDF with byte bounds and `encrypted_pdf` / `corrupt_pdf` / `no_extractable_text` error codes) and recorded ADR in `docs/decisions.md`.
