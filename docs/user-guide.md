@@ -62,6 +62,10 @@ If startup rejects a token file, check its ownership, permissions and links. On 
 
 When a turn ends with an automatic execution summary, the conversation shows its recorded outcome with expandable **Execution details**. Successful results start collapsed; incomplete, failed or uncertain results show their details immediately. The label describes the recorded execution outcome, not an independent verification of correctness. Model answers stay unchanged, and the message copy action includes the original complete summary.
 
+Choose **Needs attention** or **Running** in the sidebar to narrow the session and project lists. Pinned sessions stay at the top. When you search, matching pins appear in the results alongside other sessions. Searching or filtering removes hidden sessions from the batch selection. Choose **All tasks** to clear the status filter.
+
+Use **View turn changes** below a finished turn to review the file changes recorded by that turn. Select a file path to open its workspace preview. The recorded diffs are read-only, and the latest turn's original tool card remains the entry point for a verified file revert.
+
 Note: a pasted key crosses the browser exactly once — into the loopback onboarding endpoint — and lands in the OS credential store; it is never persisted in app state, shown again, or written to session records. Refreshing the page restores the conversation, and incomplete recovery is stated explicitly. Settings → General also offers a skin selector (graphite or warm). Settings → Usage shows a cross-session dashboard — token trend, per-model totals, cost, and a 30-day heatmap — over a 7/30/90-day window; cost reports `unpriced` rather than estimating when no trusted rate exists.
 
 ### Isolated Git sessions

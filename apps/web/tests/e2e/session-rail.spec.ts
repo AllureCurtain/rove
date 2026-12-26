@@ -60,10 +60,91 @@ test("zones, brand, version and the pinned shelf", async ({ page }) => {
     pinnedZone.locator(".session-item").filter({ hasText: "Pinned candidate" }),
   ).toHaveCount(1);
 
+  const statusFilter = rail.getByRole("group", { name: "按任务状态筛选" });
+  await statusFilter.getByRole("button", { name: "运行中" }).click();
+  await expect(pinnedZone.locator(".session-item").filter({ hasText: "Pinned candidate" })).toHaveCount(1);
+  await statusFilter.getByRole("button", { name: "全部任务" }).click();
+
   // Unpin removes the shelf entirely.
   await openRowMenu(page, "Pinned candidate");
   await page.getByRole("menuitem", { name: "取消置顶" }).click();
   await expect(rail.getByRole("region", { name: "置顶" })).toHaveCount(0);
+});
+
+test("pinned sessions stay in their shelf while ordinary rows filter by status", async ({ page }) => {
+  const running = { ...createMockSession("running-session", WORKSPACE.id, "Running task"), status: "running" as const };
+  const attention = { ...createMockSession("attention-session", WORKSPACE.id, "Needs approval"), status: "needs_attention" as const };
+  await installMockProductApi(page, { workspaces: [WORKSPACE], sessions: [running, attention],
+    activeWorkspaceId: WORKSPACE.id, activeSessionId: attention.id });
+  await page.goto("/w/" + WORKSPACE.id + "/s/" + attention.id);
+  const rail = page.locator("aside.product-sidebar");
+  const status = rail.getByRole("group", { name: "按任务状态筛选" });
+  const runningMenu = await openRowMenu(page, "Running task");
+  await runningMenu.getByRole("menuitem", { name: "置顶会话" }).click();
+  const pinnedZone = rail.getByRole("region", { name: "置顶" });
+  await expect(pinnedZone.locator(".session-item")).toHaveCount(1);
+  await expect(rail.locator(".session-item").filter({ hasText: "Needs approval" })).toHaveCount(2);
+  await status.getByRole("button", { name: "待我处理" }).click();
+  await expect(rail.locator(".session-item").filter({ hasText: "Needs approval" })).toHaveCount(2);
+  await expect(pinnedZone.locator(".session-item").filter({ hasText: "Running task" })).toHaveCount(1);
+  await expect(rail.locator(".session-item").filter({ hasText: "Running task" })).toHaveCount(1);
+  await status.getByRole("button", { name: "运行中" }).click();
+  await expect(rail.locator(".session-item").filter({ hasText: "Needs approval" })).toHaveCount(0);
+  await expect(rail.locator(".session-item").filter({ hasText: "Running task" })).toHaveCount(1);
+});
+
+test("search finds a pinned task once and respects the status filter", async ({ page }) => {
+  const session = createMockSession("pinned", WORKSPACE.id, "Pinned notes");
+  const api = await installMockProductApi(page, {
+    workspaces: [WORKSPACE],
+    sessions: [session],
+    activeWorkspaceId: WORKSPACE.id,
+    activeSessionId: session.id,
+  });
+  await page.goto(`/w/${WORKSPACE.id}/s/${session.id}`);
+  const menu = await openRowMenu(page, session.title);
+  await menu.getByRole("menuitem", { name: "置顶会话" }).click();
+  const rail = page.locator("aside.product-sidebar");
+  await expect(rail.getByRole("region", { name: "置顶" })).toBeVisible();
+  await rail.getByRole("searchbox").fill("notes");
+  await expect.poll(() => api.sessionSearchRequests.length).toBe(1);
+  const result = rail.locator(".session-item").filter({ hasText: session.title });
+  await expect(result).toHaveCount(1);
+  const status = rail.getByRole("group", { name: "按任务状态筛选" });
+  await status.getByRole("button", { name: "运行中" }).click();
+  await expect(result).toHaveCount(0);
+  await expect(rail.getByRole("status")).toContainText("没有匹配");
+  await status.getByRole("button", { name: "全部任务" }).click();
+  await expect(result).toHaveCount(1);
+});
+
+test("a status filter drops hidden tasks from the batch selection", async ({ page }) => {
+  const idle = createMockSession("idle", WORKSPACE.id, "Idle task");
+  const running = {
+    ...createMockSession("running", WORKSPACE.id, "Running task"),
+    status: "running" as const,
+  };
+  await installMockProductApi(page, {
+    workspaces: [WORKSPACE],
+    sessions: [idle, running],
+    activeWorkspaceId: WORKSPACE.id,
+    activeSessionId: idle.id,
+  });
+  await page.goto(`/w/${WORKSPACE.id}/s/${idle.id}`);
+  const rail = page.locator("aside.product-sidebar");
+  const rows = rail.locator(".rail-time-group .session-item");
+  const idleRow = rows.filter({ hasText: idle.title });
+  const runningRow = rows.filter({ hasText: running.title });
+  await idleRow.click({ modifiers: ["ControlOrMeta"] });
+  await runningRow.click({ modifiers: ["ControlOrMeta"] });
+  await expect(idleRow).toHaveAttribute("data-multi-selected", "true");
+  const status = rail.getByRole("group", { name: "按任务状态筛选" });
+  await status.getByRole("button", { name: "运行中" }).click();
+  await expect(idleRow).toHaveCount(0);
+  await expect(runningRow).toHaveAttribute("data-multi-selected", "true");
+  await status.getByRole("button", { name: "全部任务" }).click();
+  await expect(idleRow).toBeVisible();
+  await expect(idleRow).not.toHaveAttribute("data-multi-selected", "true");
 });
 
 test("archiving moves a session to the Archived group and restore brings it back", async ({

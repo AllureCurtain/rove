@@ -1,6 +1,6 @@
 # TODO
 
-Updated: 2026-12-15
+Updated: 2026-12-26
 
 ## Remaining verification
 
@@ -28,6 +28,7 @@ The 2026-12-03 repository audit follow-up is implemented and integrated on 2026-
 
 ## Follow-ups outside the completed audit scope
 
+- Shared task workspace follow-ups remain for settings and workbench (P2), then native host and terminal acceptance (P3).
 - MCP sampling and remote OAuth: not enabled by schema compatibility; require their own design and interoperability work.
 - ACP editor integration (#117): a stdio adapter reusing Engine, editor-session acceptance, documentation and tests remain a separate feature request.
 - Stranded-queue recovery: explicit consent remains the design recorded in #89. Consider a directory-level recover-all shortcut only if real use demonstrates friction; automatic confirmation stays off.
@@ -43,6 +44,8 @@ The 2026-12-03 repository audit follow-up is implemented and integrated on 2026-
 
 Keep only the last 10 entries; detailed historical evidence remains under `evidence/` and in Git.
 
+- 2026-12-26 Added task status filters and read-only turn change receipts (P1). Search includes matching pinned sessions. Batch selection drops filtered-out sessions. The combined P0/P1 build passed 1,495 Web unit tests and 269 production browser tests. The 8 browser skips passed separately with the real API and Fake provider, including the optional workbench smoke. All 8 accessibility checks passed in three consecutive runs.
+- 2026-12-26 Implemented shared Web and Desktop task controls (P0). The decision panel owns pending approvals and questions, and Stop preserves pending-send attachments and any newer draft. Production browser regression passed 265 tests with 8 skipped, and hosted real-API acceptance with Fake passed 7 tests with 1 optional smoke skipped.
 - 2026-12-15 Documented the [GPUI Desktop and Web proposal](docs/plans/gpui-refactor-design.md), including native and WASM feasibility checks, API and SSE contracts, local delivery workflows and migration criteria. The proposal awaits validation and approval.
 - 2026-12-14 Isolated Git sessions and multi-repository delivery (Task 58). ProductStore migration 031, the shared job queue, API and Web console support content-bound previews, explicit local merges, recovery, pilot rollout, disk and command checks, retries, comparisons and offline exports.
 - 2026-12-06 Interactive Canvas Web UI, export preview fix, and comparison sanitization (Task 57 Batch 5b Web): added `apps/web/canvas/*`, `CanvasHostPane`, `CanvasIndexPane`, work-panel `canvases`/`canvas` tabs and `rove:canvas/` citations, synchronous `window.open` + built-in preview fallback for export previews, leaked-header comparison cell sanitization, wide-table horizontal scroll safety, atomic revision guidance in `canvases.rs`, and full `zh-CN`/`en-US` copy.

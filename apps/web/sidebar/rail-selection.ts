@@ -63,17 +63,11 @@ export function applySelectionClick(
   return { anchor: sessionId, selected: new Set([sessionId]) };
 }
 
-/** Drop ids that left the catalog (deleted, or archived out of view). */
+/** Keep only sessions still included by the current search and filters. */
 export function pruneSelection(
   selection: SessionSelection,
   liveIds: ReadonlySet<string>,
 ): SessionSelection {
-  if (
-    selection.selected.size === 0 &&
-    (selection.anchor === null || liveIds.has(selection.anchor))
-  ) {
-    return selection;
-  }
   const selected = new Set(
     [...selection.selected].filter((id) => liveIds.has(id)),
   );
@@ -83,6 +77,9 @@ export function pruneSelection(
       : null;
   if (selected.size === 0 && anchor === null) {
     return EMPTY_SELECTION;
+  }
+  if (selected.size === selection.selected.size && anchor === selection.anchor) {
+    return selection;
   }
   return { anchor, selected };
 }

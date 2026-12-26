@@ -960,7 +960,8 @@ export function Transcript({
                   onOpenFile={onOpenFile}
                   subagents={subagents}
                   onStopSubagent={onStopSubagent}
-                  onRevertMutation={onRevertMutation}
+                  onRevertMutation={!group.inherited && group.id === timeline.at(-1)?.id
+                    ? onRevertMutation : undefined}
                 />
               ) : entry.kind === "compaction" ? (
                 <CompactionDivider key={entry.id} compaction={entry.compaction} />
@@ -999,7 +1000,8 @@ export function Transcript({
               : (() => {
                   const outcome = runGroupOutcome(group);
                   return outcome ? (
-                    <p className="turn-outcome" data-run-id={group.runId ?? undefined}>
+                    <div className="turn-outcome" data-run-id={group.runId ?? undefined}>
+                      <p>
                       {[
                         outcome.actions > 0
                           ? outcome.actions === 1
@@ -1017,7 +1019,9 @@ export function Transcript({
                       ]
                         .filter(Boolean)
                         .join(" · ")}
-                    </p>
+                      </p>
+                      <TurnChanges group={group} onOpenFile={onOpenFile} />
+                    </div>
                   ) : null;
                 })()}
           </section>
@@ -1073,6 +1077,32 @@ export function Transcript({
       {/* Dual edge handles for the centered reading band. */}
       <ReadingWidthHandles />
     </div>
+  );
+}
+
+function TurnChanges({ group, onOpenFile }: {
+  group: TranscriptRunGroup;
+  onOpenFile?: (reference: FileReference) => void;
+}) {
+  const { t } = useCopy();
+  const [open, setOpen] = useState(false);
+  const changes = group.items.flatMap((item) =>
+    item.kind === "tool" && item.tool.status === "done"
+      ? (item.tool.mutations ?? []).map((mutation, index) => ({
+          key: `${item.entry.id}:${index}`,
+          tool: item.tool,
+          mutation,
+        }))
+      : [],
+  );
+  if (changes.length === 0) return null;
+  return (
+    <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>{t("chat.viewTurnChanges")}</summary>
+      {open ? <div>{changes.map(({ key, tool, mutation }) => (
+        <TurnChangeCard key={key} tool={tool} mutation={mutation} onOpenFile={onOpenFile} expanded />
+      ))}</div> : null}
+    </details>
   );
 }
 
