@@ -17,68 +17,70 @@ import {
 } from "./settings-platform-api-types";
 import type { SettingsPlatformClient } from "./settings-platform-client";
 
-const CAPABILITY_LABELS: Record<ProductTrustCapability, string> = {
-  project_configuration: "Project configuration",
-  workspace_instructions: "Workspace instructions",
-  mcp_processes: "MCP processes",
-  hooks_extensions: "Hooks and extensions",
-  provider_credentials: "Provider selectors",
-  external_paths: "External paths",
-};
-
-export function ProjectTrustSettings({
-  client,
-  workspaceId,
-}: {
+type TrustProps = {
   client: SettingsPlatformClient;
   workspaceId: string | null;
-}) {
+  workspace?: { id: string; displayName: string; rootPath: string };
+};
+
+export function ProjectTrustSettings(props: TrustProps) {
+  return <WorkspaceTrust key={props.workspaceId} {...props} />;
+}
+
+function WorkspaceTrust({
+  client,
+  workspaceId,
+  workspace,
+}: TrustProps) {
   const { t } = useCopy();
   const [status, setStatus] = useState<ProductTrustStatus | null>(null);
   const [selected, setSelected] = useState<ReadonlySet<ProductTrustCapability>>(
-    () => new Set(PRODUCT_TRUST_CAPABILITIES),
+    () => new Set(),
   );
   const [loading, setLoading] = useState(false);
   const [decision, setDecision] = useState<ProductTrustDecision | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const selectionTouched = useRef(false);
+  const request = useRef(0);
+
+  function applyStatus(next: ProductTrustStatus) {
+    if (next.workspace_id !== workspaceId || !next.identity_digest) {
+      throw new Error(t("trust.unavailable"));
+    }
+    setStatus(next);
+    setSelected(new Set(PRODUCT_TRUST_CAPABILITIES.filter((capability) =>
+      next.state === "trusted" && next.granted_capabilities.includes(capability) &&
+      !next.invalidated_capabilities.includes(capability),
+    )));
+  }
 
   async function load(signal?: AbortSignal) {
     if (!workspaceId) {
       setStatus(null);
       return;
     }
+    const generation = ++request.current;
+    setStatus(null);
+    setSelected(new Set());
     setLoading(true);
     setError(null);
     try {
       const next = await client.getProjectTrust(workspaceId, { signal });
-      setStatus(next);
-      if (!selectionTouched.current && next.granted_capabilities.length > 0) {
-        setSelected(
-          new Set(
-            next.granted_capabilities.filter(
-              (capability): capability is ProductTrustCapability =>
-                (PRODUCT_TRUST_CAPABILITIES as readonly string[]).includes(capability),
-            ),
-          ),
-        );
-      }
+      if (request.current === generation) applyStatus(next);
     } catch (loadError) {
-      if (!signal?.aborted) {
+      if (request.current === generation) {
         setError(loadError instanceof Error ? loadError.message : String(loadError));
       }
     } finally {
-      if (!signal?.aborted) {
+      if (request.current === generation) {
         setLoading(false);
       }
     }
   }
 
   useEffect(() => {
-    selectionTouched.current = false;
     const controller = new AbortController();
     void load(controller.signal);
-    return () => controller.abort();
+    return () => { ++request.current; controller.abort(); };
   }, [client, workspaceId]);
 
   const selectedCapabilities = useMemo(
@@ -87,13 +89,13 @@ export function ProjectTrustSettings({
   );
 
   async function decide(nextDecision: ProductTrustDecision) {
-    if (!workspaceId || decision !== null) {
+    if (!workspaceId || !status || loading || decision !== null) {
       return;
     }
     if (nextDecision === "grant" && selectedCapabilities.length === 0) {
-      setError("Select at least one capability before granting trust.");
       return;
     }
+    const generation = ++request.current;
     setDecision(nextDecision);
     setError(null);
     try {
@@ -101,9 +103,11 @@ export function ProjectTrustSettings({
         decision: nextDecision,
         capabilities: nextDecision === "grant" ? selectedCapabilities : [],
       });
-      setStatus(next);
-      selectionTouched.current = false;
+      if (request.current === generation) applyStatus(next);
     } catch (decisionError) {
+      if (request.current !== generation) return;
+      setStatus(null);
+      setSelected(new Set());
       setError(
         decisionError instanceof Error
           ? decisionError.message
@@ -115,7 +119,6 @@ export function ProjectTrustSettings({
   }
 
   function toggleCapability(capability: ProductTrustCapability) {
-    selectionTouched.current = true;
     setSelected((current) => {
       const next = new Set(current);
       if (next.has(capability)) {
@@ -128,25 +131,21 @@ export function ProjectTrustSettings({
   }
 
   const busy = loading || decision !== null;
-  const stateLabel = status
-    ? status.state === "unknown"
-      ? "Unknown"
-      : status.state === "restricted"
-        ? "Restricted"
-        : status.state === "trusted"
-          ? "Trusted"
-          : "Revoked"
-    : "Unavailable";
+  const stateLabel = status ? t("trust." + status.state) : t(loading ? "common.loading" : "trust.unavailable");
 
   return (
     <div className="settings-card" aria-busy={busy}>
       <div className="settings-card__heading">
         <div>
           <h2>{t("trust.title")}</h2>
+          {workspace && workspace.id === workspaceId ? (
+            <p className="trust-workspace">
+              <strong>{workspace.displayName}</strong> · {workspace.rootPath}
+            </p>
+          ) : null}
           <p className="placeholder-note">
-            {workspaceId
-              ? `${stateLabel} · ${status?.identity_digest.slice(0, 18) ?? "loading"}`
-              : "Select a workspace to manage its trust state."}
+            {workspaceId ? stateLabel : t("trust.selectWorkspace")}
+            {status ? " · " + status.identity_digest.slice(0, 18) : null}
           </p>
         </div>
         {workspaceId ? (
@@ -165,7 +164,7 @@ export function ProjectTrustSettings({
 
       {workspaceId ? (
         <>
-          <fieldset className="trust-capabilities" disabled={busy}>
+          <fieldset className="trust-capabilities" disabled={busy || !status}>
             <legend>{t("trust.capabilities")}</legend>
             {PRODUCT_TRUST_CAPABILITIES.map((capability) => (
               <label key={capability}>
@@ -174,12 +173,12 @@ export function ProjectTrustSettings({
                   checked={selected.has(capability)}
                   onChange={() => toggleCapability(capability)}
                 />
-                <span>{CAPABILITY_LABELS[capability]}</span>
+                <span>{t("trust." + capability)}</span>
                 {status?.invalidated_capabilities.includes(capability) ? (
-                  <small>Changed</small>
+                  <small>{t("trust.changed")}</small>
                 ) : status?.granted_capabilities.includes(capability) ? (
-                  <small>Granted</small>
-                ) : null}
+                  <small>{t(selected.has(capability) ? "trust.granted" : "trust.removed")}</small>
+                ) : selected.has(capability) ? <small>{t("trust.added")}</small> : null}
               </label>
             ))}
           </fieldset>
@@ -187,26 +186,26 @@ export function ProjectTrustSettings({
           <div className="field-actions">
             <button
               type="button"
-              disabled={busy || selectedCapabilities.length === 0}
+              disabled={busy || !status || selectedCapabilities.length === 0}
               onClick={() => void decide("grant")}
             >
-              <CheckIcon /> {decision === "grant" ? "Granting..." : "Grant selected"}
+              <CheckIcon /> {t(decision === "grant" ? "common.loading" : "trust.grant")}
             </button>
             <button
               type="button"
               className="secondary"
-              disabled={busy}
+              disabled={busy || !status}
               onClick={() => void decide("deny")}
             >
-              <Cross2Icon /> {decision === "deny" ? "Denying..." : "Deny"}
+              <Cross2Icon /> {t(decision === "deny" ? "common.loading" : "trust.deny")}
             </button>
             <button
               type="button"
               className="danger"
-              disabled={busy}
+              disabled={busy || !status}
               onClick={() => void decide("revoke")}
             >
-              <LockClosedIcon /> {decision === "revoke" ? "Revoking..." : "Revoke"}
+              <LockClosedIcon /> {t(decision === "revoke" ? "common.loading" : "trust.revoke")}
             </button>
           </div>
         </>

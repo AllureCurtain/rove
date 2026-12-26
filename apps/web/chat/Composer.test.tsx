@@ -42,8 +42,8 @@ describe("Composer", () => {
     // §6.2: the advertised chords match the Enter-to-send default.
     expect(html).toContain('aria-keyshortcuts="Enter Alt+Enter Control+Enter Meta+Enter"');
     // The persistent hint keeps the binding readable outside the placeholder.
-    expect(html).toContain("Enter 发送");
-    expect(html).toContain("Shift+Enter 换行");
+    expect(html).toContain("Enter 加入队列");
+    expect(html).not.toContain("Enter 发送");
     expect(html).toContain("Alt+Enter 插话");
   });
   it("shows the current continuity error instead of masking it with a prior send failure", async () => {

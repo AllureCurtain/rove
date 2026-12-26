@@ -287,6 +287,7 @@ function settleRestoredSegment(
     busy,
     statusText: restoredStatusText(status),
     tools,
+    pendingPlanApproval: busy ? state.pendingPlanApproval : null,
     pendingInputs: busy ? state.pendingInputs : [],
     transcriptInputs: busy
       ? state.transcriptInputs

@@ -1,6 +1,6 @@
 # Web console design
 
-- Date: 2026-10-05 (v2; supersedes the 2026-10-03 draft)
+- Date: 2026-12-23 (v2, shared task controls)
 - Status: **active** — implementation contract for the console rebuild. Phases land as one PR each.
 - Scope: the `apps/web` product shell — layout, information architecture, default visibility, state presentation, copy. Does not cover the TUI, the Desktop host, or runtime contracts (the sole contract dependency is in §9.5).
 - Companion: `DESIGN.md` (design rules and token usage) remains in effect; this document adds information architecture, target structure, and interaction specs.
@@ -32,7 +32,7 @@ The moment "what is queued" requires a click to see, the user stops trusting the
 
 ---
 
-## 2. Current defects (mechanism-level)
+## 2. Original defects (2026-10-05 baseline)
 
 Each was verified against source on `main`. ★ marks items this rebuild must fix.
 
@@ -106,12 +106,12 @@ Three columns = three tenses, all reachable on screen. The middle column is the 
 │   groups)  │   │  assistant prose)           │  ├ subagent  │
 │ projects   │   ├ tool rows (grouped,         │  └ +new tab  │
 │            │   │  timed, foldable)           │              │
-│            │   ├ approval cards inline       │              │
+│            │   ├ tool and input records      │              │
 │            │   └ receipt: steps·time·tokens  │              │
 │ footer     │                                 │              │
-│ icons      │  [composer dock: queue · asks · │              │
-│            │   plan bar · todo · input ·     │              │
-│            │   send/stop one slot]           │ (closed by   │
+│ icons      │  [status · Stop]                │              │
+│            │  [decision or queue · plan ·    │              │
+│            │   composer · delivery actions]  │ (closed by   │
 └────────────┴─────────────────────────────────┴  default)    ┘
 ```
 
@@ -198,8 +198,7 @@ The conversation surface keeps the last N visited session panes mounted (`Map<se
  │        ├─ history-load sentinel ("loading earlier…")
  │        ├─ entries: message | compaction divider | assistant-turn
  │        ├─ turn outcome card      (end of turn: duration · steps · tokens — the receipt)
- │        ├─ permission/input cards (inline, never inside a fold)
- │        └─ runtime status lane    (§5.3)
+ │        └─ tool context and resolved input records
  ├─ settle veil (skeleton rows stacked from the bottom during session switch)
  └─ jump-to-latest button (32px round, raised surface, appears when follow is off)
 ```
@@ -211,13 +210,7 @@ The conversation surface keeps the last N visited session panes mounted (`Map<se
 
 ### 5.3 Runtime status lane
 
-A reserved min-height lane at the transcript tail exists for the whole running turn so indicators mount and clear without shifting rows the user is reading. The lane renders exactly one indicator at a time:
-
-- **working** — three staggered dots + phase label + elapsed (tabular-nums)
-- **planning** — same row, info tint
-- **run activity** — same row tinted by phase: waiting-for-model/starting/preparing/compacting (info), retrying/recovering (warning, hover reveals the provider error popover), waiting-for-subagents (accent-purple)
-
-This lane is the **single owner** of "what is it doing right now" (§6.4 state convergence); the composer does not repeat it.
+During a turn the control row above the composer holds the status and **Stop**. Its polite live region announces phase changes. The elapsed counter is visual only. A confirmed terminal state removes the row and all pending decisions. While stopping, disable the controls. A live plan, tool request or question takes priority over model and tool activity and hides the timer. The current session row and run inspector reflect the same pending requests.
 
 ### 5.4 Tool rows and activity groups
 
@@ -252,34 +245,25 @@ End of run: `9 steps · 42.6s · 18.2k tokens` — quiet mono, `tabular-nums`, p
 ## 6. Composer spec
 
 ```
-.composer-dock (absolute bottom, transparent — the transcript mask handles the fade)
- └─ .composer-stack (shared content band)
-     ├─ TodoDock           session todo fold: header (symbol · "n/m done · current item") + row list
-     ├─ pending slot       ONE interaction owns it at a time: PlanApprovalBar (pending plan —
-     │                     approve / reject) wins over InputPlate (pending question card —
-     │                     free text, or single-choice options + Other); they swap, never stack.
-     │                     The slot is a takeover, in-flow: plates enter on a 12px rise + fade
-     │                     over the 180ms collapse clock (ease-out in / ease-in out) on the
-     │                     0fr → 1fr grid-fold pattern, keyed per interaction so a hand-off is
-     │                     exit-then-enter; exiting plates stay mounted, inert and aria-hidden,
-     │                     until transitionend. While one is pending the composer shell
-     │                     crossfades to inert (opacity 0 + inert + aria-hidden, never
-     │                     unmounted — draft/focus survive), its run-error alert folds so only
-     │                     the plate alerts, and the queue rows fold on the same clock; the
-     │                     todo fold stays — the plan's progress is not the question.
-     ├─ queued prompts     FIFO rows (text + send-now + actions; next-up row gets an accent edge)
-     └─ .composer-shell    20px-radius elevated shell, shadow-only (no stroke), focus deepens shadow
-         ├─ input          3–7 lines auto-grow, transparent, inline attachment chips
-         ├─ autocomplete   @file / command popup anchored to the shell
-         └─ toolbar        left: + attach · mode chip · permission picker
-                           right: context usage ring · model picker · Send/Stop (§6.1)
+.chat-composer-dock
+ └─ .composer-stack
+     ├─ live turn status and Stop
+     ├─ pending decision with a selector when multiple requests are active
+     └─ ordinary input when there is no pending decision
+         ├─ plan progress and queued messages
+         ├─ draft, paste chips and session attachments
+         └─ tools, model, context and delivery controls
 ```
 
-### 6.1 Send and stop share one slot
+The ordinary dock overlays a measured transcript reserve. A pending decision occupies its own layout row. The composer stays mounted, hidden and inert while the queue and plan progress are folded. Keep the current form selected until it resolves or the operator switches requests. Key each form by the session, job, run and request so answers and permission choices stay with their target. When the composer had focus, move it to the neutral decision container and return it after the final decision. Long content scrolls inside the decision area. Keep Stop reachable when the viewport shrinks.
 
-`runActive && !hasDraft` → **Stop** (28px round, tinted fill); otherwise **Send** (accent fill). A draft typed during a run keeps Send visible — its tooltip reads "send while running (Alt+Enter)" — so queue/interject is explicit: **Enter** queues, **Alt+Enter** interjects. The server already supports both (`chat/Transcript.tsx:1008-1021`); only the entry points move to the composer.
+A tool request starts at **Once**. Offer wider scope only when the live request supports rules. A plan offers the server's modes and a separate opt-in for changing the default after confirmation. Reject with feedback submits step comments and review text. Retrying a failed preference write only updates preferences. Project trust is managed separately and preselects valid grants for the selected workspace.
 
-The slot's glyph is one persistent shape — a stem with two arrowhead wings — that morphs between the send arrow and the stop square instead of swapping icons: a swap into Stop collapses the arrow through a dot into the rounded square (the just-sent message leaves as an upward-flying arrow clone, but only when a send was actually accepted — a slot that becomes Stop for any other reason morphs without the flight), and a swap back into Send collapses the square to a dot, stretches it back into the stem, and swings the wings past their resting angle before they settle, the overshoot reading as a small pop. While Stop is showing, two staggered ripple rings expand past the button as the live-run pulse (they live in the slot's wrapper because the button is overflow-hidden; reduced motion drops them). A deferred send — pressed while the transcript re-reads — expands the round button into a labelled spinner pill in place (`grid-template-columns 0fr → 1fr`), so the answer to "did my send go?" sits where the press landed; the composer's status line keeps the same copy as the polite live region.
+### 6.1 Stop and follow-up delivery
+
+**Stop** stays in the status row during a live turn. A follow-up draft adds **Queue** and **Interject**. By default Enter queues and Alt+Enter requests current-turn delivery after acceptance. Confirm delivery against the message ledger. During transcript refresh, defer an explicit send only while its draft and session still match.
+
+When cancellation is confirmed before output, restore the original send snapshot into an empty draft and recheck file references. If the draft has content or changes during cancellation, keep the new draft and offer the original prompt separately. Preserve partial output in the transcript.
 
 ### 6.2 Send key
 
@@ -289,14 +273,14 @@ Manual compaction is secondary maintenance: Context tools in the usage popover (
 
 ### 6.3 Queued prompts
 
-Server-persisted FIFO stays above the shell; each row: text (ellipsis) + send-now + remove; the promoted next-up row reads as the queue head (elevated surface + accent edge) and locks its own actions until delivered. When the server abandons successors (`needs_attention` rows), a single session-recovery row leads the stack and confirms the whole set in one pass; per-row retries stay on each stranded row.
+The queue follows server order. **Run next** moves a message to the head for the next turn. **Interject** asks the current turn to take it. Offer edit, removal and reordering while eligible. Stranded follow-ups need explicit confirmation, individually or as a group. If an interjection fails, refresh the ledger before telling the user where the message went.
 
 ### 6.4 State convergence (single ownership)
 
 | Fact | Single source | Where it may render |
 | --- | --- | --- |
-| Turn running | `runState.busy` | transcript tail lane + composer slot state |
-| Session status | catalog `session.status` | left-rail row status slot only (shape+motion, no text repeat) |
+| Current turn | `runState.busy`, active requests and cancellation state | Status and Stop row, decision form, run inspector |
+| Session status | Catalog status with current-run pending requests | Session row and workspace summary |
 | Connection health | `connection` | top bar **only when abnormal**; silent when healthy |
 
 No percentages, no second progress card, no "replying…" duplicated in five places (§2.4).
@@ -356,6 +340,7 @@ aside.work-panel (flex-basis = persisted width; dock surface one tier above page
 - **Maximized** mode takes the middle column's width (the middle hides, header slides clear of the chrome lane); the resize handle is disabled while maximized.
 - **Toggle**: floating 28px button fixed near the top-right edge; pressed state swaps the icon; disabled when no session exists.
 - **Persistence**: width, open/closed, and tab order persist; refresh restores exactly.
+- **Pending tab** links to the active decision through **Go to decision**. Close a narrow or maximized panel before focusing the form. Resolved requests become read-only.
 - **Files tab**: breadcrumb directory browsing + syntax-highlighted viewer (line cap ~5000, markdown renders as Markdown) + open-externally.
 - **Review tab**: header "N changes +a −d" + one collapsible diff card per file.
 - **Empty tab**: one shared empty-state component (icon + title + one line), never a blank pane.
@@ -366,7 +351,9 @@ aside.work-panel (flex-basis = persisted width; dock surface one tier above page
 
 ### 9.1 Empty state: from form to guidance
 
-Hero (product mark + one-line prompt) + the **home variant of the same composer** + a workspace switcher inline in the hero copy (dotted-underline project name opens the picker menu) + optional onboarding checklist + recent sessions. The absolute-path input and the `folder|repo` selector are demoted behind a collapsed "enter manually"; the sidebar `+` and the empty state share **one** selection flow.
+Home and the sidebar share the folder picker. On Home, selecting a project keeps the task editor open even when the project has sessions. The sidebar can open a session directly. First selection carries unbound text and pasted snippets to an empty project draft. Further switches restore each project's own draft. Suggestions fill the editor. Manual path entry stays under a disclosure.
+
+**Start task** creates one session and transfers the draft. Send only when that session, navigation intent, version, transcript and model settings are ready. If submission fails, keep the draft in the created session for explicit retry. After an ambiguous response, check the runtime binding and message history with bounded reads. Keep the same idempotency key for an explicit retry of that intent.
 
 ### 9.2 No model configured
 
@@ -374,7 +361,7 @@ Composer accepts input; Send disabled with a "configure a model first" hint; an 
 
 ### 9.3 First-run checklist
 
-Dismissible checklist where each row is a deep-link button; completed rows get a strikethrough check. No blocking wizard.
+The dismissible checklist tracks the workspace, model and first prompt. Keep one direct action per missing prerequisite.
 
 ### 9.4 Model setup: three layers
 
@@ -395,7 +382,7 @@ Unchanged from the v1 draft: a `PUT /product/provider-profiles/{id}/credential`-
 | A1 | Graphite skin tokens + default switch; remove/ship "cool" | `styles/v3/tokens.css`, `shell/ui-skin.tsx`, `settings/SettingsShell.tsx:290` |
 | A2 | Retained session panes + settle veil + switch progress | `chat/Transcript.tsx` → `chat/` split (`ChatSurface`, `SessionPane`) |
 | A3 | Transcript entry model (message / compaction / assistant-turn+parts) + ToolRow + ActivityGroup per §5.4 | `chat/Transcript.tsx` restructure |
-| A4 | Composer stack per §6 (send/stop slot, Enter default, queue rows, TodoDock slot, approval/ask plates) | `chat/Composer.tsx` |
+| A4 | Composer stack per §6 (independent Stop, Enter default, queue rows, TodoDock slot, approval/ask plates) | `chat/Composer.tsx` |
 | A5 | Runtime status lane + single ownership (§5.3, §6.4) | `shell/ProductApp.tsx`, `shell/TopBar.tsx`, `chat/Composer.tsx`, `inspector/RunInspector.tsx` |
 | A6 | Sidebar per §7 (zones, time groups, menus, multi-select, drag, hover card, footer, resize) | `sidebar/WorkspaceTree.tsx` → `sidebar/SessionRail.tsx` |
 | A7 | Conversation topbar per §7.1 layout (title + new task + search; connection only when abnormal) | `shell/TopBar.tsx` |
@@ -436,7 +423,7 @@ Unchanged from the v1 draft: a `PUT /product/provider-profiles/{id}/credential`-
 One PR per phase, worktree per phase, rebase merge.
 
 - **P0 — Skin and shell**: graphite token set + default; shell chrome (46px topbar, floating work-panel toggle, animated sidebar collapse with topbar lead button, column width animations). *Accept*: `pnpm test && pnpm typecheck && pnpm lint:style-tokens`; three-column geometry and collapse/expand animation match spec in both themes.
-- **P1 — Conversation surface**: retained panes + settle veil, entry model + ToolRow/ActivityGroup, user bubble / assistant prose, runtime status lane, jump-to-latest, empty-state hero + home composer, composer stack (queue rows, approval/ask plates, send/stop slot, Enter default). *Accept*: a real run reads per §5-6 end-to-end; §2.4-§2.6 defects closed.
+- **P1 — Conversation surface**: retained panes + settle veil, entry model + ToolRow/ActivityGroup, user bubble / assistant prose, runtime status lane, jump-to-latest, empty-state hero + home composer, composer stack (queue rows, decision forms, independent Stop, Enter default). *Accept*: a real run reads per §5-6 end-to-end; §2.4-§2.6 defects closed.
 - **P2 — Sidebar**: zones, time groups + pagination, full menus with armed delete, multi-select, drag, hover card, footer, resize interactions; session pin/archive backend fields if missing (A12). *Accept*: §7 interactions all present; e2e covers armed delete and pin persistence.
 - **P3 — Work panel**: tab model (close/reorder/new), default evidence tab, files breadcrumbs + highlight, maximize, full persistence, shared empty. *Accept*: §8 behaviors verified; §2.1/§2.2/§2.9 closed.
 - **P4 — Polish**: global search entry, minimap alignment, TodoDock (if backend), keyboard map, responsive, a11y regression in both skins × both themes, category B cleanup.

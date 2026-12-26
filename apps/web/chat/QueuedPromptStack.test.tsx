@@ -184,10 +184,10 @@ describe("QueuedPromptStack", () => {
       html.indexOf("queued-first-in-ledger"),
     );
     // Both intents are labelled, and the interrupting one says it interrupts.
-    expect(html).toContain("立即发送");
-    expect(html).toContain("插话");
-    expect(html).toContain("不打断当前回合");
-    expect(html).toContain("会打断模型正在进行的一步");
+    expect(html).toContain("下一条执行");
+    expect(html).toContain("插话给本轮");
+    expect(html).toContain("本轮结束后优先执行");
+    expect(html).toContain("可能打断当前步骤");
 
     // An interjection is not part of the successor queue, so it exposes neither
     // a reorder control nor a queue position: reordering it is refused server side.

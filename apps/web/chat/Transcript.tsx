@@ -1,7 +1,6 @@
 "use client";
 import type { ApprovalRuleChoice } from "../lib/rove-types";
 
-
 import {
   CheckIcon,
   ArrowDownIcon,
@@ -42,7 +41,6 @@ import {
   isRasterContentType,
 } from "./composer-files";
 import { ConversationMinimap } from "./ConversationMinimap";
-import { RuntimeStatusLane } from "./RuntimeStatusLane";
 import { TurnChangeCard } from "./TurnChangeCard";
 import {
   AnnotationMarker,
@@ -55,7 +53,6 @@ import {
   type QuoteAnnotation,
   type QuoteSelection,
 } from "./annotations";
-import { activityPhaseForTranscript, IDLE_PHASE, type ActivityPhase } from "./activity-phase";
 import { ReadingWidthHandles } from "./ReadingWidthHandles";
 import { buildConversationMinimapMarkers } from "./conversation-minimap";
 import type { FileReference } from "./file-ref";
@@ -131,17 +128,12 @@ export function Transcript({
   messages = [],
   sessionId = null,
   busy = false,
-  activityPhase = IDLE_PHASE,
-  approvalBusy,
   restoreState,
   olderHistory = NO_OLDER_HISTORY,
   subagents = [],
   onLoadOlderHistory,
   onRetryRestore,
   onStartNewSession,
-  onApproval,
-  onApprovalDetail,
-  approvalError,
   onRetryMessage,
   onEditMessage,
   onForkSession,
@@ -165,15 +157,8 @@ export function Transcript({
    * data layer is currently restoring.
    */
   sessionId?: string | null;
-  /**
-   * `runState.busy`: whether the focused session has a live turn. The tail
-   * status lane (design §5.3) and the per-run receipt both read it — it is the
-   * single owner of "turn running" and no other surface repeats it.
-   */
+  /** The current session's run controls the per-turn receipt. */
   busy?: boolean;
-  /** The live phase behind the status lane's one indicator. */
-  activityPhase?: ActivityPhase;
-  approvalBusy: string | null;
   restoreState: TranscriptRestoreState;
   /** Server cursor pages that have not been fetched yet. */
   olderHistory?: OlderHistoryState;
@@ -186,9 +171,6 @@ export function Transcript({
   onLoadOlderHistory?: () => void | Promise<void>;
   onRetryRestore: () => void;
   onStartNewSession: () => void;
-  onApproval: (tool: ToolCallView, decision: "approve" | "reject", rule?: ApprovalRuleChoice) => void;
-  onApprovalDetail?: (tool: ToolCallView, trigger: HTMLElement) => void;
-  approvalError?: string | null;
   /** Resend the prompt of the last turn as a new message (no truncation). */
   onRetryMessage?: (content: string) => void;
   /** Load the last user message into the composer (edit-resend, degraded). */
@@ -900,7 +882,6 @@ export function Transcript({
 
   return (
     <div className="chat-transcript-frame">
-      {approvalError ? <p className="shell-alert" role="alert">{approvalError}</p> : null}
       <div
         ref={transcriptRef}
         className="chat-transcript"
@@ -976,9 +957,6 @@ export function Transcript({
                   entry={entry}
                   open={disclosure.get(entry.id)?.open ?? activityWantsOpen(entry)}
                   onToggle={toggleActivity}
-                  approvalBusy={approvalBusy}
-                  onApproval={onApproval}
-                  onApprovalDetail={onApprovalDetail}
                   onOpenFile={onOpenFile}
                   subagents={subagents}
                   onStopSubagent={onStopSubagent}
@@ -1046,7 +1024,6 @@ export function Transcript({
           ))}
           {/* §5.3: one lane owns "what is it doing right now" for the whole
               running turn; idle renders nothing at all. */}
-          <RuntimeStatusLane busy={busy} phase={activityPhaseForTranscript(activityPhase, timeline, busy)} />
         </div>
       </div>
       {showJump && itemCount > 0 ? (
@@ -1351,9 +1328,6 @@ function ActivityGroup({
   entry,
   open,
   onToggle,
-  approvalBusy,
-  onApproval,
-  onApprovalDetail,
   onOpenFile,
   subagents,
   onStopSubagent,
@@ -1362,9 +1336,6 @@ function ActivityGroup({
   entry: Extract<TranscriptEntry, { kind: "activity" }>;
   open: boolean;
   onToggle: (activityId: string, head: HTMLElement, open: boolean) => void;
-  approvalBusy: string | null;
-  onApproval: (tool: ToolCallView, decision: "approve" | "reject", rule?: ApprovalRuleChoice) => void;
-  onApprovalDetail?: (tool: ToolCallView, trigger: HTMLElement) => void;
   onOpenFile?: (reference: FileReference) => void;
   subagents: SubagentView[];
   onStopSubagent?: (parentCallId: string) => void | Promise<unknown>;
@@ -1409,17 +1380,6 @@ function ActivityGroup({
         : null;
 
   const renderTool = (tool: ToolCallView) => {
-    if (isBlockingTool(tool)) {
-      return (
-        <ApprovalCard
-          key={tool.timelineId ?? tool.id}
-          tool={tool}
-          busy={approvalBusy === tool.id}
-          onApproval={onApproval}
-          onDetail={onApprovalDetail}
-        />
-      );
-    }
     // Issue #29: a call that mutated files renders one change card per
     // mutation — path + A/M/D + +/− + expandable diff — instead of the generic
     // tool card's diff block. A call that only read keeps the generic card.
@@ -1498,7 +1458,9 @@ function ActivityGroup({
         data-open={open && foldable ? "true" : undefined}
         data-running={inFlight ? "true" : undefined}
       >
-        {blockingTools.map(renderTool)}
+        {blockingTools.map((tool) => (
+          <p key={tool.id} className="activity-group__hint">{tool.name} · {tool.reason ?? tool.details}</p>
+        ))}
         {foldable ? (
           <>
             <button
@@ -1754,7 +1716,11 @@ export function ApprovalCard({
   busy,
   onApproval,
   onDetail,
+  workspace,
+  parentCallId,
 }: {
+  workspace?: string;
+  parentCallId?: string;
   tool: ToolCallView;
   busy: boolean;
   onApproval: (tool: ToolCallView, decision: "approve" | "reject", rule?: ApprovalRuleChoice) => void;
@@ -1764,11 +1730,19 @@ export function ApprovalCard({
   const [scope, setScope] = useState<"once" | "session" | "project">("once");
   const [prefix, setPrefix] = useState("");
   const [prefixOnly, setPrefixOnly] = useState(false);
-  useEffect(() => { setScope("once"); setPrefix(""); setPrefixOnly(false); }, [tool.id, tool.pendingApproval?.supports_rules]);
-  const rule: ApprovalRuleChoice | undefined = !tool.pendingApproval?.supports_rules || scope === "once" ? undefined : {
-    scope, ...(prefixOnly ? { command_prefix: prefix } : {}),
-  };
-
+  useEffect(() => {
+    setScope("once");
+    setPrefix("");
+    setPrefixOnly(false);
+  }, [tool.id, tool.pendingApproval?.supports_rules]);
+  const args = tool.pendingApproval?.args ?? tool.args;
+  const path = args && typeof args === "object" && "path" in args && typeof args.path === "string"
+    ? args.path : null;
+  const scoped = tool.pendingApproval?.supports_rules && scope !== "once";
+  const limitPrefix = scoped && tool.name === "run_shell" && prefixOnly;
+  const rule: ApprovalRuleChoice | undefined = scoped
+    ? { scope, ...(limitPrefix ? { command_prefix: prefix } : {}) }
+    : undefined;
 
   return (
     <article
@@ -1779,37 +1753,56 @@ export function ApprovalCard({
     >
       <div className="approval-card__head">
         <LockClosedIcon />
-        <span><strong>{t("inspector.statusWaitingApproval")}</strong><small>{tool.name}</small></span>
+        <span>
+          <strong>{t("inspector.statusWaitingApproval")}{path ? " · " + path : null}</strong>
+          <small>{tool.name}</small>
+        </span>
       </div>
-      <p>{tool.reason ?? tool.details}</p>
-      <p>{rule ? "允许规则仍受当前安全策略和工作区边界限制。" : t("inspector.approvalScope")}</p>
-      {busy ? <p role="status">{t("inspector.approvalSubmitting")}</p> : null}
-      {onDetail ? <button type="button" className="secondary"
-        onClick={(event) => onDetail(tool, event.currentTarget)}>
-        {t("inspector.approvalDetail")}
-      </button> : null}
-      {tool.args !== undefined || tool.pendingApproval ? (
-        <pre tabIndex={0}>{formatValue(tool.args ?? tool.pendingApproval?.args)}</pre>
-      ) : null}
-      {tool.pendingApproval?.supports_rules ? <>
-      <label className="field">
-        <span>允许范围</span>
-        <select aria-label="允许范围" disabled={busy} value={scope} onChange={(event) => setScope(event.target.value as typeof scope)}>
-          <option value="once">仅本次</option>
-          <option value="session">本会话允许此工具</option>
-          <option value="project">本项目允许此工具</option>
-        </select>
-      </label>
-      {scope !== "once" && tool.name === "run_shell" ? <>
-        <label className="settings-checkbox"><input type="checkbox" checked={prefixOnly} disabled={busy} onChange={(event) => setPrefixOnly(event.target.checked)} />仅允许命令前缀</label>
-        {prefixOnly ? <label className="field"><span>命令前缀</span><input aria-label="命令前缀" value={prefix} maxLength={512} disabled={busy} onChange={(event) => setPrefix(event.target.value)} placeholder="例如 cargo test" /></label> : null}
-      </> : null}
-      {scope !== "once" ? <p>后续匹配的调用将自动获批。可在设置 → 工具中查看和撤销。</p> : null}
-      </> : null}
+      <div className="approval-card__body">
+        {workspace ? <strong>{workspace}</strong> : null}
+        {parentCallId ? <span>{t("inspector.subagentSource", { id: parentCallId })}</span> : null}
+        <p>{tool.reason ?? tool.details}</p>
+        {onDetail ? (
+          <button type="button" className="secondary" onClick={(event) => onDetail(tool, event.currentTarget)}>
+            {t("inspector.approvalDetail")}
+          </button>
+        ) : null}
+        {args !== undefined ? <pre tabIndex={0}>{formatValue(args)}</pre> : null}
+      </div>
+      <div className="approval-card__permissions">
+        {tool.pendingApproval?.supports_rules ? (
+          <label className="field">
+            <span>{t("inspector.ruleScope")}</span>
+            <select disabled={busy} value={scope} onChange={(event) => setScope(event.target.value as typeof scope)}>
+              <option value="once">{t("inspector.scopeOnce")}</option>
+              <option value="session">{t("inspector.scopeSession")}</option>
+              <option value="project">{t("inspector.scopeProject")}</option>
+            </select>
+          </label>
+        ) : null}
+        {scoped && tool.name === "run_shell" ? (
+          <label className="settings-checkbox">
+            <input type="checkbox" checked={prefixOnly} disabled={busy}
+              onChange={(event) => setPrefixOnly(event.target.checked)} />
+            {t("inspector.scopePrefixOnly")}
+          </label>
+        ) : null}
+        {limitPrefix ? (
+          <label className="field">
+            <span>{t("inspector.scopePrefix")}</span>
+            <input aria-label={t("inspector.scopePrefix")} value={prefix} maxLength={512} disabled={busy}
+              onChange={(event) => setPrefix(event.target.value)} placeholder="cargo test" />
+          </label>
+        ) : null}
+        <p className={tool.pendingApproval?.supports_rules && !rule ? "approval-card__once-hint" : undefined}>
+          {t(rule ? "inspector.scopeHint" : "inspector.approvalScope")}
+        </p>
+        {busy ? <p role="status">{t("inspector.approvalSubmitting")}</p> : null}
+      </div>
       <div className="field-actions">
         <button
           type="button"
-          disabled={busy || !tool.pendingApproval || (rule !== undefined && prefixOnly && !prefix.trim())}
+          disabled={busy || !tool.pendingApproval || (limitPrefix && !prefix.trim())}
           onClick={() => onApproval(tool, "approve", rule)}
         >
           <CheckIcon />

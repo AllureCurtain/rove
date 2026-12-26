@@ -151,6 +151,7 @@ describe("composer draft store", () => {
       sendFailed: true,
       lastSend: null,
       lastRestore: null,
+      pastes: [],
     });
     expect(store.getSnapshot(second).sendFailed).toBe(false);
     expect(await store.submit(first, () => true)).toBe(true);

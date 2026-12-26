@@ -45,14 +45,14 @@ export function InputPlate({
   const pickedOption = hasOptions
     ? options.find((option) => option.id === selected)
     : undefined;
-  const answer = pickedOption ? pickedOption.label : freeText.trim();
+  const answer = pickedOption ? pickedOption.label.trim() : freeText.trim();
   const canSubmit = !busy && answer.length > 0 && (hasOptions ? selected !== null : true);
 
   useEffect(() => {
-    if (isOther) {
+    if (isOther && selected === OTHER_OPTION_VALUE) {
       answerRef.current?.focus();
     }
-  }, [isOther]);
+  }, [isOther, selected]);
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();

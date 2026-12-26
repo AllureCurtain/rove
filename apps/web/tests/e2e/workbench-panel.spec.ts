@@ -16,14 +16,14 @@ async function pendingRun(page: Page) {
   await page.goto(`/w/${workspace.id}/s/${a.id}`);
   await page.getByRole("textbox", { name: /输入消息/ }).fill("Write a note");
   await page.getByRole("button", { name: "发送", exact: true }).click();
-  const inline = page.getByTestId("conversation-log").getByRole("alert", { name: "审批", exact: true });
+  const inline = page.locator(".decision-current").getByRole("alert", { name: "审批", exact: true });
   await expect(inline.getByRole("button", { name: "批准", exact: true })).toBeVisible();
   await expect(inline.getByText("destructive tool requires explicit approval")).toBeVisible();
   return { api, inline, workspace, a, b };
 }
 
 for (const decision of ["approve", "reject"] as const) {
-  test(`panel and inline share ${decision}, synchronous busy and exact request`, async ({ page }) => {
+  test(`panel links to one decision for ${decision}, synchronous busy and exact request`, async ({ page }) => {
     const { api, inline } = await pendingRun(page);
     await inline.getByRole("button", { name: "审批详情", exact: true }).click();
     const detail = page.getByRole("region", { name: "审批详情", exact: true });
@@ -40,10 +40,13 @@ for (const decision of ["approve", "reject"] as const) {
       await route.fulfill({ json: { job_id: binding.job_id, run_id: binding.run_id,
         status: "running", event_count: 2, events: [], pending_approvals: [], pending_inputs: [] } });
     });
-    const button = detail.getByRole("button", { name: decision === "approve" ? "批准" : "拒绝", exact: true });
+    await expect(detail.getByRole("button", { name: "批准", exact: true })).toHaveCount(0);
+    await detail.getByRole("button", { name: /去处理/ }).click();
+    await expect(page.locator(".pending-interaction-slot")).toBeFocused();
+    const button = inline.getByRole("button", { name: decision === "approve" ? "批准" : "拒绝", exact: true });
     await button.evaluate((element: HTMLButtonElement) => { element.click(); element.click(); });
     await expect(inline.getByRole("button", { name: "批准", exact: true })).toBeDisabled();
-    await expect(detail.getByRole("button", { name: "拒绝", exact: true })).toBeDisabled();
+    await expect(inline.getByRole("button", { name: "拒绝", exact: true })).toBeDisabled();
     expect(bodies).toEqual([{ decision }]);
     release();
     await expect(detail.getByText(/不表示本窗口批准成功/)).toBeVisible();
@@ -65,8 +68,9 @@ for (const failure of [404, 409, "offline"] as const) {
       if (failure === "offline") await route.abort("connectionfailed");
       else await route.fulfill({ status: failure, json: { error: "resolved elsewhere" } });
     });
-    await detail.getByRole("button", { name: "拒绝", exact: true }).click();
-    await expect(detail.getByRole("alert").filter({ hasText: "Approval outcome not confirmed" })).toBeVisible();
+    await detail.getByRole("button", { name: /去处理/ }).click();
+    await inline.getByRole("button", { name: "拒绝", exact: true }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "Approval outcome not confirmed" })).toBeVisible();
     await expect(inline.getByRole("button", { name: "批准", exact: true })).toBeEnabled();
     expect(posts).toBe(1);
     expect(reads).toBeGreaterThan(0);
@@ -126,7 +130,7 @@ test("refresh restores pending request; panel width is keyboard bounded and sele
   expect(await widthNow()).toBeLessThanOrEqual(await widthMax());
   const mainBox = await page.locator(".product-main").boundingBox();
   expect(mainBox?.width ?? 0).toBeGreaterThanOrEqual(MAIN_PANE_MIN_WIDTH);
-  await expect(page.getByRole("region", { name: "审批详情", exact: true }).getByRole("button", { name: "批准", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "审批详情", exact: true }).getByRole("button", { name: /去处理/ })).toBeVisible();
 });
 
 test("narrow panel traps focus and Escape returns to the actual details trigger", async ({ page }, testInfo) => {
@@ -151,13 +155,17 @@ test("narrow panel traps focus and Escape returns to the actual details trigger"
   const firstTab = dialog.getByRole("tab").first();
   await firstTab.focus();
   await firstTab.press("Shift+Tab");
-  await expect(dialog.getByRole("button", { name: "拒绝", exact: true })).toBeFocused();
+  await expect(dialog.locator(".approval-detail pre")).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(firstTab).toBeFocused();
   await page.screenshot({ path: testInfo.outputPath("approval-narrow.png") });
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   await expect(trigger).toBeFocused();
+  await trigger.click();
+  await dialog.getByRole("button", { name: /去处理/ }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".pending-interaction-slot")).toBeFocused();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 

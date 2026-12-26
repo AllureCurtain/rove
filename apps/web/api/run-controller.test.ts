@@ -285,6 +285,14 @@ describe("approval authority", () => {
     expect(client.fetchJobState).toHaveBeenCalledTimes(2);
     expect(dispatch.mock.calls.map(([action]) => action.type)).toEqual(["job_state_synced"]);
   });
+  it("refreshes an expired question without repeating the answer", async () => {
+    const { controller, dispatch } = await observed();
+    client.submitInput.mockRejectedValueOnce(new Error("already answered"));
+    await expect(controller.answer("job-1", "input-1", "reply")).rejects.toThrow("Answer outcome not confirmed");
+    expect(client.submitInput).toHaveBeenCalledTimes(1);
+    expect(client.fetchJobState).toHaveBeenCalledTimes(2);
+    expect(dispatch.mock.calls.map(([action]) => action.type)).toEqual(["job_state_synced"]);
+  });
   it("bounds failed authoritative reads", async () => {
     const { controller } = await observed();
     client.submitApproval.mockRejectedValue(new Error("409"));
@@ -328,13 +336,23 @@ describe("plan approval authority", () => {
     const pending = deferred<ReturnType<typeof snapshot>>();
     client.submitPlanApproval.mockReturnValue(pending.promise);
     const first = controller.approvePlan("job-1", "approval-1", "auto", "run-1");
-    await controller.approvePlan("job-1", "approval-1", "auto", "run-1");
+    await expect(controller.approvePlan("job-1", "approval-1", "auto", "run-1")).resolves.toBe(false);
     expect(client.submitPlanApproval).toHaveBeenCalledTimes(1);
     expect(client.submitPlanApproval).toHaveBeenCalledWith("job-1", "approval-1", "auto", undefined);
     expect(dispatch).not.toHaveBeenCalled();
     pending.resolve(snapshot("running", 2));
-    await first;
+    await expect(first).resolves.toBe(true);
     expect(dispatch.mock.calls.map(([action]) => action.type)).toEqual(["job_state_synced"]);
+  });
+
+  it("does not authorize saving a policy from a late plan response after cancellation", async () => {
+    const { controller, source } = await observed();
+    const pending = deferred<ReturnType<typeof snapshot>>();
+    client.submitPlanApproval.mockReturnValue(pending.promise);
+    const approval = controller.approvePlan("job-1", "approval-1", "auto", "run-1");
+    source.emit("run_completed", { type: "run_completed", reason: "cancelled", run_id: "run-1" }, "4");
+    pending.resolve(snapshot("running", 2));
+    await expect(approval).resolves.toBe(false);
   });
 
   it("forwards reviewer feedback and step comments on a reject", async () => {

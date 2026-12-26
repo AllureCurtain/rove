@@ -32,14 +32,14 @@ function isApprovalPreference(mode: string): mode is ProductApprovalPreference {
  * run's drafted plan is waiting on approval, the bar shows the goal and the
  * step list and splits approval into the advertised modes — approving also
  * sets how the run's steps may mutate the workspace for the rest of the turn.
- * Choosing an approve-mode persists it as the default approval policy; the
+ * Saving a default is an independent opt-in after confirmation of the mode; the
  * backend still enforces `offered_modes` server-side, so an unadvertised mode
  * can never be submitted from here. Renders nothing when no gate is pending.
  *
  * The bar doubles as the review panel: each step row exposes a comment field
  * and the foot carries a free-text box. With a clean review the reject button
  * reads as a bare reject; once any step comment or feedback text exists the
- * same button reads "Send feedback (n)" and submits the review on
+ * same button reads "Reject with feedback (n)" and submits the review on
  * `mode: "reject"` so the server can record it on the resolved event.
  * Approving never carries review — the mode is the whole answer.
  */
@@ -47,12 +47,15 @@ export function PlanApprovalBar({
   gate,
   busy,
   onDecision,
+  allowSaveDefault = false,
 }: {
   gate: PlanApprovalGate | null;
+  allowSaveDefault?: boolean;
   busy: boolean;
-  onDecision: (approvalId: string, mode: "reject" | PlanApprovalMode, review?: PlanReviewSubmission) => void;
+  onDecision: (approvalId: string, mode: "reject" | PlanApprovalMode, review?: PlanReviewSubmission, persist?: boolean) => void;
 }) {
   const { t } = useCopy();
+  const [persist, setPersist] = useState(false);
   const [open, setOpen] = useState(true);
   const [feedback, setFeedback] = useState("");
   const [stepComments, setStepComments] = useState<Record<string, string>>({});
@@ -66,7 +69,7 @@ export function PlanApprovalBar({
       ? t("chat.planApprovalApproveAsk")
       : mode === "auto"
         ? t("chat.planApprovalApproveAuto")
-        : mode;
+        : t("chat.planApproveNever");
   const collectedComments: PlanStepComment[] = gate.plan.steps
     .filter((step) => (stepComments[step.id] ?? "").trim().length > 0)
     .map((step) => ({ step_id: step.id, comment: stepComments[step.id].trim() }));
@@ -172,11 +175,15 @@ export function PlanApprovalBar({
             aria-label={t("chat.planFeedbackLabel")}
             onChange={(event) => setFeedback(event.target.value)}
           />
-          <p className="plan-approval-bar__hint">
-            {t("chat.planApprovalPersistHint")}
-          </p>
+          <p className="plan-approval-bar__hint">{t("chat.planApprovalPersistHint")}</p>
         </div>
       ) : null}
+      {allowSaveDefault ? <label className="settings-checkbox">
+        <input type="checkbox" checked={persist} disabled={busy}
+          onChange={(event) => setPersist(event.target.checked)} />
+        {t("chat.planSaveDefault")}
+      </label> : null}
+      {hasReview ? <p className="plan-approval-bar__hint">{t("chat.planReviewHint")}</p> : null}
       <div className="plan-approval-bar__actions field-actions">
         {busy ? (
           <span role="status">{t("inspector.approvalSubmitting")}</span>
@@ -186,7 +193,10 @@ export function PlanApprovalBar({
             key={mode}
             type="button"
             disabled={busy}
-            onClick={() => onDecision(gate.approvalId, mode)}
+            className={mode === "ask" ? undefined : "secondary"}
+            onClick={() => persist
+              ? onDecision(gate.approvalId, mode, undefined, true)
+              : onDecision(gate.approvalId, mode)}
           >
             <CheckIcon />
             {modeLabel(mode)}

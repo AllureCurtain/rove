@@ -13,6 +13,8 @@ async function openWorkspace(page: Page) {
   await page.getByText("手动输入路径").click();
   await page.getByLabel("绝对路径").fill(WORKSPACE_ROOT);
   await page.getByRole("button", { name: "打开工作区", exact: true }).click();
+  await expect(page).toHaveURL(/\/w\/[^/]+$/u);
+  await page.getByRole("button", { name: "新任务", exact: true }).click();
   await expect(page).toHaveURL(/\/w\/workspace-1\/s\/session-1$/u);
   await expect(page.getByRole("textbox", { name: /输入消息/ })).toBeVisible();
 }
@@ -112,16 +114,7 @@ test("visual: approval card outside the fold", async ({ page }) => {
   await expect(page.getByLabel("审批")).toBeVisible();
   await shot(page, "11-approval");
 
-  // A second send while the run is busy queues a successor message with
-  // edit/move actions.
-  await composer(page).fill("queued follow-up");
-  await page.getByRole("button", { name: "发送" }).click();
-  const queued = page.locator(".queued-message").first();
-  await expect(queued).toBeVisible();
-  await queued.hover();
-  await page.waitForTimeout(150);
-  await shot(page, "12-queued-actions");
-
+  await expect(composer(page)).toBeHidden();
   // Approve: the tool runs to completion and the activity folds itself.
   await page.getByRole("button", { name: "批准" }).click();
   await expect(
@@ -196,4 +189,22 @@ test("visual: settings keyboard overrides, font scale, breathe", async ({ page }
   await page.getByRole("button", { name: "返回会话", exact: true }).click();
   await page.waitForTimeout(400);
   await shot(page, "22-font-scaled-chat");
+});
+
+test("visual: queued message actions while waiting for the model", async ({ page }) => {
+  await installMockProductApi(page, { mode: "waiting_model" });
+  await page.goto("/");
+  await openWorkspace(page);
+  await composer(page).fill("Write a note");
+  await composer(page).press("Enter");
+  await expect(page.getByRole("button", { name: "停止", exact: true })).toBeVisible();
+  // A second send while the run is busy queues a successor message with
+  // edit/move actions.
+  await composer(page).fill("queued follow-up");
+  await page.getByRole("button", { name: "加入队列" }).click();
+  const queued = page.locator(".queued-message").first();
+  await expect(queued).toBeVisible();
+  await queued.hover();
+  await page.waitForTimeout(150);
+  await shot(page, "12-queued-actions");
 });

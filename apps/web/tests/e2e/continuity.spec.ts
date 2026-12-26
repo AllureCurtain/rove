@@ -377,6 +377,10 @@ test("a committed job survives a disconnected response and delayed binding visib
 
   await page.goto(`/w/${workspace.id}/s/${session.id}`);
   const conversation = page.getByTestId("conversation-log");
+  let posts = 0;
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().endsWith("/messages")) posts++;
+  });
   await page.getByRole("textbox", { name: /输入消息/ }).fill("Write after disconnect");
   await page.getByRole("button", { name: "发送" }).click();
 
@@ -384,6 +388,7 @@ test("a committed job survives a disconnected response and delayed binding visib
   await expect(
     conversation.getByText("Write after disconnect", { exact: true }),
   ).toHaveCount(1);
+  expect(posts).toBe(1);
   expect(api.disconnectedJobStartResponses).toBe(1);
   expect(api.delayedJobBindingReads).toBe(1);
   expect(api.jobs).toHaveLength(1);

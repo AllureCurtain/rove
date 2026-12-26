@@ -7,13 +7,15 @@
  * back to waiting rather than being shown verbatim.
  */
 
-import type { TranscriptRunGroup } from "../lib/rove-state";
+import type { ToolCallView, TranscriptInputView, WorkbenchState } from "../lib/rove-state";
 import type { StreamEvent } from "../lib/rove-types";
 
 export type ActivityPhase =
   | { kind: "idle" }
   | { kind: "waiting-approval"; name: string }
   | { kind: "waiting-input" }
+  | { kind: "waiting-plan" }
+  | { kind: "stopping" }
   | { kind: "sending" }
   | { kind: "waiting-model" }
   | {
@@ -173,21 +175,48 @@ export function activityPhaseKey(phase: ActivityPhase): string {
   }
 }
 
-export function activityPhaseForTranscript(
-  phase: ActivityPhase,
-  timeline: readonly TranscriptRunGroup[],
-  busy: boolean,
-): ActivityPhase {
-  if (!busy) return IDLE_PHASE;
-  const latest = timeline.at(-1);
-  if (!latest || latest.inherited) return phase;
-  for (const item of latest.items) {
-    if (item.kind === "tool" && item.tool.status === "waiting" && item.tool.pendingApproval) {
-      return { kind: "waiting-approval", name: item.tool.name };
+export type PendingInteraction = { key: string } & (
+  | { kind: "plan"; gate: NonNullable<WorkbenchState["pendingPlanApproval"]> }
+  | { kind: "tool"; tool: ToolCallView; parentCallId?: string }
+  | { kind: "input"; input: TranscriptInputView }
+);
+
+/** Only the active run owns decisions. Retained and inherited panes are read-only. */
+export function pendingInteractions(state: WorkbenchState): PendingInteraction[] {
+  if (!state.busy || !state.activeJobId || !state.activeRunId) return [];
+  const pending: PendingInteraction[] = [];
+  const entries = new Map(state.timeline.map((entry, index) => [entry.entityId, { entry, index }]));
+  const current = (id?: string) => {
+    const row = id ? entries.get(id)?.entry : undefined;
+    return !row || (!row.inherited && row.runId === state.activeRunId);
+  };
+  const gate = state.pendingPlanApproval;
+  if (gate) pending.push({ key: "plan:" + gate.approvalId, kind: "plan", gate });
+  for (const tool of state.tools) {
+    if (tool.status !== "waiting" || !tool.pendingApproval || !current(tool.timelineId)) continue;
+    const parent = state.subagents.find((child) => child.tools.some((call) => call.id === tool.id));
+    pending.push({ kind: "tool", key: "tool:" + tool.id, tool, parentCallId: parent?.parentCallId });
+  }
+  for (const input of state.transcriptInputs) {
+    if (input.status === "waiting" && current(input.timelineId) && state.pendingInputs.some((item) => item.input_id === input.id)) {
+      pending.push({ kind: "input", key: "input:" + input.id, input });
     }
   }
-  if (latest.items.some((item) => item.kind === "input" && item.input.status === "waiting")) {
-    return { kind: "waiting-input" };
+  if (pending.length > 1) {
+    const position = (item: PendingInteraction) => {
+      if (item.kind === "plan") return -1;
+      const id = item.kind === "input" ? item.input.timelineId : item.tool.timelineId;
+      return id ? entries.get(id)?.index ?? Infinity : Infinity;
+    };
+    pending.sort((a, b) => position(a) - position(b));
   }
-  return phase;
+  return pending;
+}
+
+export function interactionPhase(request: PendingInteraction): ActivityPhase {
+  switch (request.kind) {
+    case "plan": return { kind: "waiting-plan" };
+    case "tool": return { kind: "waiting-approval", name: request.tool.name };
+    case "input": return { kind: "waiting-input" };
+  }
 }

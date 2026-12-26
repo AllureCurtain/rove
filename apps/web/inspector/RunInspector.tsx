@@ -2,7 +2,8 @@
 
 import { WorktreeReview } from "../delivery/WorktreeReview";
 import type { DeliveryWorktreeStatus } from "../product/product-api-types";
-import type { ApprovalRuleChoice } from "../lib/rove-types";
+import { interactionPhase, type ActivityPhase, type PendingInteraction } from "../chat/activity-phase";
+import { activityPhaseLabel } from "../chat/RuntimeStatusLane";
 
 
 import {
@@ -58,7 +59,7 @@ import type {
   ProductReviewFindingPageItem,
 } from "../product/product-api-types";
 
-import { ApprovalCard } from "../chat/Transcript";
+import { formatValue } from "../chat/tool-card";
 import { CompactionPanelView, type useSessionCompaction } from "../chat/CompactionPanel";
 import { SubagentsPanel } from "./SubagentsPanel";
 import { SubtaskTab } from "../collaboration/SubtaskTab";
@@ -119,9 +120,9 @@ export function RunInspector({
   panel,
   panelLayout,
   initialTabs,
-  approvalBusy = null,
-  approvalError = null,
-  onApproval,
+  interactions = [],
+  phase: activityPhase,
+  onGoToDecision,
   onStopSubagent,
   collaborationRefreshToken = 0,
   onCollaborationMutated,
@@ -163,9 +164,9 @@ export function RunInspector({
    * workbench previews).
    */
   initialTabs?: WorkPanelTabsState;
-  approvalBusy?: string | null;
-  approvalError?: string | null;
-  onApproval?: (tool: ToolCallView, decision: "approve" | "reject", rule?: ApprovalRuleChoice) => void;
+  interactions?: PendingInteraction[];
+  phase?: ActivityPhase;
+  onGoToDecision?: (key: string) => void;
   /**
    * Stop one delegated child under its parent `task` call id (issue #31). The
    * subagents tab's running rows surface it; absent, they stay read-only.
@@ -427,7 +428,7 @@ export function RunInspector({
   }, [activeReviewId]);
 
   const phase = resolveInspectorPhase(runState);
-  const waiting = runState.tools.filter((tool) => tool.pendingApproval);
+  const waiting = interactions.filter((item) => item.kind === "tool").map((item) => item.tool);
   // The separator owns the pointer/keyboard resize; the budget owns the cap.
   // The drag preview bypasses React entirely (--work-panel-preview), so the
   // committed width is also what the ARIA value reports. Maximize disables the
@@ -489,7 +490,7 @@ export function RunInspector({
                     {workPanelTabLabel(
                       { id: kind, kind },
                       t,
-                      { waiting: waiting.length, reviews: reviews.length },
+                      { waiting: interactions.length, reviews: reviews.length },
                     )}
                   </button>
                 </li>
@@ -501,40 +502,20 @@ export function RunInspector({
         return (
           <>
             <section className="approval-detail" aria-label={t("inspector.approvalDetail")}>
-              {approvalError ? <p role="alert">{approvalError}</p> : null}
-              {waiting.map((tool) => (
-                <button
-                  key={tool.id}
-                  type="button"
-                  className="secondary"
-                  onClick={() =>
-                    (panel?.setTarget ?? setFallbackTarget)({
-                      kind: "approval",
-                      jobId: runState.activeJobId!,
-                      runId: runState.activeRunId!,
-                      callId: tool.id,
-                    })
-                  }
-                >
-                  {tool.name} · {tool.id}
+              {interactions.map((item) => (
+                <button type="button" className="secondary" key={item.key}
+                  onClick={() => onGoToDecision?.(item.key)}>
+                  {activityPhaseLabel(interactionPhase(item), t)} · {t("chat.goToDecision")}
                 </button>
               ))}
-              {selectedApproval && onApproval ? (
+              {selectedApproval ? (
                 <>
-                  <p className="approval-detail__identity">
-                    {runState.activeRunId} / {selectedApproval.id}
-                  </p>
-                  <ApprovalCard
-                    tool={selectedApproval}
-                    busy={approvalBusy === selectedApproval.id}
-                    onApproval={onApproval}
-                  />
+                  <p className="approval-detail__identity">{runState.activeRunId} / {selectedApproval.id}</p>
+                  <pre tabIndex={0}>{formatValue(selectedApproval.pendingApproval?.args ?? selectedApproval.args)}</pre>
                 </>
-              ) : waiting.length > 0 || target?.kind === "approval" ? (
-                // A picked call that left the pending list gets the honest
-                // message — never imply this window granted it.
+              ) : target?.kind === "approval" ? (
                 <p role="status">{t("inspector.approvalUnavailable")}</p>
-              ) : (
+              ) : interactions.length ? null : (
                 <InspectorEmpty
                   icon={<ExclamationTriangleIcon />}
                   title={t("inspector.approvalsNone")}
@@ -783,7 +764,8 @@ export function RunInspector({
                   <div className="inspector-section__heading">
                     <h3>{t("inspector.summaryTitle")}</h3>
                     <span data-tone={statusTone(runState)}>
-                      {statusLabel(runState, waiting.length > 0, t)}
+                      {activityPhase && (interactions.length || activityPhase.kind === "stopping")
+                        ? activityPhaseLabel(activityPhase, t) : statusLabel(runState, false, t)}
                     </span>
                   </div>
                   <div className="inspector-kv inspector-kv--metrics">
@@ -977,7 +959,7 @@ export function RunInspector({
           {tabs.map((item, index) => {
             const selected = item.id === activeId;
             const label = workPanelTabLabel(item, t, {
-              waiting: waiting.length,
+              waiting: interactions.length,
               reviews: reviews.length,
             });
             const edge =

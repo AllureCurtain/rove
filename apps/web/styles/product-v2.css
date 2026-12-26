@@ -1246,17 +1246,24 @@ html[data-theme="dark"] .product-app-frame[data-ui-version="v2"] {
    fading underneath stay readable. */
 .product-app-frame[data-ui-version="v2"] .chat-composer-dock {
   position: absolute;
+  max-height: 100%;
   inset-inline: 0;
   bottom: 0;
   display: flex;
   justify-content: center;
-  align-items: flex-end;
+  align-items: flex-start;
   pointer-events: none;
   z-index: var(--z-dock);
 }
 
 .product-app-frame[data-ui-version="v2"] .chat-composer-dock > * {
   pointer-events: auto;
+}
+
+.product-app-frame[data-ui-version="v2"] .chat-composer-dock[data-overflow] {
+  overflow: auto;
+  pointer-events: auto;
+  scroll-padding-block-start: 58px;
 }
 
 /* §5.5: the switch progress is a 2px bar across the top of the transcript
@@ -2500,7 +2507,7 @@ html[data-reading-resizing="true"] * {
 
 .product-app-frame[data-ui-version="v2"] .approval-card__head small {
   overflow: hidden;
-  color: var(--v2-ink-3);
+  color: var(--v2-ink-2);
   font-size: 11px;
   font-weight: 500;
   text-overflow: ellipsis;
@@ -2902,8 +2909,8 @@ html[data-reading-resizing="true"] * {
   transition: gap var(--motion-duration-collapse) var(--motion-ease-out);
 }
 
-/* §6 takeover: the pending interaction never pops in — the slot enters on a
-   12px rise and fade, and on the way out it stays mounted (already inert)
+/* §6 takeover: the pending interaction enters on a 12px rise, and on the
+   way out it stays mounted (already inert)
    until the exit transition ends, so one question handing over to the next
    reads as an exit plus a new entrance instead of a swap. Enter is the out
    curve, exit the in curve, matching the raise/fall asymmetry the status bar
@@ -2942,39 +2949,206 @@ html[data-reading-resizing="true"] * {
 
 @keyframes pending-interaction-in {
   from {
-    opacity: 0;
     transform: translateY(12px);
   }
 
   to {
-    opacity: 1;
     transform: translateY(0);
   }
 }
 
-/* The takeover half below the fold: the composer shell never unmounts — the
-   draft and the dock height survive — but it crossfades to inert while an
-   interaction is pending, and the queue rows above it fold away, so the plate
-   is the one question the band asks. The shell's own run error folds with it:
-   a gated run cannot advance, and two `role="alert"` surfaces would compete. */
-.product-app-frame[data-ui-version="v2"] .composer-stack[data-pending] .chat-composer {
-  opacity: 0;
-  pointer-events: none;
+/* Decisions take an actual flex row, so their actions never sit under the composer. */
+.product-app-frame[data-ui-version="v2"] .chat-composer-dock[data-pending] {
+  position: relative;
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 84%;
+  align-items: stretch;
 }
 
-.product-app-frame[data-ui-version="v2"] .composer-stack[data-pending] .chat-composer .chat-error,
-.product-app-frame[data-ui-version="v2"] .composer-stack[data-pending] .composer-queue {
-  max-height: 0;
-  margin: 0;
-  padding: 0;
-  border-width: 0;
-  opacity: 0;
+.product-app-frame[data-ui-version="v2"] .composer-stack[data-pending] {
+  scroll-padding-block-start: 58px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.product-app-frame[data-ui-version="v2"] .composer-stack[data-pending] :is(.chat-composer, .composer-queue) {
+  display: none;
+}
+
+.product-app-frame[data-ui-version="v2"] .task-controls,
+.product-app-frame[data-ui-version="v2"] .decision-picker {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  padding: 3px 10px;
+  background: var(--v2-surface-raised);
+  border-radius: var(--v2-radius-md);
+  color: var(--v2-ink-2);
+  font-size: 13px;
+}
+
+.product-app-frame[data-ui-version="v2"] .task-controls {
+  position: sticky;
+  overflow: clip;
+  top: 0;
+  z-index: var(--z-edge);
+  flex: none;
+}
+
+.product-app-frame[data-ui-version="v2"] .task-controls .transcript-runtime-status,
+.product-app-frame[data-ui-version="v2"] .task-controls .runtime-status-indicator,
+.product-app-frame[data-ui-version="v2"] .decision-picker select {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.product-app-frame[data-ui-version="v2"] .task-controls .runtime-status-indicator__label {
   overflow: hidden;
-  transition:
-    opacity var(--motion-duration-collapse) var(--motion-ease-in),
-    max-height var(--motion-duration-collapse) var(--motion-ease-in),
-    margin var(--motion-duration-collapse) var(--motion-ease-in),
-    padding var(--motion-duration-collapse) var(--motion-ease-in);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.product-app-frame[data-ui-version="v2"] .decision-current {
+  min-width: 0;
+  flex: none;
+}
+
+.product-app-frame[data-ui-version="v2"] .decision-current .pending-interaction-slot:focus-visible {
+  outline: 2px solid var(--v2-signal);
+  outline-offset: -2px;
+}
+
+.product-app-frame[data-ui-version="v2"] .decision-current :is(.approval-card, .plan-approval-bar, .input-plate) {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  font-size: 13px;
+}
+
+.product-app-frame[data-ui-version="v2"] .decision-current :is(.plan-approval-bar__body, .approval-card__body, .input-plate__options),
+.product-app-frame[data-ui-version="v2"] .original-prompt pre,
+.product-app-frame[data-ui-version="v2"] .approval-detail pre {
+  max-height: 26dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .approval-card__body,
+.product-app-frame[data-ui-version="v2"] .approval-card__permissions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+  color: var(--v2-ink-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.product-app-frame[data-ui-version="v2"] .approval-card__body p,
+.product-app-frame[data-ui-version="v2"] .approval-card__permissions p {
+  margin: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .approval-card__body button {
+  justify-self: start;
+}
+
+.product-app-frame[data-ui-version="v2"] .approval-card__permissions .field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .approval-card__permissions .field span {
+  flex: none;
+  color: var(--v2-ink-2);
+}
+
+.product-app-frame[data-ui-version="v2"] .approval-card__permissions :is(select, input) {
+  min-width: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .composer-delivery {
+  justify-content: flex-end;
+  margin: 0;
+  flex-wrap: wrap;
+}
+
+.product-app-frame[data-ui-version="v2"] .trust-workspace {
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  color: var(--v2-ink-2);
+}
+
+.product-app-frame[data-ui-version="v2"] .original-prompt {
+  padding: 4px 12px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+@media (max-width: 960px), (max-height: 480px) {
+  .product-app-frame[data-ui-version="v2"] .chat-composer-dock[data-pending] {
+    max-height: 100%;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .decision-current .field-actions button,
+  .product-app-frame[data-ui-version="v2"] .task-controls button,
+  .product-app-frame[data-ui-version="v2"] .composer-delivery button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+/* Landscape phones and small windows keep the target, permission and actions
+   together. The proposed arguments can scroll independently of the buttons. */
+@media (max-height: 480px) {
+  .product-app-frame[data-ui-version="v2"] .decision-current .approval-card {
+    gap: 4px;
+    padding: 6px 10px;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .approval-card__head > span {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .approval-card__head > svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .approval-card__once-hint {
+    display: none;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .composer-stack .chat-composer__controls {
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .composer-stack .chat-composer textarea {
+    min-height: 44px;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .composer-stack .composer-queue {
+    max-height: 15dvh;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .decision-current .approval-card__body {
+    max-height: clamp(42px, 100dvh - 304px, 26dvh);
+  }
 }
 
 /* U15: predicted follow-up bubbles directly above the composer — the same quiet
@@ -3013,11 +3187,12 @@ html[data-reading-resizing="true"] * {
    edge). */
 .product-app-frame[data-ui-version="v2"] .composer-queue {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   /* The pending takeover folds the queue open again: slower out than in, on
      the status bar's raise/fall asymmetry. */
-  max-height: 480px;
-  overflow: hidden;
+  max-height: min(480px, 22dvh);
+  overflow: auto;
   transition:
     opacity var(--motion-duration-slow) var(--motion-ease-out),
     max-height var(--motion-duration-slow) var(--motion-ease-out),
@@ -3027,6 +3202,7 @@ html[data-reading-resizing="true"] * {
 
 .product-app-frame[data-ui-version="v2"] .queued-message {
   display: grid;
+  min-width: 0;
   gap: 4px;
   border-radius: var(--v2-radius-md);
   background: var(--v2-surface-sunken);
@@ -3441,6 +3617,7 @@ html[data-reading-resizing="true"] * {
 
 .product-app-frame[data-ui-version="v2"] .queued-message__row {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 8px;
   min-width: 0;
@@ -3454,7 +3631,7 @@ html[data-reading-resizing="true"] * {
 }
 
 .product-app-frame[data-ui-version="v2"] .queued-message__text {
-  flex: 1;
+  flex: 1 1 10em;
   min-width: 0;
   margin: 0;
   overflow: hidden;
@@ -3466,7 +3643,8 @@ html[data-reading-resizing="true"] * {
 
 .product-app-frame[data-ui-version="v2"] .queued-message__actions {
   display: inline-flex;
-  flex: none;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   gap: 4px;
 }
@@ -3478,6 +3656,7 @@ html[data-reading-resizing="true"] * {
 }
 
 .product-app-frame[data-ui-version="v2"] .queued-message__actions .icon-button {
+  width: 28px;
   min-width: 24px;
   min-height: 24px;
 }
@@ -3509,9 +3688,6 @@ html[data-reading-resizing="true"] * {
   background: var(--v2-surface-raised);
   box-shadow: var(--v2-shadow-md);
   padding: 8px 10px;
-  /* The shell never unmounts under a pending interaction — it crossfades to
-     inert instead, so the draft and the dock height survive the takeover. */
-  transition: opacity var(--motion-duration-fast) var(--motion-ease-standard);
 }
 
 .product-app-frame[data-ui-version="v2"] .chat-composer:focus-within {
@@ -3620,11 +3796,7 @@ html[data-reading-resizing="true"] * {
   color: var(--v2-surface-raised);
 }
 
-/* Streaming ripples: two staggered rings expand outward from the slot while a
-   run is live. Only compositor properties (opacity, transform) move. The rings
-   are the stop side's furniture — when the slot is Send (a draft is typed) the
-   button is about the draft, not the run, and the transcript tail lane owns
-   "what is it doing now" (§6.4). */
+/* The stop control pulses throughout the turn, including during follow-ups. */
 .product-app-frame[data-ui-version="v2"] .chat-composer__ripple {
   position: absolute;
   inset: 0;
@@ -5697,7 +5869,7 @@ html[data-work-panel-resizing] .product-app-frame[data-ui-version="v2"] .product
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
   gap: 20px;
   padding: 40px 24px;
   overflow-y: auto;
@@ -5767,6 +5939,10 @@ html[data-work-panel-resizing] .product-app-frame[data-ui-version="v2"] .product
   transform: translateX(-50%);
   display: grid;
   min-width: 180px;
+  max-width: 72vw;
+  max-height: 45dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
   padding: 4px;
   border: 1px solid var(--v2-rail-border);
   border-radius: var(--v2-radius-sm);
