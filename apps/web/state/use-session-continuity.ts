@@ -1,4 +1,5 @@
 "use client";
+import { useCopy } from "../copy/CopyProvider";
 import type { ApprovalRuleChoice } from "../lib/rove-types";
 
 
@@ -20,6 +21,7 @@ import {
   IDLE_PHASE,
   activityEventForStreamEvent,
   reduceActivityPhase,
+  pendingInteractions,
   type ActivityEvent,
   type ActivityPhase,
 } from "../chat/activity-phase";
@@ -122,6 +124,8 @@ export function useSessionContinuity({
   const [restoreState, setRestoreState] = useState<TranscriptRestoreState>({
     status: "idle",
   });
+  const { t } = useCopy();
+  const [checkingSend, setCheckingSend] = useState(false);
   const onTurnTerminalRef = useRef(onTurnTerminal);
   useEffect(() => {
     onTurnTerminalRef.current = onTurnTerminal;
@@ -131,6 +135,8 @@ export function useSessionContinuity({
   const [approvalBusyKey, setApprovalBusyKey] = useState<string | null>(null);
   const [approvalError, setApprovalError] = useState<string | null>(null);
   const approvalRequestsRef = useRef(new Set<string>());
+  const [stoppingJob, setStoppingJob] = useState<string | null>(null);
+  const stopRequest = useRef<string | null>(null);
   const [inputBusy, setInputBusy] = useState<string | null>(null);
   const [controls, setControls] = useState<ProductControl[]>([]);
   const [messages, setMessages] = useState<ProductMessage[]>([]);
@@ -236,6 +242,10 @@ export function useSessionContinuity({
   const clearControls = useCallback((options?: { preserveMessages?: boolean }) => {
     ++controlsGenerationRef.current;
     setApprovalBusyKey(null);
+    setInputBusy(null);
+    setCheckingSend(false);
+    setStoppingJob(null);
+    stopRequest.current = null;
     setApprovalError(null);
     setControls([]);
     setControlsLoading(false);
@@ -985,8 +995,13 @@ export function useSessionContinuity({
         void refreshMessages(sessionId);
         return { ok: true, code: null };
       } catch (error) {
-        setControlError(`Could not request intervention: ${describeError(error)}`);
-        void refreshMessages(sessionId);
+        if (focusedSessionRef.current !== sessionId) return { ok: false, code: null };
+        const ledger = await refreshMessages(sessionId);
+        if (focusedSessionRef.current !== sessionId) return { ok: false, code: null };
+        const entry = ledger?.find((item) => item.id === messageId);
+        setControlError(delivery === "current_run"
+          ? t(entry?.status === "queued" ? "chat.interjectQueued" : "chat.interjectUnconfirmed")
+          : describeError(error));
         return {
           ok: false,
           code: error instanceof ProductApiError ? error.code : null,
@@ -995,7 +1010,7 @@ export function useSessionContinuity({
         setControlBusy((current) => (current === busyId ? null : current));
       }
     },
-    [catalogRef, productClient, refreshMessages, upsertMessage],
+    [catalogRef, productClient, refreshMessages, upsertMessage, t],
   );
 
   /**
@@ -1045,7 +1060,7 @@ export function useSessionContinuity({
     async (messageId: string) => {
       const sessionId = focusedSessionRef.current ?? catalogRef.current.active.sessionId;
       if (!sessionId) {
-        return;
+        return false;
       }
       const busyId = `revoke-message:${messageId}`;
       setControlBusy(busyId);
@@ -1053,9 +1068,12 @@ export function useSessionContinuity({
       try {
         upsertMessage(await productClient.revokeMessage(sessionId, messageId));
         void refreshMessages(sessionId);
+        return focusedSessionRef.current === sessionId;
       } catch (error) {
+        if (focusedSessionRef.current !== sessionId) return false;
         setControlError(`Could not revoke message: ${describeError(error)}`);
         void refreshMessages(sessionId);
+        return false;
       } finally {
         setControlBusy((current) => (current === busyId ? null : current));
       }
@@ -1271,48 +1289,46 @@ export function useSessionContinuity({
       // title. The value is computed here and written only once the server has
       // accepted the message, so a rejected send never names a session.
       const autoTitle = autoSessionTitle(trimmed);
-      let accepted: ProductMessage | null = null;
-      let lastError: unknown;
-      trackActivityPhase({ type: "send" });
-      for (const delayMs of MESSAGE_SUBMISSION_RETRY_DELAYS_MS) {
-        if (delayMs > 0) {
-          await waitForReconciliationDelay(delayMs);
-        }
-        if (focusedSessionRef.current !== session.id) {
+      if (focusedSessionRef.current !== session.id) return false;
+      let accepted: ProductMessage;
+      let attachedAfterDisconnect = false;
+      if (!approvalContextRef.current.runState.busy) trackActivityPhase({ type: "send" });
+      try {
+        accepted = await productClient.sendMessage(session.id, {
+          content: trimmed,
+          idempotency_key: idempotencyKey,
+          ...(attachments.length > 0 ? { attachments } : {}),
+          ...(workbench ? { workbench } : {}),
+        });
+      } catch (error) {
+        if (focusedSessionRef.current !== session.id) return false;
+        if (!isAmbiguousJobStartError(error)) {
+          messageRequestsRef.current.delete(requestKey);
+          dispatch({ type: "set_error", error: "Could not send message: " + describeError(error) });
           return false;
         }
-        try {
-          accepted = await productClient.sendMessage(session.id, {
-            content: trimmed,
-            idempotency_key: idempotencyKey,
-            ...(attachments.length > 0 ? { attachments } : {}),
-            ...(workbench ? { workbench } : {}),
-          });
-          break;
-        } catch (error) {
-          lastError = error;
-          if (!isAmbiguousJobStartError(error)) {
-            break;
-          }
-          dispatch({
-            type: "set_status",
-            statusText: "Confirming whether the server accepted this message",
-          });
+        // A lost response may already have started a turn. Only read back the
+        // binding and ledger. An explicit retry retains the original key.
+        setCheckingSend(true);
+        attachedAfterDisconnect = session.status === "idle" && await reconcileAcceptedSuccessor(session);
+        if (focusedSessionRef.current !== session.id) return false;
+        const ledger = await refreshMessages(session.id);
+        if (focusedSessionRef.current !== session.id) return false;
+        setCheckingSend(false);
+        const binding = findSession(catalogRef.current, session.id);
+        const match = attachedAfterDisconnect && binding?.activeRunId && ledger?.find((entry) =>
+          entry.successor_run_id === binding.activeRunId && entry.content === trimmed &&
+          (entry.attachments ?? []).map((item) => item.attachment_id).sort().join(",") === attachmentKey,
+        );
+        if (!match || workbench) {
+          dispatch({ type: "set_error", error: t("chat.unconfirmedSend") });
+          return false;
         }
-      }
-      if (!accepted) {
-        const detail = describeError(lastError);
-        if (!isAmbiguousJobStartError(lastError)) {
-          messageRequestsRef.current.delete(requestKey);
-        }
-        dispatch({ type: "set_error", error: `Could not send message: ${detail}` });
-        if (isLikelyNetworkError(detail)) {
-          setConnection("error");
-        }
-        return false;
+        accepted = match;
       }
 
       messageRequestsRef.current.delete(requestKey);
+      if (focusedSessionRef.current !== session.id) return true;
       upsertMessage(accepted);
       if (delivery === "current_run" && accepted.status === "queued") {
         // Composed interjection: the message is durable in the queue, and this
@@ -1346,7 +1362,7 @@ export function useSessionContinuity({
       const successorExpected =
         accepted.status === "claimed_successor" ||
         (accepted.status === "queued" && (session.status === "idle" || observedPreviousTerminal));
-      if (successorExpected) {
+      if (successorExpected && !attachedAfterDisconnect) {
         const attached = await reconcileAcceptedSuccessor(session);
         if (!attached && focusedSessionRef.current === session.id) {
           await refreshMessages(session.id);
@@ -1368,6 +1384,7 @@ export function useSessionContinuity({
       productClient,
       promoteMessage,
       reconcileAcceptedSuccessor,
+      t,
       refreshMessages,
       setConnection,
       updateSessionTitle,
@@ -1386,25 +1403,41 @@ export function useSessionContinuity({
     [send],
   );
 
+  const stopping = runState.busy && stoppingJob !== null && stoppingJob === runState.activeJobId;
+  useEffect(() => {
+    if (!runState.busy || runState.activeJobId !== stoppingJob) {
+      stopRequest.current = null;
+      setStoppingJob(null);
+    }
+  }, [runState.busy, runState.activeJobId, stoppingJob]);
+
   const cancel = useCallback(async () => {
-    if (!runState.activeJobId) {
-      return;
-    }
+    const { runState: state, activeSession: session } = approvalContextRef.current;
+    const jobId = state.activeJobId;
+    const controller = controllerRef.current;
+    if (!jobId || !state.busy || !controller || stopRequest.current ||
+        !session || focusedSessionRef.current !== session.id) return false;
+    stopRequest.current = jobId;
+    setStoppingJob(jobId);
     try {
-      await controllerRef.current?.cancel(runState.activeJobId);
+      const cancelled = await controller.cancel(jobId);
+      return cancelled && focusedSessionRef.current === session.id;
     } catch (error) {
-      if (!isRunControllerInactive(error)) {
-        dispatch({ type: "set_error", error: describeError(error) });
+      if (stopRequest.current === jobId && controllerRef.current === controller) {
+        stopRequest.current = null;
+        setStoppingJob(null);
+        if (!isRunControllerInactive(error)) dispatch({ type: "set_error", error: describeError(error) });
       }
+      return false;
     }
-  }, [runState.activeJobId]);
+  }, [dispatch]);
 
   const approve = useCallback(
     async (tool: ToolCallView, decision: "approve" | "reject", rule?: ApprovalRuleChoice) => {
       const { activeSession: session, runState: state } = approvalContextRef.current;
       const controller = controllerRef.current;
       const currentTool = state.tools.find((item) => item === tool);
-      if (!session || focusedSessionRef.current !== session.id || !controller ||
+      if (stopRequest.current || !state.busy || !session || focusedSessionRef.current !== session.id || !controller ||
           !state.activeJobId || !state.activeRunId || !currentTool?.pendingApproval) return;
       const key = JSON.stringify([session.workspaceId, session.id,
         state.activeJobId, state.activeRunId, tool.id]);
@@ -1445,7 +1478,7 @@ export function useSessionContinuity({
     async (approvalId: string, mode: string, review?: PlanReviewSubmission) => {
       const { activeSession: session, runState: state } = approvalContextRef.current;
       const controller = controllerRef.current;
-      if (!session || focusedSessionRef.current !== session.id || !controller ||
+      if (stopRequest.current || !state.busy || !session || focusedSessionRef.current !== session.id || !controller ||
           !state.activeJobId || !state.activeRunId ||
           state.pendingPlanApproval?.approvalId !== approvalId) return;
       const key = JSON.stringify(["plan", session.workspaceId, session.id,
@@ -1463,8 +1496,10 @@ export function useSessionContinuity({
           current.runState.activeRunId === state.activeRunId;
       };
       try {
-        await controller.approvePlan(state.activeJobId, approvalId, mode, state.activeRunId, review);
-        if (isCurrent()) void refreshStatusesRef.current();
+        const confirmed = await controller.approvePlan(state.activeJobId, approvalId, mode, state.activeRunId, review);
+        if (!isCurrent() || stopRequest.current) return false;
+        void refreshStatusesRef.current();
+        return confirmed;
       } catch (error) {
         if (isCurrent() && !isRunControllerInactive(error)) {
           setApprovalError(describeError(error));
@@ -1479,21 +1514,27 @@ export function useSessionContinuity({
 
   const answer = useCallback(
     async (inputId: string, value: string) => {
-      if (!runState.activeJobId) {
-        return;
-      }
+      const { activeSession: session, runState: state } = approvalContextRef.current;
+      const controller = controllerRef.current;
+      if (!controller || !state.activeJobId || !session || !state.busy || stopRequest.current ||
+          focusedSessionRef.current !== session.id || !state.pendingInputs.some((item) => item.input_id === inputId)) return;
+      const key = JSON.stringify(["input", session.id, state.activeJobId, state.activeRunId, inputId]);
+      if (approvalRequestsRef.current.has(key)) return;
+      approvalRequestsRef.current.add(key);
       setInputBusy(inputId);
+      setApprovalError(null);
       try {
-        await controllerRef.current?.answer(runState.activeJobId, inputId, value);
+        await controller.answer(state.activeJobId, inputId, value);
       } catch (error) {
-        if (!isRunControllerInactive(error)) {
-          dispatch({ type: "set_error", error: describeError(error) });
+        if (controllerRef.current === controller && !isRunControllerInactive(error)) {
+          setApprovalError(describeError(error));
         }
       } finally {
-        setInputBusy(null);
+        approvalRequestsRef.current.delete(key);
+        if (controllerRef.current === controller) setInputBusy(null);
       }
     },
-    [runState.activeJobId],
+    [],
   );
 
   /**
@@ -1541,19 +1582,18 @@ export function useSessionContinuity({
     [activeSession, productClient],
   );
 
+  const interactions = pendingInteractions(runState);
+  const waiting = interactions.length > 0;
   useEffect(() => {
     if (!activeSession || focusedSessionRef.current !== activeSession.id) {
       return;
     }
-    const waiting = runState.tools.some(
-      (tool) => tool.pendingApproval || tool.status === "waiting",
-    );
     if (waiting && activeSession.status !== "needs_attention") {
       markSession(activeSession.id, { status: "needs_attention" });
     } else if (!waiting && runState.busy && activeSession.status !== "running") {
       markSession(activeSession.id, { status: "running" });
     }
-  }, [activeSession, markSession, runState.busy, runState.tools]);
+  }, [activeSession, markSession, runState.busy, waiting]);
 
   useEffect(() => {
     if (
@@ -1584,6 +1624,9 @@ export function useSessionContinuity({
 
   return {
     runState,
+    interactions,
+    checkingSend,
+    stopping,
     activityPhase,
     restoreState,
     hasOlderHistory: olderHistory.hasMore,
@@ -1634,7 +1677,6 @@ export function useSessionContinuity({
 
 const MAX_PENDING_CONTROL_REQUESTS = 32;
 const MAX_PENDING_MESSAGE_REQUESTS = 32;
-const MESSAGE_SUBMISSION_RETRY_DELAYS_MS = [0, 100, 200, 400] as const;
 const TERMINAL_RECONCILIATION_DELAYS_MS = [0, 100, 200, 400, 800, 1_000] as const;
 /**
  * How long one stranded confirm waits out a `product_session_active` refusal.

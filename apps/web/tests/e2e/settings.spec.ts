@@ -678,7 +678,8 @@ test.describe("mobile settings", () => {
 
     await page.goto("/settings/workspace");
     await expect(page.getByRole("heading", { name: "工作区路径" })).toBeVisible();
-    await expect(page.getByText(workspace.canonical_root)).toBeVisible();
+    await expect(page.locator(".trust-workspace")).toContainText(workspace.canonical_root);
+    await expect(page.getByText(workspace.canonical_root, { exact: true })).toBeVisible();
 
     const layout = await page.evaluate(() => {
       const nav = document.querySelector<HTMLElement>(".settings-nav");

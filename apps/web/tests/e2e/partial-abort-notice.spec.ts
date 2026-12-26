@@ -21,6 +21,8 @@ async function openWaitingRun(page: Page, salvageOnCancel?: string) {
   await page.getByText("手动输入路径").click();
   await page.getByLabel("绝对路径").fill("D:/tmp/rove-partial-abort");
   await page.getByRole("button", { name: "打开工作区", exact: true }).click();
+  await expect(page).toHaveURL(/\/w\/[^/]+$/u);
+  await page.getByRole("button", { name: "新任务", exact: true }).click();
   const composer = page.getByRole("textbox", { name: /输入消息/ });
   await expect(composer).toBeEnabled();
   return {

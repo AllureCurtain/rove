@@ -116,7 +116,7 @@ export function HomeSurface({
       {onboarding ? (
         <OnboardingChecklist
           facts={onboarding}
-          onOpenWorkspace={() => setDialogOpen(true)}
+          showProviderAction={sendBlocked?.action !== "providers"}
           onOpenProviders={onOpenProviders}
         />
       ) : null}
@@ -353,6 +353,8 @@ function HomeWorkspaceSwitcher({
               }}
             >
               {workspace.displayName}
+              {workspaces.some((other) => other.id !== workspace.id && other.displayName === workspace.displayName)
+                ? " · " + workspace.rootPath : null}
             </button>
           ))}
           <button
@@ -381,11 +383,11 @@ function HomeWorkspaceSwitcher({
  */
 function OnboardingChecklist({
   facts,
-  onOpenWorkspace,
+  showProviderAction,
   onOpenProviders,
 }: {
   facts: { hasProvider: boolean; hasWorkspace: boolean; hasSession: boolean };
-  onOpenWorkspace: () => void;
+  showProviderAction: boolean;
   onOpenProviders: () => void;
 }) {
   const { t } = useCopy();
@@ -403,7 +405,7 @@ function OnboardingChecklist({
       id: "provider",
       done: facts.hasProvider,
       label: t("home.onboardProvider"),
-      action: facts.hasProvider
+      action: facts.hasProvider || !showProviderAction
         ? undefined
         : { label: t("home.configureModel"), run: onOpenProviders },
     },
@@ -411,9 +413,6 @@ function OnboardingChecklist({
       id: "workspace",
       done: facts.hasWorkspace,
       label: t("home.onboardWorkspace"),
-      action: facts.hasWorkspace
-        ? undefined
-        : { label: t("home.openWorkspace"), run: onOpenWorkspace },
     },
     {
       id: "prompt",

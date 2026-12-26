@@ -32,6 +32,8 @@ async function openWaitingRun(page: Page) {
   await page.getByText("手动输入路径").click();
   await page.getByLabel("绝对路径").fill("D:/tmp/rove-smart-stop");
   await page.getByRole("button", { name: "打开工作区", exact: true }).click();
+  await expect(page).toHaveURL(/\/w\/[^/]+$/u);
+  await page.getByRole("button", { name: "新任务", exact: true }).click();
   const composer = page.getByRole("textbox", { name: /输入消息/ });
   await expect(composer).toBeEnabled();
   return { api, composer, stop: page.getByRole("button", { name: "停止", exact: true }) };
@@ -105,4 +107,32 @@ test("without a snapshot the stop falls back to the folded text", async ({ page 
   await expect(page.locator(".shell-alert")).toContainText(
     "刚才的消息已放回输入框",
   );
+});
+
+test("a delayed stop keeps a newer draft and its pasted content", async ({ page }) => {
+  const { composer, stop } = await openWaitingRun(page);
+  await composer.fill("Original instruction");
+  await composer.press("Enter");
+  await expect(stop).toBeVisible();
+  await composer.fill("Next instruction");
+  await pasteIntoComposer(composer, PASTED);
+  let release!: () => void;
+  const response = new Promise<void>((resolve) => { release = resolve; });
+  let stops = 0;
+  await page.route("**/api/jobs/*/cancel", async (route) => {
+    stops++;
+    await response;
+    await route.fallback();
+  });
+  await stop.click();
+  await expect(stop).toBeDisabled();
+  await expect(page.locator(".transcript-runtime-status")).toHaveText("正在停止");
+  await composer.fill("Updated instruction");
+  release();
+  await expect(stop).toBeHidden();
+  await expect(composer).toHaveValue("Updated instruction");
+  await expect(page.locator(".paste-chip")).toHaveCount(1);
+  await page.getByText("查看原指令").click();
+  await expect(page.locator(".original-prompt")).toContainText("Original instruction");
+  expect(stops).toBe(1);
 });

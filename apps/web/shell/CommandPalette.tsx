@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { useActiveMarker } from "../lib/active-marker";
 import {
@@ -63,7 +63,7 @@ export function CommandPalette({
 
   // Opening hands focus to the input: the next action after ⌘K is typing. A
   // fresh open also starts from an empty query rather than the last search.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) {
       return;
     }
@@ -73,8 +73,8 @@ export function CommandPalette({
         : null;
     setQuery("");
     setSelectedId(null);
-    const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
-    return () => window.cancelAnimationFrame(frame);
+    // Escape and the first typed character must reach the dialog on its first frame.
+    inputRef.current?.focus();
   }, [open]);
 
   // Closing returns focus to whatever held it, so the palette is not a focus trap

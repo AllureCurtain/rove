@@ -67,11 +67,9 @@ describe("Transcript", () => {
     const html = renderTranscript(
       <Transcript
         timeline={timeline}
-        approvalBusy={null}
         restoreState={{ status: "complete", sessionId: "session-1" }}
         onRetryRestore={vi.fn()}
         onStartNewSession={vi.fn()}
-        onApproval={vi.fn()}
       />,
     );
 
@@ -132,21 +130,16 @@ describe("Transcript", () => {
     const html = renderTranscript(
       <Transcript
         timeline={timeline}
-        approvalBusy={null}
         restoreState={{ status: "complete", sessionId: "session-1" }}
         onRetryRestore={vi.fn()}
         onStartNewSession={vi.fn()}
-        onApproval={vi.fn()}
       />,
     );
 
-    // The approval card is rendered before the fold body — and even when the
-    // body is collapsed it stays in the DOM: a blocked run must keep its
-    // interaction reachable.
     expect(html).toContain("write_file");
-    expect(html.indexOf("approval-card")).toBeLessThan(
-      html.indexOf("activity-group__body"),
-    );
+    expect(html).toContain("needs approval");
+    expect(html).not.toContain("approval-card");
+    expect(html.indexOf("write_file")).toBeLessThan(html.indexOf("activity-group__body"));
   });
 
   it("keeps a waiting input out of the transcript — the card lives on the composer plate", () => {
@@ -175,11 +168,9 @@ describe("Transcript", () => {
     const html = renderTranscript(
       <Transcript
         timeline={timeline}
-        approvalBusy={null}
         restoreState={{ status: "complete", sessionId: "session-1" }}
         onRetryRestore={vi.fn()}
         onStartNewSession={vi.fn()}
-        onApproval={vi.fn()}
       />,
     );
 
@@ -218,11 +209,9 @@ describe("Transcript", () => {
     const html = renderTranscript(
       <Transcript
         timeline={timeline}
-        approvalBusy={null}
         restoreState={{ status: "complete", sessionId: "child-session" }}
         onRetryRestore={vi.fn()}
         onStartNewSession={vi.fn()}
-        onApproval={vi.fn()}
       />,
     );
 
@@ -234,13 +223,11 @@ describe("Transcript", () => {
     const html = renderTranscript(
       <Transcript
         timeline={singleRunTimeline()}
-        approvalBusy={null}
         restoreState={{ status: "complete", sessionId: "session-1" }}
         olderHistory={{ hasMore: true, cursor: 5, loading: false, error: null }}
         onLoadOlderHistory={vi.fn()}
         onRetryRestore={vi.fn()}
         onStartNewSession={vi.fn()}
-        onApproval={vi.fn()}
       />,
     );
     expect(html).toContain("load-older-history");
@@ -255,13 +242,11 @@ describe("Transcript", () => {
       const withoutPage = renderTranscript(
         <Transcript
           timeline={singleRunTimeline()}
-          approvalBusy={null}
           restoreState={{ status: "complete", sessionId: "session-1" }}
           olderHistory={olderHistory}
           onLoadOlderHistory={vi.fn()}
           onRetryRestore={vi.fn()}
           onStartNewSession={vi.fn()}
-          onApproval={vi.fn()}
         />,
       );
       expect(withoutPage).not.toContain("load-older-history");
@@ -278,13 +263,11 @@ describe("Transcript", () => {
       renderTranscript(
         <Transcript
           timeline={singleRunTimeline()}
-          approvalBusy={null}
           restoreState={{ status: "complete", sessionId: "session-1" }}
           olderHistory={olderHistory}
           onLoadOlderHistory={vi.fn()}
           onRetryRestore={vi.fn()}
           onStartNewSession={vi.fn()}
-          onApproval={vi.fn()}
         />,
       );
 
@@ -347,11 +330,9 @@ describe("Transcript", () => {
     const html = renderTranscript(
       <Transcript
         timeline={timeline}
-        approvalBusy={null}
         restoreState={{ status: "complete", sessionId: "session-1" }}
         onRetryRestore={vi.fn()}
         onStartNewSession={vi.fn()}
-        onApproval={vi.fn()}
       />,
     );
 

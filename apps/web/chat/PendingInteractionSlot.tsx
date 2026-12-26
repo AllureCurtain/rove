@@ -1,16 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentProps } from "react";
 
 import type { PlanReviewSubmission } from "../api/run-controller";
-import type { TranscriptInputView } from "../lib/rove-state";
+import { ApprovalCard } from "./Transcript";
+import type { ToolCallView, TranscriptInputView } from "../lib/rove-state";
 import { InputPlate } from "./InputPlate";
 import { readSlotExitTimeoutMs } from "./pending-interaction-motion";
 import { PlanApprovalBar, type PlanApprovalGate, type PlanApprovalMode } from "./PlanApprovalBar";
 
-/** The interaction the slot carries: a plan gate leads, a waiting input fills it. */
+/** The live plan, tool request or question carried by a decision form. */
 interface SlotPresence {
   key: string;
+  tool?: ToolCallView;
   gate: PlanApprovalGate | null;
   input: TranscriptInputView | null;
 }
@@ -18,10 +20,12 @@ interface SlotPresence {
 function presenceOf(
   gate: PlanApprovalGate | null,
   input: TranscriptInputView | null,
+  tool?: ToolCallView,
 ): SlotPresence | null {
   if (gate) {
     return { key: `plan:${gate.approvalId}`, gate, input: null };
   }
+  if (tool) return { key: "tool:" + tool.id, tool, gate: null, input: null };
   if (input) {
     return { key: `input:${input.id}`, gate: null, input };
   }
@@ -29,16 +33,13 @@ function presenceOf(
 }
 
 function samePresence(a: SlotPresence | null, b: SlotPresence | null): boolean {
-  return a?.key === b?.key && a?.gate === b?.gate && a?.input === b?.input;
+  return a?.key === b?.key && a?.gate === b?.gate && a?.input === b?.input && a?.tool === b?.tool;
 }
 
 /**
  * The single pending-interaction slot on the composer stack (design §6).
  *
- * A run can only be parked on one question at a time — a plan gate or an input
- * request — and the slot enforces that visually: the plan gate leads (it
- * blocks the run's first step), the input card fills the slot otherwise, and
- * the two never stack. Both render nothing when no interaction is pending.
+ * Each request owns its form state while the user switches between decisions.
  *
  * The slot is a takeover, not a pop-in: the plate enters with a 12px rise and
  * fade, and on the way out it stays mounted — already inert and out of the
@@ -53,6 +54,7 @@ function samePresence(a: SlotPresence | null, b: SlotPresence | null): boolean {
 export function PendingInteractionSlot({
   gate,
   gateBusy,
+  toolCard,
   onGateDecision,
   input,
   inputBusy,
@@ -61,7 +63,8 @@ export function PendingInteractionSlot({
 }: {
   gate: PlanApprovalGate | null;
   gateBusy: boolean;
-  onGateDecision: (approvalId: string, mode: "reject" | PlanApprovalMode, review?: PlanReviewSubmission) => void;
+  toolCard?: ComponentProps<typeof ApprovalCard>;
+  onGateDecision: (approvalId: string, mode: "reject" | PlanApprovalMode, review?: PlanReviewSubmission, persist?: boolean) => void;
   input: TranscriptInputView | null;
   inputBusy: boolean;
   onInputSubmit: (inputId: string, answer: string) => void;
@@ -71,7 +74,7 @@ export function PendingInteractionSlot({
   // is what is on screen. During an exit they differ — rendered keeps its
   // plate, frozen with the props that plate arrived with, until the
   // transition ends.
-  const [live, setLive] = useState<SlotPresence | null>(() => presenceOf(gate, input));
+  const [live, setLive] = useState<SlotPresence | null>(() => presenceOf(gate, input, toolCard?.tool));
   const [rendered, setRendered] = useState<SlotPresence | null>(live);
   const [cancelBusy, setCancelBusy] = useState(false);
   const cancelInFlight = useRef(false);
@@ -86,7 +89,7 @@ export function PendingInteractionSlot({
       setCancelBusy(false);
     }
   }
-  const next = presenceOf(gate, input);
+  const next = presenceOf(gate, input, toolCard?.tool);
   if (!samePresence(next, live)) {
     setLive(next);
     if (next !== null) {
@@ -144,15 +147,19 @@ export function PendingInteractionSlot({
     <div
       ref={slotRef}
       className="pending-interaction-slot"
+      tabIndex={-1}
       data-exiting={exiting ? "true" : undefined}
       inert={exiting ? true : undefined}
       aria-hidden={exiting ? true : undefined}
     >
       <div className="pending-interaction-slot__clip">
-        {rendered.gate ? (
+        {rendered.tool && toolCard ? (
+          <ApprovalCard key={rendered.key} {...toolCard} />
+        ) : rendered.gate ? (
           <PlanApprovalBar
             key={rendered.key}
             gate={rendered.gate}
+            allowSaveDefault
             busy={gateBusy}
             onDecision={onGateDecision}
           />

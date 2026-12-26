@@ -178,6 +178,6 @@ test("a dropped interjection is not offered a retry the server would refuse", as
   await expect(bubble).toHaveAttribute("data-status", "needs_attention");
   await expect(bubble.getByRole("button", { name: "重试这条消息" })).toHaveCount(0);
   // Its existing affordance is untouched.
-  await expect(bubble.getByRole("button", { name: "撤销该消息" })).toBeVisible();
+  await expect(bubble.getByRole("button", { name: "移出队列" })).toBeVisible();
   expect(api.followupConfirmRequests).toEqual([]);
 });

@@ -37,7 +37,6 @@ import {
 import {
   lastRestorableUserMessage,
   salvagedPartialAfter,
-  shouldRestoreOnStop,
   stopBoundary,
 } from "../chat/smart-stop";
 import { COMPOSER_FILE_SOURCE_LIMIT } from "../chat/Composer";
@@ -46,7 +45,8 @@ import { transcriptLocateTarget } from "../chat/transcript-locate";
 import { CopyProvider, useCopy } from "../copy/CopyProvider";
 import { Transcript } from "../chat/Transcript";
 import { SessionSettleVeil } from "../chat/SessionSettleVeil";
-import { IDLE_PHASE } from "../chat/activity-phase";
+import { interactionPhase, type PendingInteraction } from "../chat/activity-phase";
+import { activityPhaseLabel, RuntimeStatusLane } from "../chat/RuntimeStatusLane";
 import { ExportPanel } from "../inspector/ExportPanel";
 import { RunInspector } from "../inspector/RunInspector";
 import { useWorkPanel } from "../inspector/use-work-panel";
@@ -579,12 +579,6 @@ function ServerProductApp({ draftStore }: {
         ? "error"
         : "idle";
   const busy = continuity.runState.busy;
-  // §6: the waiting input on this run — the pending-interaction slot shows at
-  // most one card, so the first unanswered request is the one it renders.
-  const waitingInput =
-    continuity.runState.transcriptInputs.find(
-      (input) => input.status === "waiting",
-    ) ?? null;
   const sessionCompaction = useSessionCompaction({
     sessionId: activeSession?.id ?? null,
     sessionStatus: activeSession?.status ?? null,
@@ -671,12 +665,21 @@ function ServerProductApp({ draftStore }: {
     message: string;
     attachments: ProductMessageAttachmentRequest[];
     issuedAt: number;
+    intent: number;
+    version: number;
   } | null>(null);
   // §9.2: a submit attempted while the home send is blocked escalates the
   // persistent hint into an assertive inline message.
+  const [homeOpenFailed, setHomeOpenFailed] = useState(false);
   const [homeSendAlerted, setHomeSendAlerted] = useState(false);
   // W5: the outcome of the last smart stop, shown once above the transcript.
   const [stopNotice, setStopNotice] = useState<string | null>(null);
+  const [originalPrompt, setOriginalPrompt] = useState<string | null>(null);
+  useEffect(() => {
+    setOriginalPrompt(null);
+    setStopNotice(null);
+    setEditingQueuedMessageId(null);
+  }, [activeSession?.id]);
   // R2b: the identity of every message that had already settled in the session
   // when the stop was pressed. The salvage marker is a fact about *this* run, so
   // the composer notice is derived against this boundary instead of against "the
@@ -743,6 +746,29 @@ function ServerProductApp({ draftStore }: {
     [continuity.runState],
   );
   const activeMessages = continuity.messages;
+  const runKey = JSON.stringify([displayWorkspace?.id, displaySession?.id,
+    continuity.runState.activeJobId, continuity.runState.activeRunId]);
+  const interactions = paneSettled && transcriptRestoreState.status !== "loading"
+    ? continuity.interactions : [];
+  const [selection, setSelection] = useState<{ run: string; key: string } | null>(null);
+  const selected = interactions.find((item) => selection?.run === runKey && item.key === selection.key)
+    ?? interactions[0];
+  useEffect(() => {
+    if (selected && (selection?.run !== runKey || selection.key !== selected.key)) {
+      setSelection({ run: runKey, key: selected.key });
+    }
+  }, [runKey, selected?.key, selection]);
+  const phase = continuity.stopping ? { kind: "stopping" } as const
+    : selected ? interactionPhase(selected) : continuity.activityPhase;
+  const decisionLabel = (item: PendingInteraction) => activityPhaseLabel(interactionPhase(item), t);
+  const dockFocus = useRef<"composer" | "decision" | null>(null);
+  function goToDecision(key: string) {
+    if ((mobileLayout && !inspectorCollapsed) || panelMaximized) panel.close();
+    setSelection({ run: runKey, key });
+    requestAnimationFrame(() => {
+      composerDockRef.current?.querySelector<HTMLElement>(".decision-current .pending-interaction-slot")?.focus();
+    });
+  }
   const [paneOrder, setPaneOrder] = useState<string[]>([]);
   const paneDataRef = useRef(
     new Map<
@@ -806,6 +832,18 @@ function ServerProductApp({ draftStore }: {
   // transcript reads the dock's measured height so the last row is never
   // parked underneath it.
   const composerDockRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const dock = composerDockRef.current;
+    if (!dock) return;
+    const focused = document.activeElement;
+    if (selected && (focused?.closest(".chat-composer, .composer-queue") ||
+        (dockFocus.current && focused === document.body))) {
+      dock.querySelector<HTMLElement>(".decision-current .pending-interaction-slot")?.focus();
+    } else if (!selected && dockFocus.current === "decision") {
+      dockFocus.current = null;
+      if (focused === document.body || dock.contains(focused)) composerRef.current?.focus();
+    }
+  }, [runKey, selected?.key]);
   // The dock only mounts once a session route resolves. Re-running on that flag
   // (rather than `[]`) is what lets this effect actually observe the dock —
   // with an empty dep list it fires before the dock exists and never retries,
@@ -821,20 +859,25 @@ function ServerProductApp({ draftStore }: {
     if (!dock || !(pane instanceof HTMLElement)) {
       return;
     }
+    const stack = dock.querySelector<HTMLElement>(".composer-stack");
     const write = () => {
+      // Keep popovers free to extend past the dock until its content actually
+      // exceeds the pane. At that point the stop control sticks inside it.
+      dock.toggleAttribute("data-overflow", !dock.dataset.pending && !!stack && stack.offsetHeight > dock.clientHeight);
       pane.style.setProperty(
         "--composer-dock-height",
-        `${Math.ceil(dock.getBoundingClientRect().height)}px`,
+        dock.dataset.pending ? "0px" : `${Math.ceil(dock.getBoundingClientRect().height)}px`,
       );
     };
     write();
     const observer = new ResizeObserver(write);
     observer.observe(dock);
+    if (stack) observer.observe(stack);
     return () => {
       observer.disconnect();
       pane.style.removeProperty("--composer-dock-height");
     };
-  }, [composerDockMounted]);
+  }, [composerDockMounted, Boolean(selected)]);
   const composerPrerequisiteUnavailable =
     awaitingInitialRestore ||
     continuity.restoreState.status === "loading" ||
@@ -985,10 +1028,28 @@ function ServerProductApp({ draftStore }: {
     panel.close();
   }
 
-  async function handleOpenWorkspace(path: string, kind: WorkspaceKind) {
+  function homeIdentity(workspaceId: string) {
+    return { workspaceId, productSessionId: HOME_COMPOSER_SESSION };
+  }
+
+  function selectHomeWorkspace(workspaceId: string) {
+    setHomeOpenFailed(false);
+    if (!displayWorkspace) {
+      const source = homeIdentity("");
+      const draft = draftStore.getSnapshot(source);
+      if (draft.text || draft.pastes.length) {
+        draftStore.moveDraft(source, homeIdentity(workspaceId), draft.version);
+      }
+    }
+    routing.selectHomeWorkspace(workspaceId);
+  }
+
+  async function handleOpenWorkspace(path: string, kind: WorkspaceKind, selectOnly = false) {
     const activeBefore = { ...server.catalogRef.current.active };
     const navigationIntent = routing.captureNavigationIntent();
-    const target = await server.openWorkspace(path, kind);
+    setHomeOpenFailed(false);
+    const target = await server.openWorkspace(path, kind, selectOnly);
+    if (selectOnly && !target && routing.isNavigationIntentCurrent(navigationIntent)) setHomeOpenFailed(true);
     const activeNow = server.catalogRef.current.active;
     if (
       target &&
@@ -996,7 +1057,8 @@ function ServerProductApp({ draftStore }: {
       activeNow.workspaceId === activeBefore.workspaceId &&
       activeNow.sessionId === activeBefore.sessionId
     ) {
-      routing.navigateSession(target.workspaceId, target.sessionId);
+      if (target.sessionId) routing.navigateSession(target.workspaceId, target.sessionId);
+      else selectHomeWorkspace(target.workspaceId);
       setWorkspaceOpen(false);
     }
   }
@@ -1055,6 +1117,8 @@ function ServerProductApp({ draftStore }: {
     }
     const activeBefore = { ...server.catalogRef.current.active };
     const navigationIntent = routing.captureNavigationIntent();
+    const source = homeIdentity(workspace.id);
+    const version = draftStore.getSnapshot(source).version;
     const session = await server.createSession(workspace.id);
     const activeNow = server.catalogRef.current.active;
     if (
@@ -1065,15 +1129,20 @@ function ServerProductApp({ draftStore }: {
     ) {
       return false;
     }
+    const destination = { workspaceId: workspace.id, productSessionId: session.id };
+    if (!draftStore.moveDraft(source, destination, version)) return false;
+    routing.navigateSession(workspace.id, session.id);
     setPendingHomeSend({
       workspaceId: workspace.id,
       sessionId: session.id,
       message,
       attachments,
       issuedAt: Date.now(),
+      intent: routing.captureNavigationIntent(),
+      version: draftStore.getSnapshot(destination).version,
     });
-    routing.navigateSession(workspace.id, session.id);
-    return true;
+    // The session now owns the draft. Acceptance is recorded only by its submission.
+    return false;
   }
 
   /**
@@ -1151,48 +1220,34 @@ function ServerProductApp({ draftStore }: {
 
   useEffect(() => {
     const pending = pendingHomeSend;
-    if (!pending) {
+    if (!pending) return;
+    const identity = { workspaceId: pending.workspaceId, productSessionId: pending.sessionId };
+    const draft = draftStore.getSnapshot(identity);
+    const remaining = HOME_SEND_WINDOW_MS - (Date.now() - pending.issuedAt);
+    if (remaining <= 0 || !routing.isNavigationIntentCurrent(pending.intent) ||
+        draft.version !== pending.version || routing.routeError) {
+      setPendingHomeSend(null);
       return;
     }
-    const expired =
-      Date.now() - pending.issuedAt > HOME_SEND_WINDOW_MS;
-    if (server.catalog.active.sessionId === pending.sessionId) {
-      const restore = continuity.restoreState;
-      if (
-        restore.status === "loading" &&
-        "sessionId" in restore &&
-        restore.sessionId === pending.sessionId
-      ) {
-        // Let the transcript read land first: a fresh session's restore is
-        // near-instant, and sending after it can never be overwritten by it.
+    const restore = continuity.restoreState;
+    if (routing.route.kind === "session" && routing.route.sessionId === pending.sessionId &&
+        activeSession?.id === pending.sessionId && activeSession.workspaceId === pending.workspaceId &&
+        restore.status !== "idle" && restore.sessionId === pending.sessionId && restore.status !== "loading") {
+      if (restore.status !== "complete" || readOnlyDelivery || busy) {
+        setPendingHomeSend(null);
         return;
       }
-      setPendingHomeSend(null);
-      void continuity.send(pending.message, pending.attachments);
-      return;
+      if (server.sessionModelConfig?.sessionId === pending.sessionId && !server.sessionModelConfigLoading) {
+        setPendingHomeSend(null);
+        void draftStore.submit(identity, () => continuity.send(pending.message, pending.attachments), draft.pastes);
+        return;
+      }
     }
-    // The session never became active — the user moved to another route or
-    // the window expired — so the armed send is dropped rather than fired
-    // late. The freshly-pushed session route takes a render to land, so a
-    // route still pointing at the arming workspace is not "elsewhere".
-    const movedElsewhere =
-      routing.route.kind === "settings" ||
-      routing.route.kind === "invalid" ||
-      routing.route.kind === "root" ||
-      (routing.route.kind === "workspace" &&
-        routing.route.workspaceId !== pending.workspaceId) ||
-      (routing.route.kind === "session" &&
-        routing.route.sessionId !== pending.sessionId);
-    if (movedElsewhere || expired) {
-      setPendingHomeSend(null);
-    }
-  }, [
-    pendingHomeSend,
-    server.catalog.active.sessionId,
-    continuity.restoreState,
-    continuity.send,
-    routing.route,
-  ]);
+    const timer = window.setTimeout(() => setPendingHomeSend(null), remaining);
+    return () => window.clearTimeout(timer);
+  }, [pendingHomeSend, activeSession, continuity.restoreState, continuity.send, routing.route,
+    routing.routeError, routing.isNavigationIntentCurrent, draftStore, busy, readOnlyDelivery,
+    server.sessionModelConfig, server.sessionModelConfigLoading]);
 
   async function handleForkSession() {
     if (!activeWorkspace || !activeSession) {
@@ -1387,11 +1442,7 @@ function ServerProductApp({ draftStore }: {
     delivery: ProductMessageDelivery,
   ) {
     const result = await continuity.promoteMessage(messageId, delivery);
-    if (!result.ok) {
-      setStopNotice(
-        t(delivery === "current_run" ? "chat.interjectFailed" : "chat.promoteFailed"),
-      );
-    }
+    if (!result.ok && delivery !== "current_run") setStopNotice(t("chat.promoteFailed"));
   }
 
   async function handleSendWithQueueEdit(
@@ -1401,16 +1452,13 @@ function ServerProductApp({ draftStore }: {
     options?: ComposerSendOptions,
   ): Promise<boolean> {
     if (editingQueuedMessageId) {
-      const originalId = editingQueuedMessageId;
-      try {
-        await continuity.revokeMessage(originalId);
-      } catch {
-        // The original stays queued and the draft stays in the composer.
-        return false;
-      }
+      const revoked = await continuity.revokeMessage(editingQueuedMessageId);
+      if (!revoked) return false;
       setEditingQueuedMessageId(null);
     }
     const accepted = await continuity.send(message, attachments, delivery, options);
+    if (server.catalogRef.current.active.sessionId !== activeSession?.id) return accepted;
+    if (editingQueuedMessageId && !accepted) setStopNotice(t("chat.queueReplaceFailed"));
     // U10: a send whose text is still the armed annotation draft marks that
     // annotation resolved with the durable message the send produced. The
     // marker is display metadata — a lookup or PATCH failure is swallowed so a
@@ -1478,57 +1526,42 @@ function ServerProductApp({ draftStore }: {
     [activeSessionId, server.productClient],
   );
 
-  /**
-   * W5: stopping restores the message only when the model produced nothing
-   * after it. The draft is written before the revoke runs, so a failed revoke
-   * leaves the text in the composer and the message in the transcript.
-   *
-   * F6: when the composer still holds the snapshot of that send, the draft comes
-   * back exactly as it was sent — text and paste chips. Only when there is no
-   * snapshot does this fall back to the folded text, and the notice says which
-   * of the two happened.
-   */
-  async function handleCancelRun() {
+  async function handleCancelRun(
+    hasDraftExtras: () => boolean,
+    submission: Promise<boolean> | null,
+  ) {
+    const identity = composerDraftIdentity();
+    if (!identity || continuity.stopping) return;
     setStopNotice(null);
-    const items = selectTranscriptTimeline(continuity.runState).flatMap(
-      (group) => group.items,
-    );
-    const restorable = lastRestorableUserMessage(items);
-    if (restorable?.kind === "message") {
-      // Nothing was salvaged: the turn produced no work at all, so it is the
-      // draft that comes back and no partial-abort notice is owed.
-      setPartialAbortBoundary(null);
-      const identity = composerDraftIdentity();
-      const source =
-        identity === null
-          ? "none"
-          : draftStore.restoreLastSend(identity);
-      if (source === "snapshot") {
-        setStopNotice(t("chat.smartStopRestoredSnapshot"));
-      } else {
-        // No snapshot: the folded text is all there is, and the restore says so
-        // (a text restore also drops any chip the composer was still holding).
-        if (identity !== null) {
-          draftStore.restore(identity, restorable.message.content);
-        }
-        setStopNotice(t("chat.smartStopRestored"));
-      }
-      try {
-        await continuity.revokeMessage(restorable.message.id);
-      } catch {
-        setStopNotice(t("chat.smartStopRevokeFailed"));
-      }
-    } else if (activeSession) {
-      // The turn had already produced work, so a salvage is possible: record the
-      // boundary this stop belongs to and let the arrival of the terminal
-      // `llm_message` decide, rather than reading a constant on the synchronous
-      // path where the salvage window is still open.
-      setPartialAbortBoundary({
-        sessionId: activeSession.id,
-        settled: stopBoundary(continuity.runState.messages),
-      });
+    setOriginalPrompt(null);
+    const before = draftStore.getSnapshot(identity);
+    const group = activeTimeline.find((item) => item.runId === continuity.runState.activeRunId);
+    const restorable = lastRestorableUserMessage(group?.items ?? []);
+    setPartialAbortBoundary(restorable ? null : {
+      sessionId: identity.productSessionId,
+      settled: stopBoundary(continuity.runState.messages),
+    });
+    const cancelled = await continuity.cancel();
+    if (!cancelled || !restorable) return;
+    const accepted = submission ? await submission : false;
+    if (server.catalogRef.current.active.sessionId !== identity.productSessionId) return;
+    const current = draftStore.getSnapshot(identity);
+    // A send can expose its running job before the composer has cleared the
+    // submitted draft. Only that clear is permitted to advance the version.
+    const expectedVersion = accepted && before.submitting ? before.version + 1 : before.version;
+    if (current.text || current.pastes.length || current.submitting || hasDraftExtras() || current.version !== expectedVersion) {
+      setOriginalPrompt(restorable.message.content);
+      setStopNotice(t("chat.draftKept"));
+      return;
     }
-    await continuity.cancel();
+    const sentSnapshot = current.lastSend ?? before.lastSend;
+    if (sentSnapshot) {
+      draftStore.restoreLastSend(identity, sentSnapshot);
+      setStopNotice(t("chat.smartStopRestoredSnapshot"));
+    } else {
+      draftStore.restore(identity, restorable.message.content);
+      setStopNotice(t("chat.smartStopRestored"));
+    }
   }
 
   function handleEditTranscriptMessage(content: string) {
@@ -1623,6 +1656,10 @@ function ServerProductApp({ draftStore }: {
   function runShortcut(action: KeyboardShortcutActionId): boolean {
     switch (action) {
       case "focus-composer":
+        if (selected && !routing.viewSettings) {
+          goToDecision(selected.key);
+          return true;
+        }
         if (routing.viewSettings || composerDisabled || !composerRef.current) {
           return false;
         }
@@ -2300,7 +2337,21 @@ function ServerProductApp({ draftStore }: {
             />
             {server.catalogError ? (
               <div className="shell-alert" role="alert">
-                {t("chrome.settingsError")}
+                {t(homeOpenFailed && !displaySession ? "home.openFailed" : "chrome.settingsError")}
+              </div>
+            ) : null}
+            {server.failedPlanPolicy ? (
+              <div className="shell-alert field-actions" role="alert">
+                <span>{t("chat.planSaveFailed")} ({server.failedPlanPolicy})</span>
+                <button type="button" className="secondary" disabled={server.preferencesMutationBusy}
+                  onClick={() => {
+                    if (server.failedPlanPolicy) void server.changeDefaultApprovalPolicy(server.failedPlanPolicy, "plan");
+                  }}>
+                  {t("common.retry")}
+                </button>
+                <button type="button" className="secondary" onClick={server.dismissPlanPolicyError}>
+                  {t("common.dismiss")}
+                </button>
               </div>
             ) : null}
             {routing.routeError ? (
@@ -2314,6 +2365,21 @@ function ServerProductApp({ draftStore }: {
                  veil own the transition, not a full-screen loader. */
               <div className="chat-pane">
                 {stopNotice ? <p className="shell-alert" role="status">{stopNotice}</p> : null}
+                {originalPrompt ? (
+                  <details className="original-prompt">
+                    <summary>{t("chat.originalPrompt")}</summary>
+                    <pre>{originalPrompt}</pre>
+                    <button type="button" className="secondary" onClick={() => {
+                      const identity = composerDraftIdentity();
+                      if (!identity) return;
+                      const text = draftStore.getSnapshot(identity).text;
+                      writeComposerDraft([originalPrompt, text].filter(Boolean).join("\n\n"));
+                      setOriginalPrompt(null);
+                      setStopNotice(null);
+                      composerRef.current?.focus();
+                    }}>{t("chat.restoreOriginal")}</button>
+                  </details>
+                ) : null}
                 {/* The missing provider-credentials grant blocks turns with a
                     bare `project_trust_required` queue failure. Settings is the
                     only other surface that names it, so the chat pane offers
@@ -2381,15 +2447,6 @@ function ServerProductApp({ draftStore }: {
                             visible ? continuity.runState.subagents : []
                           }
                           busy={visible && busy}
-                          activityPhase={visible ? continuity.activityPhase : IDLE_PHASE}
-                          approvalBusy={visible ? continuity.approvalBusy : null}
-                          approvalError={visible ? continuity.approvalError : null}
-                          onApprovalDetail={(tool, trigger) => {
-                            const { activeJobId, activeRunId } = continuity.runState;
-                            if (activeJobId && activeRunId) panel.open("pending", {
-                              kind: "approval", jobId: activeJobId, runId: activeRunId, callId: tool.id,
-                            }, trigger);
-                          }}
                           restoreState={
                             visible && !warmingPane
                               ? transcriptRestoreState
@@ -2414,7 +2471,6 @@ function ServerProductApp({ draftStore }: {
                           onStartNewSession={() =>
                             void handleNewSession(displayWorkspace.id)
                           }
-                          onApproval={continuity.approve}
                           onStopSubagent={continuity.stopSubagent}
                           onRevertMutation={continuity.revertMutation}
                           onRetryMessage={handleRetryMessage}
@@ -2462,119 +2518,143 @@ function ServerProductApp({ draftStore }: {
                 </div>
                 {/* §6: the dock is transparent; the transcript's bottom fade is
                     the reserve under it, measured as --composer-dock-height. */}
-                <div className="chat-composer-dock" ref={composerDockRef}>
-                  {/* §6: the composer stack is the shared content band — the
-                      persisted queue sits above the shell so the pending
-                      prompts are next to the input that adds to them. */}
-                  <div
-                    className="composer-stack"
-                    /* §6: while an interaction is pending the slot takes the
-                       band over — the shell crossfades to inert underneath
-                       it, and the queue rows fold away so the question is the
-                       one thing the composer asks about. */
-                    data-pending={
-                      continuity.runState.pendingPlanApproval != null || waitingInput != null
-                        ? "true"
-                        : undefined
+                <div
+                  className="chat-composer-dock"
+                  ref={composerDockRef}
+                  data-pending={selected ? "true" : undefined}
+                  onFocusCapture={(event) => {
+                    if (event.target.closest(".decision-current")) dockFocus.current = "decision";
+                    else if (event.target.closest(".chat-composer, .composer-queue")) dockFocus.current = "composer";
+                    else dockFocus.current = null;
+                  }}
+                  onBlurCapture={(event) => {
+                    if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
+                      dockFocus.current = null;
                     }
-                  >
-                  {/* §6: the plan fold leads the stack — progress the run is
-                      making belongs above the prompts still waiting for it. */}
-                  <TodoDock plan={continuity.runState.plan} />
-                  {/* §6: one pending-interaction slot — a gated plan and a
-                      waiting input are mutually exclusive, never stacked. */}
-                  <PendingInteractionSlot
-                    gate={continuity.runState.pendingPlanApproval}
-                    gateBusy={continuity.planApprovalBusy}
-                    onGateDecision={(approvalId, mode, review) => {
-                      void continuity.approvePlan(approvalId, mode, review);
-                      if (mode !== "reject") {
-                        void server.changeDefaultApprovalPolicy(mode);
+                  }}
+                >
+                  <div className="composer-stack" data-pending={selected ? "true" : undefined}>
+                    <Composer
+                      key={displaySession.id}
+                      draftBinding={{
+                        store: draftStore,
+                        workspaceId: displayWorkspace.id,
+                        productSessionId: displaySession.id,
+                      }}
+                      disabled={composerDisabled || pendingHomeSend?.sessionId === displaySession.id}
+                      sendPaused={composerSendPaused}
+                      busy={paneSettled && busy}
+                      stopping={continuity.stopping}
+                      runtimeStatus={<RuntimeStatusLane busy={busy} phase={phase} />}
+                      disabledReason={composerDisabledReason}
+                      error={continuity.runState.error}
+                      profiles={server.profiles}
+                      modelConfig={server.sessionModelConfig}
+                      modelConfigSaving={server.sessionModelConfigMutationBusy}
+                      textareaRef={composerRef}
+                      onSend={handleSendWithQueueEdit}
+                      onUploadAttachment={handleUploadAttachment}
+                      onProbeAttachment={handleProbeAttachment}
+                      onCancel={handleCancelRun}
+                      onLoadProviderModels={server.productClient.listProviderModels}
+                      onModelConfigChange={server.changeSessionModelConfig}
+                      controlError={continuity.controlError}
+                      contextUsage={composerContextUsage}
+                      onOpenContextTools={() => panel.open("status")}
+                      commands={composerCommands}
+                      findFiles={findComposerFiles}
+                      queuedEditNotice={editingQueuedMessageId ? t("chat.queuedEditing") : null}
+                      interactionSuppressed={Boolean(selected)}
+                      workspaceId={displayWorkspace.id}
+                      skillRefs={sessionSkillRefs[displaySession.id] ?? []}
+                      onSkillRefsChange={(refs) => {
+                        const sessionId = displaySession.id;
+                        setSessionSkillRefs((current) => ({
+                          ...current,
+                          [sessionId]: refs,
+                        }));
+                      }}
+                      onDistillSession={
+                        activeSession?.lastOutcome === "success" && !busy
+                          ? continuity.distillSession
+                          : undefined
                       }
-                    }}
-                    input={waitingInput}
-                    inputBusy={
-                      waitingInput != null &&
-                      continuity.inputBusy === waitingInput.id
-                    }
-                    onInputSubmit={(inputId, answer) =>
-                      void continuity.answer(inputId, answer)
-                    }
-                    onCancel={handleCancelRun}
-                  />
-                  <QueuedPromptStack
-                    messages={activeMessages}
-                    busy={continuity.controlBusy}
-                    canPromote={controlAvailable}
-                    editingMessageId={editingQueuedMessageId}
-                    onPromote={(messageId, delivery) =>
-                      void handlePromoteQueuedMessage(messageId, delivery)
-                    }
-                    onRevoke={(messageId) => void continuity.revokeMessage(messageId)}
-                    onConfirmStranded={continuity.confirmFollowup}
-                    onRecoverAllStranded={continuity.recoverStrandedFollowups}
-                    onEdit={handleEditQueuedMessage}
-                    onMove={(messageId, direction) =>
-                      void handleMoveQueuedMessage(messageId, direction)
-                    }
-                    loadAttachment={handleLoadAttachment}
-                  />
-                  <SessionSuggestions
-                    sessionId={displaySession.id}
-                    busy={busy}
-                    draftBinding={{
-                      store: draftStore,
-                      workspaceId: displayWorkspace.id,
-                      productSessionId: displaySession.id,
-                    }}
-                    fetchSuggestions={server.productClient.suggestFollowups}
-                    onPick={handleSessionSuggestion}
-                  />
-                  <Composer
-                  draftBinding={{
-                    store: draftStore,
-                    workspaceId: displayWorkspace.id,
-                    productSessionId: displaySession.id,
-                  }}
-                  disabled={composerDisabled}
-                  sendPaused={composerSendPaused}
-                  busy={busy}
-                  disabledReason={composerDisabledReason}
-                  error={continuity.runState.error}
-                  profiles={server.profiles}
-                  modelConfig={server.sessionModelConfig}
-                  modelConfigSaving={server.sessionModelConfigMutationBusy}
-                  textareaRef={composerRef}
-                  onSend={handleSendWithQueueEdit}
-                  onUploadAttachment={handleUploadAttachment}
-                  onProbeAttachment={handleProbeAttachment}
-                  onCancel={() => void handleCancelRun()}
-                  onLoadProviderModels={server.productClient.listProviderModels}
-                  onModelConfigChange={server.changeSessionModelConfig}
-                  controlError={continuity.controlError}
-                  contextUsage={composerContextUsage}
-                  onOpenContextTools={() => panel.open("status")}
-                  commands={composerCommands}
-                  findFiles={findComposerFiles}
-                  queuedEditNotice={editingQueuedMessageId ? t("chat.queuedEditing") : null}
-                  interactionSuppressed={
-                    continuity.runState.pendingPlanApproval != null || waitingInput != null
-                  }
-                  workspaceId={displayWorkspace.id}
-                  skillRefs={sessionSkillRefs[displaySession.id] ?? []}
-                  onSkillRefsChange={(refs) => {
-                    const sessionId = displaySession.id;
-                    setSessionSkillRefs((current) => ({
-                      ...current,
-                      [sessionId]: refs,
-                    }));
-                  }}
-                  onDistillSession={
-                    activeSession?.lastOutcome === "success" && !busy
-                      ? continuity.distillSession
-                      : undefined
-                  }
-                />
+                    >
+                      {continuity.checkingSend && !selected ? <p role="status">{t("chat.checkingSend")}</p> : null}
+                      {!selected && <TodoDock plan={continuity.runState.plan} />}
+                      {interactions.length > 1 && selected ? (
+                        <label className="decision-picker">
+                          {t("chat.pendingCount", { count: interactions.length })}
+                          <select value={selected.key} onChange={(event) => goToDecision(event.target.value)}>
+                            {interactions.map((item, index) => (
+                              <option key={item.key} value={item.key}>{index + 1}. {decisionLabel(item)}</option>
+                            ))}
+                          </select>
+                        </label>
+                      ) : null}
+                      {continuity.approvalError || (selected && continuity.runState.error) ? (
+                        <p className="chat-error" role="alert">{continuity.approvalError ?? continuity.runState.error}</p>
+                      ) : null}
+                      {interactions.map((item) => (
+                        <div key={runKey + item.key} hidden={item !== selected}
+                          className={item === selected ? "decision-current" : undefined}>
+                          <PendingInteractionSlot
+                            gate={item.kind === "plan" ? item.gate : null}
+                            gateBusy={continuity.planApprovalBusy || continuity.stopping}
+                            onGateDecision={async (approvalId, mode, review, persist) => {
+                              const confirmed = await continuity.approvePlan(approvalId, mode, review);
+                              if (persist && confirmed && mode !== "reject") {
+                                await server.changeDefaultApprovalPolicy(mode, "plan");
+                              }
+                            }}
+                            toolCard={item.kind === "tool" ? {
+                              tool: item.tool,
+                              parentCallId: item.parentCallId,
+                              workspace: displayWorkspace.displayName + " · " + displayWorkspace.rootPath,
+                              busy: continuity.approvalBusy === item.tool.id || continuity.stopping,
+                              onApproval: continuity.approve,
+                              onDetail: (tool, trigger) => {
+                                const { activeJobId, activeRunId } = continuity.runState;
+                                if (activeJobId && activeRunId) panel.open("pending", {
+                                  kind: "approval", jobId: activeJobId, runId: activeRunId, callId: tool.id,
+                                }, trigger);
+                              },
+                            } : undefined}
+                            input={item.kind === "input" ? item.input : null}
+                            inputBusy={continuity.stopping || continuity.inputBusy !== null}
+                            onInputSubmit={continuity.answer}
+                          />
+                        </div>
+                      ))}
+                      <QueuedPromptStack
+                        messages={activeMessages}
+                        busy={continuity.controlBusy}
+                        canPromote={controlAvailable}
+                        editingMessageId={editingQueuedMessageId}
+                        onPromote={(messageId, delivery) =>
+                          void handlePromoteQueuedMessage(messageId, delivery)
+                        }
+                        onRevoke={(messageId) => void continuity.revokeMessage(messageId)}
+                        onConfirmStranded={continuity.confirmFollowup}
+                        onRecoverAllStranded={continuity.recoverStrandedFollowups}
+                        onEdit={handleEditQueuedMessage}
+                        onMove={(messageId, direction) =>
+                          void handleMoveQueuedMessage(messageId, direction)
+                        }
+                        loadAttachment={handleLoadAttachment}
+                      />
+                      <SessionSuggestions
+                        sessionId={displaySession.id}
+                        busy={busy}
+                        draftBinding={{
+                          store: draftStore,
+                          workspaceId: displayWorkspace.id,
+                          productSessionId: displaySession.id,
+                        }}
+                        fetchSuggestions={server.productClient.suggestFollowups}
+                        onPick={handleSessionSuggestion}
+                      />
+                    </Composer>
                   </div>
                 </div>
               </div>
@@ -2601,7 +2681,7 @@ function ServerProductApp({ draftStore }: {
                     }}
                     placeholder={t("home.composerPlaceholder")}
                     disabled={false}
-                    sendDisabled={homeSendBlocked}
+                    sendDisabled={homeSendBlocked || server.catalogMutationBusy}
                     onSendBlocked={() => setHomeSendAlerted(true)}
                     busy={false}
                     error={null}
@@ -2628,10 +2708,10 @@ function ServerProductApp({ draftStore }: {
                   hasWorkspace: displayWorkspace != null,
                   hasSession: homeRecentSessions.some((session) => session.hasDurableTurn),
                 }}
-                onSelectWorkspace={routing.navigateWorkspace}
+                onSelectWorkspace={selectHomeWorkspace}
                 onSelectSession={routing.navigateSession}
                 onOpenWorkspace={(path, kind) =>
-                  void handleOpenWorkspace(path, kind)
+                  void handleOpenWorkspace(path, kind, true)
                 }
                 onOpenProviders={() => routing.openSettings("providers")}
               />
@@ -2647,9 +2727,9 @@ function ServerProductApp({ draftStore }: {
               key={`${activeWorkspace.id}:${activeSession.id}`}
               panel={panel}
               panelLayout={panelLayout}
-              approvalBusy={continuity.approvalBusy}
-              approvalError={continuity.approvalError}
-              onApproval={continuity.approve}
+              interactions={interactions}
+              phase={phase}
+              onGoToDecision={goToDecision}
               onStopSubagent={continuity.stopSubagent}
               collaborationRefreshToken={collaborationRefreshToken}
               onCollaborationMutated={refreshCollaboration}

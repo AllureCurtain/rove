@@ -11,6 +11,8 @@ async function openComposer(
   await page.getByText("手动输入路径").click();
   await page.getByLabel("绝对路径").fill("D:/tmp/rove-composer-demo");
   await page.getByRole("button", { name: "打开工作区", exact: true }).click();
+  await expect(page).toHaveURL(/\/w\/[^/]+$/u);
+  await page.getByRole("button", { name: "新任务", exact: true }).click();
   const composer = page.getByRole("textbox", { name: /输入消息/ });
   await expect(composer).toBeEnabled();
   return { api, composer };
@@ -177,25 +179,17 @@ test("repeated shortcut keydown never sends", async ({ page }) => {
 });
 
 test("the slot is Stop while a run is busy with no draft, and cancels the run", async ({ page }) => {
-  await openComposer(page, { mode: "approval" });
+  await openComposer(page, { mode: "waiting_model" });
   const composer = page.getByRole("textbox", { name: /输入消息/ });
   await composer.fill("needs approval");
   await composer.press("Enter");
-  // §6.1: send and stop share one slot; a busy run with an empty draft shows Stop.
   const stop = page.getByRole("button", { name: "停止", exact: true });
   await expect(stop).toBeVisible();
-  // Submission briefly disables editing; an active run does not, because users
-  // can prepare a successor message while the turn runs.
   await expect(composer).toBeEnabled();
-  // A draft swaps the slot to Send: queue (Enter) and interject (Alt+Enter)
-  // are explicit choices, and the tooltip says so.
   await composer.fill("queued while running");
-  const send = page.getByRole("button", { name: "发送", exact: true });
-  await expect(send).toBeVisible();
-  await expect(send).toHaveAttribute("title", /Alt\+Enter/u);
-  await expect(stop).toBeHidden();
-  // Enter queues the draft as a successor — it lands in the stack above the
-  // shell, and the slot returns to Stop once the draft leaves the composer.
+  await expect(page.getByRole("button", { name: "加入队列", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "插话给本轮", exact: true })).toHaveAttribute("title", /Alt\+Enter/u);
+  await expect(stop).toBeVisible();
   await composer.press("Enter");
   await expect(page.locator(".composer-queue .queued-message")).toContainText(
     "queued while running",
@@ -206,8 +200,36 @@ test("the slot is Stop while a run is busy with no draft, and cancels the run", 
   await expect(composer).toBeEnabled();
 });
 
+test("a short window keeps Stop reachable with a long draft and a full queue", async ({ page }) => {
+  const { composer } = await openComposer(page, { mode: "waiting_model" });
+  await composer.fill("start the run");
+  await composer.press("Enter");
+  const stop = page.getByRole("button", { name: "停止", exact: true });
+  await expect(stop).toBeVisible();
+  for (const text of ["one", "two", "three"]) {
+    await composer.fill(text);
+    await composer.press("Enter");
+    await expect(composer).toHaveValue("");
+  }
+  const draft = "check the result\n".repeat(24);
+  await composer.fill(draft);
+  await page.setViewportSize({ width: 390, height: 340 });
+  const queue = page.locator(".composer-queue");
+  await expect(queue.getByRole("listitem")).toHaveCount(3);
+  expect(await queue.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await page.getByRole("button", { name: "加入队列", exact: true }).scrollIntoViewIfNeeded();
+  await expect(stop).toBeInViewport({ ratio: 1 });
+  await expect.poll(() => stop.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  })).toBe(true);
+  await stop.click();
+  await expect(stop).toBeHidden();
+  await expect(composer).toHaveValue(draft);
+});
+
 test("Alt+Enter interjects into the running turn", async ({ page }) => {
-  const { api } = await openComposer(page, { mode: "approval" });
+  const { api } = await openComposer(page, { mode: "waiting_model" });
   const composer = page.getByRole("textbox", { name: /输入消息/ });
   await composer.fill("start the run");
   await composer.press("Enter");

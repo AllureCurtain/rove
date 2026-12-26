@@ -9,6 +9,7 @@ import {
   type ClipboardEvent,
   type CompositionEvent,
   type KeyboardEvent,
+  type ReactNode,
   type Ref,
 } from "react";
 import { PlusIcon, PieChartIcon } from "@radix-ui/react-icons";
@@ -89,11 +90,6 @@ export interface ComposerFileSuggestion {
 /** The file source caps its own list; the menu only reports the cap. */
 export const COMPOSER_FILE_SOURCE_LIMIT = 200;
 
-interface PasteAttachment {
-  id: string;
-  text: string;
-}
-
 interface MenuItem {
   key: string;
   label: string;
@@ -127,6 +123,9 @@ export function Composer({
   onUploadAttachment,
   onProbeAttachment,
   onCancel,
+  stopping = false,
+  runtimeStatus,
+  children,
   onLoadProviderModels,
   onModelConfigChange,
   controlError,
@@ -195,7 +194,10 @@ export function Composer({
    * of carrying a dead id into the next send.
    */
   onProbeAttachment?: (attachmentId: string) => Promise<void>;
-  onCancel: () => void;
+  onCancel: (hasDraftExtras: () => boolean, submission: Promise<boolean> | null) => void;
+  stopping?: boolean;
+  runtimeStatus?: ReactNode;
+  children?: ReactNode;
   onLoadProviderModels: (profileId: string) => Promise<ProductProviderModelsResponse>;
   onModelConfigChange: (config: SessionModelConfigInput) => Promise<boolean>;
   controlError: string | null;
@@ -223,9 +225,10 @@ export function Composer({
   const { text: message, submitting } = draft;
   const displayError = error || (draft.sendFailed ? t("chat.sendUnexpectedError") : null);
   const recallCursor = useRef(-1);
-  // Paste attachments live in memory for this draft only. A session switch
-  // starts with an empty set, matching the draft store's lifecycle.
-  const [attachments, setAttachments] = useState<PasteAttachment[]>([]);
+  const attachments = useMemo(
+    () => draft.pastes.map((chip) => ({ id: createAttachmentId(), text: chip.text })),
+    [draft.pastes],
+  );
   const [files, setFiles] = useState<ComposerFileRow[]>([]);
   const selectedSkillRefs = useMemo(
     () => [...new Set(skillRefs ?? [])].sort(),
@@ -263,7 +266,6 @@ export function Composer({
   );
 
   useEffect(() => {
-    setAttachments([]);
     setFiles([]);
     fileBlobsRef.current.clear();
     setFileNotice(null);
@@ -291,7 +293,6 @@ export function Composer({
       return;
     }
     const chips = lastRestore.source === "snapshot" ? lastRestore.chips : [];
-    setAttachments(chips.map((chip) => ({ id: createAttachmentId(), text: chip.text })));
     setPasteNotice(
       chips.length > 0 ? t("chat.smartStopRestoredPastes", { n: chips.length }) : null,
     );
@@ -356,11 +357,14 @@ export function Composer({
   // turns into Stop for another reason (a cleared draft mid-run, a session
   // switch), because then nothing was sent and the flight would lie.
   const lastSendAcceptedAtRef = useRef<number | null>(null);
+  const submissionRef = useRef<Promise<boolean> | null>(null);
   const sendKey = useSendKeyPreference();
 
   const canRequestSubmit =
     Boolean(message.trim()) &&
     !submitting &&
+    !interactionSuppressed &&
+    !stopping &&
     !disabled &&
     !sendDisabled &&
     // A row that is still uploading, still retrying, or already failed is not
@@ -540,7 +544,7 @@ export function Composer({
 
   async function submitDraft(delivery?: ProductMessageDelivery) {
     if (!canSubmit) {
-      if (disabled || submitting) {
+      if (disabled || submitting || interactionSuppressed || stopping) {
         return;
       }
       if (sendDisabled) {
@@ -576,7 +580,7 @@ export function Composer({
     const sentFiles = sendReferencesFromRows(files);
     const sentAttachments = requestAttachmentsForSend(files);
     const sentSkillRefs = [...selectedSkillRefs];
-    await draft.submit(
+    const submission = draft.submit(
       async (sent) => {
         const accepted = sentSkillRefs.length > 0
           ? await onSend(
@@ -592,9 +596,8 @@ export function Composer({
             );
         if (accepted) {
           lastSendAcceptedAtRef.current = Date.now();
-          setAttachments([]);
-          setFiles([]);
-          fileBlobsRef.current.clear();
+          const sentRowIds = new Set(files.map((row) => row.id));
+          setFiles((current) => current.filter((row) => !sentRowIds.has(row.id)));
           setPasteNotice(null);
           setFileNotice(null);
           if (sentSkillRefs.length > 0 && onSkillRefsChange) {
@@ -611,7 +614,16 @@ export function Composer({
       },
       sentChips,
       sentFiles,
+      !busy,
     );
+    submissionRef.current = submission;
+    try {
+      await submission;
+    } finally {
+      if (submissionRef.current === submission) {
+        submissionRef.current = null;
+      }
+    }
   }
 
   function handleSubmit(event: FormEvent) {
@@ -677,7 +689,7 @@ export function Composer({
       );
       return;
     }
-    setAttachments((current) => [...current, { id: createAttachmentId(), text }]);
+    draft.setPastes([...draft.pastes, { text }]);
     setPasteNotice(null);
   }
 
@@ -859,19 +871,20 @@ export function Composer({
     void submitDraft(altOnly && busy ? "current_run" : undefined);
   }
 
-  // §6.4: "what is it doing now" is owned by the transcript tail lane — the
-  // composer keeps only state that belongs to the send itself.
-  const hasDraft = message.trim().length > 0;
+  const hasDraftExtras = files.length > 0 || selectedSkillRefs.length > 0;
+  const hasDraft = message.length > 0 || attachments.length > 0 || hasDraftExtras || submitting;
+  const hasDraftExtrasRef = useRef(hasDraftExtras);
+  hasDraftExtrasRef.current = hasDraftExtras;
   const placeholderText = placeholder ?? t("chat.placeholder");
 
-  // §6.1: send and stop share one slot, and the slot's glyph is a single
+  // The run controls own Stop for the entire turn. The glyph is a single
   // persistent shape — a stem with two arrowhead wings — that morphs between
   // the arrow (send) and the rounded square (stop) instead of swapping icons.
   // The state machine below tracks which side of the mutex is showing; a swap
   // enters through the matching transient state ("to-stop" / "to-send") so the
   // CSS keyframes play, and the stem's `animationend` settles it again, which
   // is what lets a later swap re-trigger the same animation.
-  const slotKind: "send" | "stop" = busy && !hasDraft ? "stop" : "send";
+  const slotKind: "send" | "stop" = busy ? "stop" : "send";
   const [iconState, setIconState] = useState<SendMorphState>(slotKind);
   const [showOutgoingArrow, setShowOutgoingArrow] = useState(false);
   const slotKindRef = useRef(slotKind);
@@ -903,7 +916,93 @@ export function Composer({
 
   const pendingSendLabel = pendingSend !== null ? t("chat.sendQueuedRestoring") : null;
 
-  return (
+  const sendLabel = variant === "home" && !sendDisabled ? t("home.startTask") : t("chat.send");
+  const slot = (
+    <span
+      className="chat-composer__slot-wrap"
+      data-streaming={busy ? "true" : undefined}
+      data-pending={pendingSendLabel !== null ? "true" : undefined}
+    >
+      {slotKind === "stop" && pendingSendLabel === null ? (
+        // The rings live in the wrapper, not the button, because the
+        // button is overflow-hidden: an inside ring would clip at the
+        // button's own edge instead of expanding past it.
+        <>
+          <span aria-hidden className="chat-composer__ripple" />
+          <span aria-hidden className="chat-composer__ripple" />
+        </>
+      ) : null}
+      {slotKind === "stop" ? (
+        <button
+          // The two sides of the mutex must stay distinct elements: a stop
+          // click can hand the draft back synchronously, and reusing this
+          // node would leave a `type="submit"` button under the same pointer
+          // — the click's own default action would then send the restored
+          // draft right back out.
+          key="stop"
+          type="button"
+          className="chat-composer__slot"
+          data-slot="stop"
+          data-icon-state={iconState}
+          disabled={stopping}
+          onClick={() => onCancel(() => hasDraftExtrasRef.current, submissionRef.current)}
+          aria-label={t("chat.stop")}
+          title={t("chat.stop")}
+        >
+          {showOutgoingArrow ? (
+            <span
+              aria-hidden
+              className="send-morph-outgoing"
+              onAnimationEnd={() => setShowOutgoingArrow(false)}
+            >
+              <span className="send-morph-outgoing__stem" />
+              <span className="send-morph-outgoing__side send-morph-outgoing__side--left" />
+              <span className="send-morph-outgoing__side send-morph-outgoing__side--right" />
+            </span>
+          ) : null}
+          <span aria-hidden className="send-morph">
+            <span className="send-morph__stem" onAnimationEnd={handleStemAnimationEnd} />
+            <span className="send-morph__side send-morph__side--left" />
+            <span className="send-morph__side send-morph__side--right" />
+          </span>
+        </button>
+      ) : (
+        <button
+          key="send"
+          type="submit"
+          className="chat-composer__slot"
+          data-slot="send"
+          data-icon-state={iconState}
+          disabled={!canRequestSubmit || pendingSendLabel !== null}
+          aria-busy={pendingSendLabel !== null || undefined}
+          aria-label={sendLabel}
+          title={pendingSendLabel ?? sendLabel}
+        >
+          {pendingSendLabel !== null ? (
+            <span className="chat-composer__slot-pending">
+              <span aria-hidden className="chat-composer__slot-spinner" />
+              {/* The label's width animates with the 0fr → 1fr grid trick,
+                  so the pill expansion stays in CSS — no JS measurement. */}
+              <span className="chat-composer__slot-pending-label">
+                <span>{pendingSendLabel}</span>
+              </span>
+            </span>
+          ) : null}
+          <span
+            aria-hidden
+            className="send-morph"
+            data-hidden={pendingSendLabel !== null || undefined}
+          >
+            <span className="send-morph__stem" onAnimationEnd={handleStemAnimationEnd} />
+            <span className="send-morph__side send-morph__side--left" />
+            <span className="send-morph__side send-morph__side--right" />
+          </span>
+        </button>
+      )}
+    </span>
+  );
+
+  const form = (
     <form
       className="chat-composer"
       onSubmit={handleSubmit}
@@ -1014,7 +1113,7 @@ export function Composer({
                 className="icon-button"
                 aria-label={t("common.close")}
                 onClick={() =>
-                  setAttachments((current) => current.filter((item) => item.id !== attachment.id))
+                  draft.setPastes(attachments.filter((item) => item.id !== attachment.id).map(({ text }) => ({ text })))
                 }
               >
                 ×
@@ -1248,7 +1347,9 @@ export function Composer({
               it stays readable while a draft is being typed and follows the
               send-key preference. */}
           <span className="chat-composer__sendkey-hint">
-            {sendKeyHint(sendKey, t)}
+            {busy
+              ? t("chat.queueKeyHint", { key: sendKey === "enter" ? "Enter" : "Ctrl+Enter" }) + " · " + t("chat.sendKeyHintAltEnter")
+              : sendKeyHint(sendKey, t)}
           </span>
           {contextUsage && contextUsage.used > 0 ? (
             <ContextUsageRing usage={contextUsage} onOpenContextTools={onOpenContextTools} />
@@ -1258,101 +1359,34 @@ export function Composer({
               <PieChartIcon />
             </button>
           ) : null}
-          {/* §6.1: send and stop share one slot. While a turn runs and the draft
-              is empty the slot is Stop; the moment the reader starts a draft the
-              slot is Send again, so queue (Enter) and interject (Alt+Enter) stay
-              explicit choices instead of a hidden stop behind a second button.
-              The two buttons are distinct elements (see below), but the glyph
-              inside them is one persistent shape — a stem with two arrowhead
-              wings — so the swap reads as the arrow morphing into the stop
-              square and back rather than as two icons replacing each other. */}
-          <span
-            className="chat-composer__slot-wrap"
-            data-streaming={busy ? "true" : undefined}
-            data-pending={pendingSendLabel !== null ? "true" : undefined}
-          >
-            {slotKind === "stop" && pendingSendLabel === null ? (
-              // The rings live in the wrapper, not the button, because the
-              // button is overflow-hidden: an inside ring would clip at the
-              // button's own edge instead of expanding past it.
-              <>
-                <span aria-hidden className="chat-composer__ripple" />
-                <span aria-hidden className="chat-composer__ripple" />
-              </>
-            ) : null}
-            {slotKind === "stop" ? (
-              <button
-                // The two sides of the mutex must stay distinct elements: a stop
-                // click can hand the draft back synchronously, and reusing this
-                // node would leave a `type="submit"` button under the same pointer
-                // — the click's own default action would then send the restored
-                // draft right back out.
-                key="stop"
-                type="button"
-                className="chat-composer__slot"
-                data-slot="stop"
-                data-icon-state={iconState}
-                onClick={onCancel}
-                aria-label={t("chat.stop")}
-                title={t("chat.stop")}
-              >
-                {showOutgoingArrow ? (
-                  <span
-                    aria-hidden
-                    className="send-morph-outgoing"
-                    onAnimationEnd={() => setShowOutgoingArrow(false)}
-                  >
-                    <span className="send-morph-outgoing__stem" />
-                    <span className="send-morph-outgoing__side send-morph-outgoing__side--left" />
-                    <span className="send-morph-outgoing__side send-morph-outgoing__side--right" />
-                  </span>
-                ) : null}
-                <span aria-hidden className="send-morph">
-                  <span className="send-morph__stem" onAnimationEnd={handleStemAnimationEnd} />
-                  <span className="send-morph__side send-morph__side--left" />
-                  <span className="send-morph__side send-morph__side--right" />
-                </span>
-              </button>
-            ) : (
-              <button
-                key="send"
-                type="submit"
-                className="chat-composer__slot"
-                data-slot="send"
-                data-icon-state={iconState}
-                disabled={!canRequestSubmit || pendingSendLabel !== null}
-                aria-busy={pendingSendLabel !== null || undefined}
-                aria-label={t("chat.send")}
-                title={
-                  pendingSendLabel ??
-                  (busy ? t("chat.sendWhileRunningHint") : t("chat.send"))
-                }
-              >
-                {pendingSendLabel !== null ? (
-                  <span className="chat-composer__slot-pending">
-                    <span aria-hidden className="chat-composer__slot-spinner" />
-                    {/* The label's width animates with the 0fr → 1fr grid trick,
-                        so the pill expansion stays in CSS — no JS measurement. */}
-                    <span className="chat-composer__slot-pending-label">
-                      <span>{pendingSendLabel}</span>
-                    </span>
-                  </span>
-                ) : null}
-                <span
-                  aria-hidden
-                  className="send-morph"
-                  data-hidden={pendingSendLabel !== null || undefined}
-                >
-                  <span className="send-morph__stem" onAnimationEnd={handleStemAnimationEnd} />
-                  <span className="send-morph__side send-morph__side--left" />
-                  <span className="send-morph__side send-morph__side--right" />
-                </span>
-              </button>
-            )}
-          </span>
+          {!busy ? slot : null}
         </div>
       </div>
+      {busy && (hasDraft || pendingSend) ? (
+        <div className="field-actions composer-delivery">
+          <button type="button" className="secondary" disabled={!canRequestSubmit || !!pendingSend}
+            title={t("chat.sendWhileRunningHint")} onClick={() => void submitDraft("current_run")}>
+            {t("chat.interject")}
+          </button>
+          <button type="submit" disabled={!canRequestSubmit || !!pendingSend}>
+            {pendingSendLabel ?? t("chat.queueFollowup")}
+          </button>
+        </div>
+      ) : null}
     </form>
+  );
+
+  return (
+    <>
+      {busy ? (
+        <div className="task-controls">
+          {runtimeStatus}
+          {slot}
+        </div>
+      ) : null}
+      {children}
+      {form}
+    </>
   );
 }
 

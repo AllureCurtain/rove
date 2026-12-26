@@ -90,6 +90,7 @@ export function useServerProductState() {
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [catalogMutationBusy, setCatalogMutationBusy] = useState(false);
   const [preferencesMutationBusy, setPreferencesMutationBusy] = useState(false);
+  const [failedPlanPolicy, setFailedPlanPolicy] = useState<ProductApprovalPreference | null>(null);
   const [connection, setConnection] = useState<"unknown" | "ok" | "error">(
     "unknown",
   );
@@ -163,7 +164,7 @@ export function useServerProductState() {
   }, []);
 
   const persistPreferences = useCallback(
-    (next: ProductPreferences) => {
+    (next: ProductPreferences, planPolicy?: ProductApprovalPreference) => {
       preferencesRef.current = next;
       setPreferences(next);
       setPreferencesMutationBusy(true);
@@ -185,6 +186,7 @@ export function useServerProductState() {
           }
           preferencesRef.current = saved;
           setPreferences(saved);
+          setFailedPlanPolicy((failed) => failed === saved.default_approval_policy ? null : failed);
           setSelection(selectionFromPreferences(saved));
           const confirmedTheme = resolveProductTheme(saved.theme);
           cacheServerConfirmedTheme(confirmedTheme);
@@ -221,7 +223,11 @@ export function useServerProductState() {
               cacheServerConfirmedTheme(confirmedTheme);
               setTheme(confirmedTheme);
             }
-            setCatalogError(`Could not persist preferences: ${describeError(error)}`);
+            if (planPolicy) {
+              setFailedPlanPolicy(planPolicy);
+            } else {
+              setCatalogError(`Could not persist preferences: ${describeError(error)}`);
+            }
           }
         })
         .finally(() => {
@@ -551,7 +557,7 @@ export function useServerProductState() {
   );
 
   const openWorkspace = useCallback(
-    async (path: string, kind: WorkspaceKind) => {
+    async (path: string, kind: WorkspaceKind, selectOnly = false) => {
       if (!isAbsoluteWorkspacePath(path)) {
         setCatalogError("Workspace path must be an absolute local directory.");
         return null;
@@ -576,7 +582,7 @@ export function useServerProductState() {
           includeArchived: true,
         });
         let session = sessionResponse.sessions.find((item) => item.status !== "archived");
-        if (!session) {
+        if (!session && !selectOnly) {
           session = await productClient.createSession({ workspace_id: workspace.id });
           sessionResponse = { sessions: [session] };
         }
@@ -586,7 +592,7 @@ export function useServerProductState() {
         patchCatalog((current) =>
           mergeWorkspaceSnapshot(current, workspace, sessionResponse.sessions),
         );
-        return { workspaceId: workspace.id, sessionId: session.id };
+        return { workspaceId: workspace.id, sessionId: selectOnly ? null : session?.id };
       } catch (error) {
         if (mutationGenerationRef.current === mutation) {
           setCatalogError(describeError(error));
@@ -1085,7 +1091,7 @@ export function useServerProductState() {
   );
 
   const changeDefaultApprovalPolicy = useCallback(
-    async (policy: ProductApprovalPreference): Promise<void> => {
+    async (policy: ProductApprovalPreference, source: "settings" | "plan" = "settings"): Promise<void> => {
       const current = preferencesRef.current;
       if (!current) {
         throw new Error("Product preferences are not loaded.");
@@ -1098,7 +1104,13 @@ export function useServerProductState() {
           : undefined,
       };
       setSelection((active) => ({ ...active, approval: policy }));
-      await persistPreferences(next);
+      setFailedPlanPolicy(null);
+      // A plan has already been approved. Its failure UI retries only this write.
+      if (source === "plan") {
+        await persistPreferences(next, policy).catch(() => undefined);
+      } else {
+        await persistPreferences(next);
+      }
     },
     [persistPreferences],
   );
@@ -1254,6 +1266,8 @@ export function useServerProductState() {
     catalogError,
     catalogMutationBusy,
     preferencesMutationBusy,
+    failedPlanPolicy,
+    dismissPlanPolicyError: () => setFailedPlanPolicy(null),
     clearCatalogError: () => setCatalogError(null),
     persistActiveRoute,
     selectCatalogRoute,

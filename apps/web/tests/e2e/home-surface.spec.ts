@@ -155,6 +155,8 @@ test("manual path entry still opens a workspace behind the disclosure", async ({
   const api = await installMockProductApi(page);
   await page.goto("/");
 
+  const draft = page.getByRole("textbox", { name: "描述交给 rove 的任务…" });
+  await draft.fill("保留这份草稿");
   await page.getByText("手动输入路径").click();
   await page.getByLabel("绝对路径").fill("D:/tmp/rove-home-manual");
   await page.getByLabel("类型").selectOption("repo");
@@ -163,7 +165,13 @@ test("manual path entry still opens a workspace behind the disclosure", async ({
     .getByRole("button", { name: "打开工作区" })
     .click();
 
-  await expect(page).toHaveURL(/\/w\/workspace-1\/s\/session-1$/u);
+  await expect(page).toHaveURL(/\/w\/workspace-1$/u);
+  expect(api.sessions).toHaveLength(0);
+  expect(api.jobs).toHaveLength(0);
+  await expect(draft).toHaveValue("保留这份草稿");
+  await draft.press("Enter");
+  await expect.poll(() => api.jobs.length).toBe(1);
+  expect(api.sessions).toHaveLength(1);
   expect(api.workspaces[0]).toMatchObject({
     canonical_root: "D:/tmp/rove-home-manual",
     kind: "repo",
@@ -203,4 +211,54 @@ test("a missing provider profile blocks the home send with a direct action", asy
   await expect(page).toHaveURL(/settings\/providers/u);
   expect(api.sessions).toHaveLength(0);
   expect(api.jobs).toHaveLength(0);
+});
+
+test("choosing a project with history keeps home open and restores each project draft", async ({ page }) => {
+  const api = await installMockProductApi(page, { workspaces: [ALPHA, BETA], sessions: [RECENT] });
+  await page.goto("/w/ws-beta");
+  const draft = page.getByRole("textbox", { name: "描述交给 rove 的任务…" });
+  async function choose(name: string) {
+    await page.locator(".home-surface__switcher-button").click();
+    await page.getByRole("menuitemradio", { name }).click();
+    await expect(page).toHaveURL("/w/ws-" + name);
+  }
+  await draft.fill("beta notes");
+  await choose("alpha");
+  await expect(draft).toHaveValue("");
+  await draft.fill("alpha notes");
+  await choose("beta");
+  await expect(draft).toHaveValue("beta notes");
+  await choose("alpha");
+  await expect(draft).toHaveValue("alpha notes");
+  expect(api.sessions).toHaveLength(1);
+  expect(api.jobs).toHaveLength(0);
+});
+
+test("a failed first post keeps text and paste in the new session for an explicit retry", async ({ page }) => {
+  const api = await installMockProductApi(page, { workspaces: [ALPHA], activeWorkspaceId: ALPHA.id });
+  await page.goto("/");
+  let attempts = 0;
+  await page.route("**/api/product/sessions/*/messages", async (route) => {
+    if (route.request().method() !== "POST" || ++attempts > 1) return route.fallback();
+    await route.fulfill({ status: 400, json: { code: "invalid_request", error: "first post failed" } });
+  });
+  const home = page.getByRole("textbox", { name: "描述交给 rove 的任务…" });
+  await home.fill("  check this  ");
+  await home.evaluate((node) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "a line of sample output\n".repeat(60));
+    node.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  });
+  await expect(page.locator(".paste-chip")).toHaveCount(1);
+  await home.press("Enter");
+  const draft = page.getByRole("textbox", { name: "输入消息" });
+  await expect(page.locator("#composer-error")).toContainText("first post failed");
+  await expect(draft).toHaveValue("  check this  ");
+  await expect(page.locator(".paste-chip")).toHaveCount(1);
+  expect(attempts).toBe(1);
+  await draft.press("Enter");
+  await expect.poll(() => api.jobs.length).toBe(1);
+  expect(api.sessions).toHaveLength(1);
+  expect(api.jobs[0]?.message).toContain("a line of sample output");
+  await expect(page.locator(".paste-chip")).toHaveCount(0);
 });

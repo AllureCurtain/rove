@@ -6,7 +6,7 @@ import { useCopy } from "../copy/CopyProvider";
 import type { ActivityPhase } from "./activity-phase";
 
 /**
- * The transcript tail's single owner of "what is it doing right now".
+ * The run control row's single owner of "what is it doing right now".
  *
  * The lane reserves its height for the whole running turn so indicators mount
  * and clear without shifting rows the reader is on, and it renders exactly one
@@ -23,13 +23,15 @@ export function RuntimeStatusLane({
 }) {
   const { t } = useCopy();
   const active = busy || phase.kind !== "idle";
+  const timing = active && phase.kind !== "waiting-plan" && phase.kind !== "waiting-input" &&
+    phase.kind !== "waiting-approval" && phase.kind !== "stopping";
   // Elapsed is measured from the moment the lane went live, not from event
   // payloads: the reader cares how long they have been watching this turn,
   // and a restarted lane is a new wait.
   const startedAtRef = useRef<number | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   useEffect(() => {
-    if (!active) {
+    if (!timing) {
       startedAtRef.current = null;
       setElapsedSeconds(0);
       return;
@@ -44,7 +46,7 @@ export function RuntimeStatusLane({
       1_000,
     );
     return () => window.clearInterval(timer);
-  }, [active]);
+  }, [timing]);
 
   if (!active) {
     return null;
@@ -62,9 +64,11 @@ export function RuntimeStatusLane({
           <i />
         </span>
         <span className="runtime-status-indicator__label">{label}</span>
-        <span className="runtime-status-indicator__elapsed">
-          {t("chat.statusElapsed", { n: elapsedSeconds })}
-        </span>
+        {timing ? (
+          <span className="runtime-status-indicator__elapsed" aria-hidden="true">
+            {t("chat.statusElapsed", { n: elapsedSeconds })}
+          </span>
+        ) : null}
       </span>
     </div>
   );
@@ -74,6 +78,7 @@ export function RuntimeStatusLane({
 function phaseTone(phase: ActivityPhase): string {
   switch (phase.kind) {
     case "waiting-approval":
+    case "waiting-plan":
     case "waiting-input":
     case "degraded":
       return "warning";
@@ -92,13 +97,17 @@ function phaseTone(phase: ActivityPhase): string {
   }
 }
 
-function activityPhaseLabel(
+export function activityPhaseLabel(
   phase: ActivityPhase,
   t: (path: string, params?: Record<string, string | number>) => string,
 ): string | null {
   switch (phase.kind) {
     case "idle":
       return null;
+    case "waiting-plan":
+      return t("chat.planApprovalTitle");
+    case "stopping":
+      return t("chat.stopping");
     case "waiting-approval":
       return t("chat.phaseApproval", { name: phase.name });
     case "waiting-input":

@@ -155,6 +155,7 @@ export function SettingsShell(props: SettingsShellProps) {
     error,
   } = props;
   const { t } = useCopy();
+  const activeWorkspace = workspaces.find((workspace) => workspace.id === activeWorkspaceId);
   const activeSectionRef = useRef<HTMLButtonElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
 
@@ -233,10 +234,7 @@ export function SettingsShell(props: SettingsShellProps) {
             onSelectionChange={onSelectionChange}
             settingsClient={settingsClient}
             activeWorkspaceId={activeWorkspaceId}
-            activeWorkspaceName={
-              workspaces.find((workspace) => workspace.id === activeWorkspaceId)
-                ?.displayName
-            }
+            activeWorkspaceName={activeWorkspace?.displayName}
           />
         ) : null}
         {section === "tools" ? (
@@ -260,6 +258,7 @@ export function SettingsShell(props: SettingsShellProps) {
               <ProjectTrustSettings
                 client={settingsClient}
                 workspaceId={activeWorkspaceId}
+                workspace={activeWorkspace}
               />
             }
           />
@@ -285,7 +284,7 @@ export function SettingsShell(props: SettingsShellProps) {
             <KnowledgeSettings
               key={activeWorkspaceId}
               workspaceId={activeWorkspaceId}
-              workspaceRoot={workspaces.find((w) => w.id === activeWorkspaceId)?.rootPath}
+              workspaceRoot={activeWorkspace?.rootPath}
               onOpenSession={(sessionId) => onSelectSession(activeWorkspaceId, sessionId)}
             />
           ) : (

@@ -68,9 +68,9 @@ export interface RunController {
     resumedFromRunId: string | null;
   }>;
   attach(jobId: string, expectedRunId?: string | null): Promise<JobStateResponse>;
-  cancel(jobId: string): Promise<void>;
+  cancel(jobId: string): Promise<boolean>;
   approve(jobId: string, callId: string, decision: "approve" | "reject", expectedRunId?: string, rule?: ApprovalRuleChoice): Promise<void>;
-  approvePlan(jobId: string, approvalId: string, mode: string, expectedRunId?: string, review?: PlanReviewSubmission): Promise<void>;
+  approvePlan(jobId: string, approvalId: string, mode: string, expectedRunId?: string, review?: PlanReviewSubmission): Promise<boolean>;
   answer(jobId: string, inputId: string, answer: string): Promise<void>;
   /** Stop one delegated child under a parent `task` call id. */
   stopSubagent(jobId: string, callId: string): Promise<void>;
@@ -219,6 +219,34 @@ export function createRunController(
     }
   }
 
+  // A failed POST can mean another client has already answered. Only repeat
+  // the snapshot read, and discard results after an observation change.
+  async function reconcileDecision(
+    jobId: string,
+    expectedGeneration: number,
+    action: string,
+    error: unknown,
+  ): Promise<never> {
+    let reconciled = false;
+    for (const delay of [0, 100, 300]) {
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+      assertCurrent(expectedGeneration);
+      try {
+        const state = await approvalDeadline(fetchJobState(jobId));
+        assertCurrent(expectedGeneration);
+        reconciled = syncSnapshot(state);
+        if (reconciled || terminal) break;
+      } catch (readError) {
+        if (isRunControllerInactive(readError)) throw readError;
+      }
+    }
+    assertCurrent(expectedGeneration);
+    const recovery = reconciled
+      ? "Server state refreshed. The request may have been resolved elsewhere."
+      : "Could not refresh authoritative state. Reload before deciding again.";
+    throw new Error(action + " outcome not confirmed: " + describeError(error) + ". " + recovery + " No automatic resend.");
+  }
+
   async function fetchExpectedJobState(
     jobId: string,
     expectedRunId: string | null | undefined,
@@ -279,9 +307,19 @@ export function createRunController(
     async cancel(jobId) {
       const expectedGeneration = generation;
       dispatch({ type: "set_status", statusText: "Cancelling run" });
-      const jobState = await cancelJob(jobId);
-      assertCurrent(expectedGeneration);
-      syncSnapshot(jobState);
+      try {
+        const jobState = await approvalDeadline(cancelJob(jobId));
+        assertCurrent(expectedGeneration);
+        syncSnapshot(jobState);
+        return jobState.status === "cancelled";
+      } catch (error) {
+        assertCurrent(expectedGeneration);
+        const state = await approvalDeadline(fetchJobState(jobId));
+        assertCurrent(expectedGeneration);
+        syncSnapshot(state);
+        if (!terminal) throw error;
+        return state.status === "cancelled";
+      }
     },
 
     async approve(jobId, callId, decision, expectedRunId, rule) {
@@ -297,29 +335,10 @@ export function createRunController(
       try {
         const jobState = await approvalDeadline(submitApproval(jobId, callId, decision, rule));
         assertCurrent(expectedGeneration);
-        // The POST response is a snapshot, not evidence that this window's
-        // decision executed the tool. Do not dispatch an optimistic decision.
+        // Only the server snapshot can confirm a tool decision.
         syncSnapshot(jobState);
       } catch (error) {
-        assertCurrent(expectedGeneration);
-        let reconciled = false;
-        for (const delay of [0, 100, 300]) {
-          if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
-          assertCurrent(expectedGeneration);
-          try {
-            const state = await approvalDeadline(fetchJobState(jobId));
-            assertCurrent(expectedGeneration);
-            reconciled = syncSnapshot(state);
-            if (reconciled || terminal) break;
-          } catch (readError) {
-            if (isRunControllerInactive(readError)) throw readError;
-          }
-        }
-        assertCurrent(expectedGeneration);
-        throw new Error(`Approval outcome not confirmed: ${describeError(error)}. ${
-          reconciled ? "Server state refreshed; the request may have been resolved elsewhere." :
-            "Could not refresh authoritative state. Reload before deciding again."
-        } No automatic resend.`);
+        await reconcileDecision(jobId, expectedGeneration, "Approval", error);
       } finally {
         approvalRequests.delete(key);
       }
@@ -333,34 +352,16 @@ export function createRunController(
         throw new Error("Plan approval is no longer current. Reload its session.");
       }
       const key = JSON.stringify(["plan", jobId, binding.runId, approvalId]);
-      if (approvalRequests.has(key)) return;
+      if (approvalRequests.has(key)) return false;
       approvalRequests.add(key);
       try {
         const jobState = await approvalDeadline(submitPlanApproval(jobId, approvalId, mode, review));
         assertCurrent(expectedGeneration);
-        // The POST response is a snapshot, not evidence that this window's
-        // mode is the one that resolved the gate. No optimistic dispatch.
-        syncSnapshot(jobState);
+        // An older snapshot cannot authorize a change to future turns.
+        return syncSnapshot(jobState) && jobState.status !== "cancelled" &&
+          !jobState.pending_plan_approvals?.some((gate) => gate.approval_id === approvalId);
       } catch (error) {
-        assertCurrent(expectedGeneration);
-        let reconciled = false;
-        for (const delay of [0, 100, 300]) {
-          if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
-          assertCurrent(expectedGeneration);
-          try {
-            const state = await approvalDeadline(fetchJobState(jobId));
-            assertCurrent(expectedGeneration);
-            reconciled = syncSnapshot(state);
-            if (reconciled || terminal) break;
-          } catch (readError) {
-            if (isRunControllerInactive(readError)) throw readError;
-          }
-        }
-        assertCurrent(expectedGeneration);
-        throw new Error(`Plan approval outcome not confirmed: ${describeError(error)}. ${
-          reconciled ? "Server state refreshed; the gate may have been resolved elsewhere." :
-            "Could not refresh authoritative state. Reload before deciding again."
-        } No automatic resend.`);
+        return await reconcileDecision(jobId, expectedGeneration, "Plan approval", error);
       } finally {
         approvalRequests.delete(key);
       }
@@ -368,10 +369,18 @@ export function createRunController(
 
     async answer(jobId, inputId, answer) {
       const expectedGeneration = generation;
-      const jobState = await submitInput(jobId, inputId, answer);
       assertCurrent(expectedGeneration);
-      if (syncSnapshot(jobState)) {
-        dispatch({ type: "input_submitted", inputId });
+      if (!binding || binding.jobId !== jobId || terminal) {
+        throw new Error("Input request is no longer current. Reload its session.");
+      }
+      try {
+        const jobState = await approvalDeadline(submitInput(jobId, inputId, answer));
+        assertCurrent(expectedGeneration);
+        if (syncSnapshot(jobState) && !jobState.pending_inputs.some((input) => input.input_id === inputId)) {
+          dispatch({ type: "input_submitted", inputId });
+        }
+      } catch (error) {
+        await reconcileDecision(jobId, expectedGeneration, "Answer", error);
       }
     },
 

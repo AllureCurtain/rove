@@ -124,12 +124,17 @@ describe("useSessionContinuity workbench sends", () => {
       skill_refs: ["global:source-review", "workspace:local-research"],
     });
 
-    // An ambiguous first answer is retried with the exact same canonical intent
-    // and key. This is reconciliation of one durable message, not a new send.
+    // Only an explicit retry can resubmit the same intent and key.
     h.sendMessage.mockReset();
     h.sendMessage
       .mockRejectedValueOnce(new TypeError("fetch failed"))
       .mockImplementationOnce(async () => acceptedMessage("message-2"));
+    await act(async () => {
+      await h.continuity().send("ambiguous", [], undefined, {
+        skillRefs: ["global:source-review"],
+      });
+    });
+    expect(h.sendMessage).toHaveBeenCalledTimes(1);
     await act(async () => {
       await h.continuity().send("ambiguous", [], undefined, {
         skillRefs: ["global:source-review"],

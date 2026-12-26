@@ -85,6 +85,55 @@ test("the plan fold shows progress and expands into the step list", async ({
   await expect(dock.locator(".todo-dock__list")).toHaveCount(0);
 });
 
+test("a default-policy retry saves the preference without approving the plan again", async ({ page }) => {
+  const workspace = createMockWorkspace();
+  const session = createMockSession();
+  const api = await installMockProductApi(page, {
+    workspaces: [workspace], sessions: [session], mode: "waiting_model",
+    activeWorkspaceId: workspace.id, activeSessionId: session.id,
+  });
+  const gate = {
+    approval_id: "plan-1", offered_modes: ["ask", "auto"],
+    plan: {
+      goal: "Check the release", current_step: 0,
+      steps: Array.from({ length: 10 }, (_, i) => ({ id: String(i), title: "Check file " + i, done: false })),
+    },
+  };
+  let approvals = 0;
+  function snapshot() {
+    return {
+      job_id: "job-1", run_id: "run-1", status: "running", event_count: 3 + approvals,
+      events: [], pending_approvals: [], pending_inputs: [], pending_plan_approvals: approvals ? [] : [gate],
+    };
+  }
+  await page.route("**/api/jobs/job-1/state", (route) => route.fulfill({ json: snapshot() }));
+  await page.route("**/api/jobs/job-1/plan-approvals/plan-1", async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ mode: "auto" });
+    approvals++;
+    await route.fulfill({ json: snapshot() });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/w/${workspace.id}/s/${session.id}`);
+  const composer = page.getByRole("textbox", { name: "输入消息" });
+  await composer.fill(gate.plan.goal);
+  await composer.press("Enter");
+  const plan = page.getByRole("alert", { name: "计划等待批准" });
+  await expect(plan).toBeVisible();
+  await expect(plan.getByRole("checkbox")).not.toBeChecked();
+  await expect(page.locator(".runtime-status-indicator__elapsed")).toHaveCount(0);
+  await plan.getByRole("checkbox").check();
+  api.remainingPreferenceUpdateFailures = 1;
+  await plan.getByRole("button", { name: "批准 · 自动执行" }).click();
+  await expect(plan).toHaveCount(0);
+  const failure = page.getByRole("alert").filter({ hasText: "默认策略保存失败" });
+  await expect(failure).toBeVisible();
+  expect(api.preferences.default_approval_policy).toBe("ask");
+  await failure.getByRole("button", { name: "重试" }).click();
+  await expect.poll(() => api.preferences.default_approval_policy).toBe("auto");
+  await expect(failure).toHaveCount(0);
+  expect(approvals).toBe(1);
+});
+
 test("a session with no plan keeps the composer stack clean", async ({
   page,
 }) => {

@@ -23,9 +23,12 @@ test("demo onboarding stays honest and provider errors identify the field", asyn
   await page.getByLabel("API 密钥", { exact: true }).fill("");
 });
 
-for (const width of [760, 1280]) {
-  test(`approval is actionable with an accurate wait at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 800 });
+for (const [width, height] of [
+  [320, 568], [390, 844], [390, 340], [640, 360], [760, 800],
+  [960, 800], [961, 800], [1024, 768], [1280, 720],
+]) {
+  test(`approval is actionable with an accurate wait at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
     const workspace = createMockWorkspace();
     const session = createMockSession();
     await installMockProductApi(page, {
@@ -37,8 +40,15 @@ for (const width of [760, 1280]) {
     await page.getByRole("button", { name: "发送", exact: true }).click();
     const approval = page.getByRole("alert", { name: "审批" });
     await expect(approval).toBeVisible();
+    await expect(page.locator(".pending-interaction-slot")).toBeFocused();
+    await expect(approval.locator(".approval-card__head")).toContainText("notes.md");
     await expect(page.locator(".transcript-runtime-status")).toContainText("等待你批准 write_file");
     await expect(page.locator(".transcript-runtime-status")).not.toContainText("正在执行");
+    await expect(page.locator(".runtime-status-indicator__elapsed")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "停止", exact: true })).toBeInViewport();
+    await expect(approval.getByRole("combobox")).toBeInViewport();
+    await expect(approval.getByRole("button", { name: "拒绝" })).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await approval.getByRole("button", { name: "批准", exact: true }).click();
     await expect(approval).toHaveCount(0);
   });

@@ -801,20 +801,20 @@ function applyJobState(
   };
   const tools = syncPendingApprovals(
     hydrated.tools,
-    jobState.pending_approvals,
+    busy ? jobState.pending_approvals : [],
     jobScopedState,
     busy ? undefined : terminalDetail,
   );
-  const pendingInputs = jobState.pending_inputs;
+  const pendingInputs = busy ? jobState.pending_inputs : [];
   const transcriptInputs = syncTranscriptInputs(
     hydrated.transcriptInputs,
-    jobState.pending_inputs,
+    pendingInputs,
     jobScopedState,
   );
   // The server's pending-plan snapshot is authoritative: a live gate
   // restores after refresh/reconnect the same way pending tool approvals
   // do, and a resolved/absent gate clears whatever the stream projected.
-  const pendingPlanApproval = jobState.pending_plan_approvals?.[0]
+  const pendingPlanApproval = busy && jobState.pending_plan_approvals?.[0]
     ? {
         approvalId: jobState.pending_plan_approvals[0].approval_id,
         plan: jobState.pending_plan_approvals[0].plan,
@@ -1706,6 +1706,7 @@ function applyStreamEvent(
       return {
         ...next,
         busy: false,
+        pendingPlanApproval: null,
         statusText: `Run completed: ${event.reason}`,
         lastSignal: `Run completed`,
         messages: projection.messages,

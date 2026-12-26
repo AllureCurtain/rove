@@ -731,6 +731,9 @@ export async function installMockProductApi(
     const url = new URL(request.url());
     const path = url.pathname.replace(/^\/api/u, "");
     const method = request.method();
+    if (method === "GET" && path.endsWith("/task-groups")) {
+      return json(route, { groups: [] });
+    }
 
     if (path === "/product/migrations/m1-browser" && method === "POST") {
       const rawBody = request.postData() ?? "";
@@ -1460,6 +1463,9 @@ export async function installMockProductApi(
         selection?.max_steps ?? 8,
       );
       return json(route, session, 201);
+    }
+    if (method === "GET" && /^\/product\/sessions\/[^/]+\/controls$/u.test(path)) {
+      return json(route, { controls: [] });
     }
     const messageActionMatch = path.match(
       /^\/product\/sessions\/([^/]+)\/messages\/([^/]+)\/(promote|revoke)$/u,

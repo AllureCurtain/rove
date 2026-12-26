@@ -1,10 +1,11 @@
-import type { TranscriptRunGroup } from "../lib/rove-state";
+import { createWorkbenchState, type TranscriptRunGroup, type WorkbenchState } from "../lib/rove-state";
 import { describe, expect, it } from "vitest";
 
 import {
   activityEventForStreamEvent,
   activityPhaseKey,
-  activityPhaseForTranscript,
+  interactionPhase,
+  pendingInteractions,
   IDLE_PHASE,
   reduceActivityPhase,
 } from "./activity-phase";
@@ -128,6 +129,32 @@ describe("durable activity precedence", () => {
         pendingApproval: { call_id: "call", name: "write_file", args: {}, reason: "approval" } },
     }],
   };
+
+  function activityPhaseForTranscript(
+    fallback: Parameters<typeof reduceActivityPhase>[0], timeline: TranscriptRunGroup[], busy: boolean,
+  ) {
+    const latest = timeline.at(-1)!;
+    const state: WorkbenchState = {
+      ...createWorkbenchState(), activeRunId: latest.runId, activeJobId: "job", busy,
+      timeline: latest.items.map(({ entry }) => ({ ...entry, inherited: latest.inherited })),
+      tools: latest.items.flatMap((item) => item.kind === "tool" ? [{ ...item.tool, timelineId: item.entry.entityId }] : []),
+      transcriptInputs: latest.items.flatMap((item) => item.kind === "input" ? [item.input] : []),
+      pendingInputs: [{ input_id: "input", prompt: "Branch?" }],
+    };
+    const request = pendingInteractions(state)[0];
+    return request ? interactionPhase(request) : busy ? fallback : IDLE_PHASE;
+  }
+
+  it("puts plan confirmation ahead of a model wait and clears a terminal gate", () => {
+    const state = {
+      ...createWorkbenchState(), activeRunId: "run", activeJobId: "job", busy: true,
+      pendingPlanApproval: {
+        approvalId: "gate", plan: { goal: "Review", steps: [], current_step: 0 }, offeredModes: ["ask"],
+      },
+    };
+    expect(interactionPhase(pendingInteractions(state)[0]!)).toEqual({ kind: "waiting-plan" });
+    expect(pendingInteractions({ ...state, busy: false })).toEqual([]);
+  });
 
   it("keeps restored approvals ahead of execution or child activity", () => {
     expect(activityPhaseForTranscript({ kind: "tool", name: "write_file" }, [waiting], true))

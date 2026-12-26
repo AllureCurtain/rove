@@ -90,16 +90,16 @@ describe("Composer send/stop morph", () => {
     expect(container.querySelectorAll(".chat-composer__ripple")).toHaveLength(0);
   });
 
-  it("keeps the send slot (and drops the ripples) while a draft is typed mid-run", async () => {
+  it("keeps stop beside the live status while a draft offers queue and interject", async () => {
     const h = harness();
     await h.render({ busy: true });
     expect(container.querySelectorAll(".chat-composer__ripple")).toHaveLength(2);
     await act(async () => h.store.setText(h.identity, "draft during the run"));
     await h.render({ busy: true });
-    // §6.1: the slot answers for the draft now, not the run — it is the send
-    // side even though the turn is still going, and the rings go with the stop.
-    expect(container.querySelector('[data-slot="send"]')).not.toBeNull();
-    expect(container.querySelectorAll(".chat-composer__ripple")).toHaveLength(0);
+    expect(container.querySelector('[data-slot="stop"]')).not.toBeNull();
+    expect(container.querySelector(".composer-delivery")?.textContent).toContain("加入队列");
+    expect(container.querySelector(".composer-delivery")?.textContent).toContain("插话给本轮");
+    expect(container.querySelectorAll(".chat-composer__ripple")).toHaveLength(2);
   });
 
   it("does not fly the outgoing arrow when no send was accepted", async () => {

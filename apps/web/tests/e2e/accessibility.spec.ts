@@ -258,6 +258,8 @@ test("a live approval and its acknowledgement have no WCAG violations", async ({
   await page.getByText("手动输入路径").click();
   await page.getByLabel("绝对路径").fill("D:/tmp/rove-a11y");
   await page.getByRole("button", { name: "打开工作区", exact: true }).click();
+  await expect(page).toHaveURL(/\/w\/[^/]+$/u);
+  await page.getByRole("button", { name: "新任务", exact: true }).click();
   const composer = page.getByRole("textbox", { name: COMPOSER });
   await expect(composer).toBeVisible();
   await composer.fill("Write a note");

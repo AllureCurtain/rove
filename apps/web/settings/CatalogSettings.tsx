@@ -162,9 +162,8 @@ export function WorkspaceSettings({
   return (
     <div className="settings-panel">
       <h1>{t("settings.sectionWorkspace")}</h1>
-      <p className="lede">
-        {t("workspace.pathRulesBody")}
-      </p>
+
+      {projectTrust}
 
       <div className="settings-card">
         <h2>{t("workspace.pathRules")}</h2>
@@ -172,8 +171,6 @@ export function WorkspaceSettings({
           {t("workspace.pathRulesBody")}
         </div>
       </div>
-
-      {projectTrust}
 
       <div className="settings-card" aria-busy={sortedWorkspaces.some((item) => actions.isBusy(item.id))}>
         <h2>{t("workspace.known")}</h2>

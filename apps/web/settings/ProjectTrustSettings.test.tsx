@@ -17,11 +17,11 @@ describe("ProjectTrustSettings", () => {
     );
 
     expect(html).toContain("项目信任");
-    expect(html).toContain("Project configuration");
-    expect(html).toContain("MCP processes");
-    expect(html).toContain("Grant selected");
-    expect(html).toContain("Deny");
-    expect(html).toContain("Revoke");
+    expect(html).toContain("项目配置");
+    expect(html).toContain("MCP 进程");
+    expect(html).toContain("授权所选能力");
+    expect(html).toContain("拒绝信任");
+    expect(html).toContain("撤销授权");
     expect(html).not.toContain('type="text"');
     expect(html).not.toContain("canonical_root");
   });

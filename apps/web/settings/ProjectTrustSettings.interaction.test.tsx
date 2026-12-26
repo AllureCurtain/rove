@@ -41,22 +41,37 @@ describe("ProjectTrustSettings selection lifecycle", () => {
     });
     const checkboxes = () => Array.from(container.querySelectorAll<HTMLInputElement>(".trust-capabilities input"));
     expect(checkboxes()).toHaveLength(6);
+    expect(checkboxes().every((input) => !input.checked)).toBe(true);
+    expect(checkboxes()[0]!.matches(":disabled")).toBe(true);
+    const resolveOld = resolveTrust;
     await act(async () => {
-      checkboxes()[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      root.render(
+        <CopyProvider>
+          <ProjectTrustSettings client={client} workspaceId="workspace-2" />
+        </CopyProvider>,
+      );
     });
-    expect(checkboxes()[0]!.checked).toBe(false);
-
     await act(async () => {
       resolveTrust({
-        workspace_id: "workspace-1",
+        workspace_id: "workspace-2",
         state: "trusted",
         identity_digest: "sha256:current",
         invalidated_capabilities: ["workspace_instructions"],
         granted_capabilities: ["project_configuration"],
       });
     });
+    expect(checkboxes()[0]!.checked).toBe(true);
+    expect(checkboxes()[1]!.checked).toBe(false);
+    expect(container.textContent).toContain("已更改");
+    await act(async () => { checkboxes()[0]!.click(); checkboxes()[2]!.click(); });
+    await act(async () => {
+      resolveOld({
+        workspace_id: "workspace-1", state: "trusted", identity_digest: "sha256:old",
+        invalidated_capabilities: [], granted_capabilities: ["project_configuration"],
+      });
+    });
     expect(checkboxes()[0]!.checked).toBe(false);
-    expect(checkboxes()[1]!.checked).toBe(true);
-    expect(container.textContent).toContain("Changed");
+    expect(checkboxes()[2]!.checked).toBe(true);
+    expect(container.textContent).not.toContain("sha256:old");
   });
 });

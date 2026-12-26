@@ -47,6 +47,7 @@ export type ComposerDraftRestore = Readonly<{
 
 export type ComposerDraftSnapshot = Readonly<{
   text: string;
+  pastes: readonly ComposerSendChip[];
   version: number;
   submitting: boolean;
   sendFailed: boolean;
@@ -56,6 +57,7 @@ export type ComposerDraftSnapshot = Readonly<{
 
 const EMPTY_DRAFT: ComposerDraftSnapshot = Object.freeze({
   text: "",
+  pastes: [],
   version: 0,
   submitting: false,
   sendFailed: false,
@@ -99,11 +101,30 @@ export function createComposerDraftStore() {
         sendFailed: false,
       });
     },
+    setPastes(identity: ComposerDraftIdentity, pastes: readonly ComposerSendChip[]) {
+      const key = draftKey(identity);
+      const current = read(key);
+      publish(key, { ...current, pastes, version: current.version + 1 });
+    },
+    /** Move a page-local draft once. File references never cross session boundaries. */
+    moveDraft(source: ComposerDraftIdentity, target: ComposerDraftIdentity, version: number) {
+      const from = draftKey(source);
+      const to = draftKey(target);
+      const draft = read(from);
+      const existing = read(to);
+      if (from === to || draft.version !== version || existing.submitting || existing.text || existing.pastes.length) {
+        return false;
+      }
+      drafts.set(from, { ...EMPTY_DRAFT, version: version + 1 });
+      publish(to, { ...EMPTY_DRAFT, text: draft.text, pastes: draft.pastes, version: existing.version + 1 });
+      return true;
+    },
     async submit(
       identity: ComposerDraftIdentity,
       onSend: (message: string) => Promise<boolean> | boolean,
       chips: readonly ComposerSendChip[] = [],
       attachments: readonly ComposerSendReference[] = [],
+      rememberSend = true,
     ): Promise<boolean> {
       // Capture both identity and immutable text/version before invoking onSend.
       const key = draftKey(identity);
@@ -123,15 +144,17 @@ export function createComposerDraftStore() {
           publish(key, {
             ...current,
             text: "",
+            pastes: [],
+            lastRestore: null,
             version: current.version + 1,
             // The snapshot is written from the text as typed, not from the
             // folded message: that is the whole point of keeping it.
-            lastSend: {
+            lastSend: rememberSend ? {
               text: snapshot.text,
               chips: [...chips],
               attachments: [...attachments],
               at: Date.now(),
-            },
+            } : current.lastSend,
           });
         }
         return accepted;
@@ -161,6 +184,7 @@ export function createComposerDraftStore() {
         text,
         version: current.version + 1,
         sendFailed: false,
+        pastes: [],
         lastRestore: {
           seq: (current.lastRestore?.seq ?? 0) + 1,
           source: "text",
@@ -176,19 +200,22 @@ export function createComposerDraftStore() {
      */
     restoreLastSend(
       identity: ComposerDraftIdentity,
+      original?: ComposerSendSnapshot,
     ): "snapshot" | "none" {
       const key = draftKey(identity);
       const current = read(key);
-      if (current.lastSend === null) {
+      const snapshot = original ?? current.lastSend;
+      if (snapshot === null) {
         return "none";
       }
-      const { text, chips, attachments } = current.lastSend;
+      const { text, chips, attachments } = snapshot;
       publish(key, {
         ...current,
         text,
         version: current.version + 1,
         sendFailed: false,
         lastSend: null,
+        pastes: chips,
         lastRestore: {
           seq: (current.lastRestore?.seq ?? 0) + 1,
           source: "snapshot",

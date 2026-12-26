@@ -555,7 +555,7 @@ test.describe("real API product shell integration", () => {
           response.ok(),
       );
       await promotedMessage
-        .getByRole("button", { name: "Interject (interrupt)", exact: true })
+        .getByRole("button", { name: "Interject", exact: true })
         .click();
       const promotedMessageResponse = await promoteResponse;
       expect((await promotedMessageResponse.json()).status).toBe(
@@ -585,7 +585,7 @@ test.describe("real API product shell integration", () => {
           response.ok(),
       );
       await revokedMessage
-        .getByRole("button", { name: "Revoke message", exact: true })
+        .getByRole("button", { name: "Remove from queue", exact: true })
         .click();
       expect((await (await revokeResponse).json()).status).toBe("revoked");
       await expect(revokedMessage).toHaveCount(0);
@@ -902,6 +902,8 @@ async function openWorkspace(
   await page.getByLabel("Absolute path").fill(workspaceRoot);
   await page.locator("#home-workspace-kind").selectOption(kind);
   await page.getByRole("button", { name: "Open workspace", exact: true }).click();
+  await expect(page).toHaveURL(/\/w\/[^/]+$/u);
+  await page.getByRole("button", { name: "New task", exact: true }).click();
 
   // The POST responses confirm creation; the ids come from the navigation URL
   // because response bodies are not reliably retained across the route change.
@@ -987,7 +989,7 @@ async function sendMessage(
   const composer = page.getByLabel("Type a message");
   await composer.getByRole("textbox", { name: "Type a message" }).fill(message);
   await composer
-    .getByRole("button", { name: "Send", exact: true })
+    .getByRole("button", { name: /^(Send|Queue)$/u })
     .click();
   const response = await responsePromise;
   expect(response.ok()).toBe(true);
@@ -1065,6 +1067,9 @@ async function sendMessage(
   if (!activeBefore && (approvalPolicy ?? (await readPreferences(request)).default_approval_policy) === "ask") {
     const plan = page.getByRole("alert", { name: "Plan awaiting approval" });
     await expect(plan).toBeVisible();
+    await expect(page.locator(".transcript-runtime-status")).toHaveText("Plan awaiting approval");
+    await expect(plan.getByRole("checkbox")).not.toBeChecked();
+    await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
     await Promise.all([
       page.waitForResponse((response) =>
         response.request().method() === "POST" &&

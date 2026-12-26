@@ -36,6 +36,8 @@ export function useProductRouteSync({
 }) {
   const router = useRouter();
   const pathname = usePathname();
+  // A deliberate home selection must not auto-open an older conversation.
+  const [homeWorkspaces, setHomeWorkspaces] = useState<ReadonlySet<string>>(() => new Set());
   const navigationGenerationRef = useRef(0);
   const route = useMemo(() => parseProductRoute(pathname), [pathname]);
   const [routeFailure, setRouteFailure] = useState<{
@@ -93,7 +95,7 @@ export function useProductRouteSync({
     }
     if (route.kind === "workspace") {
       if (
-        defaultWorkspaceHref(
+        !homeWorkspaces.has(workspace.id) && defaultWorkspaceHref(
           catalog,
           workspace.id,
           preferences.active_session_id ?? undefined,
@@ -114,7 +116,7 @@ export function useProductRouteSync({
       catalog.active.workspaceId !== workspace.id ||
       catalog.active.sessionId !== session.id
     );
-  }, [catalog, preferences, ready, route, routeError]);
+  }, [catalog, preferences, ready, route, routeError, homeWorkspaces]);
 
   useEffect(() => {
     if (!ready || !preferences) {
@@ -165,7 +167,7 @@ export function useProductRouteSync({
     }
     if (route.kind === "workspace") {
       setRouteFailure(null);
-      const href = defaultWorkspaceHref(
+      const href = homeWorkspaces.has(workspace.id) ? null : defaultWorkspaceHref(
         catalog,
         workspace.id,
         preferences.active_session_id ?? undefined,
@@ -173,6 +175,10 @@ export function useProductRouteSync({
       if (href) {
         replaceRoute(href);
       } else {
+        // Stay on the empty workspace while the first explicit send creates its session.
+        if (!homeWorkspaces.has(workspace.id)) {
+          setHomeWorkspaces((current) => new Set(current).add(workspace.id));
+        }
         leaveSession();
         if (
           catalog.active.workspaceId !== workspace.id ||
@@ -208,6 +214,7 @@ export function useProductRouteSync({
     focusSession,
     leaveSession,
     persistActiveRoute,
+    homeWorkspaces,
     preferences,
     pathname,
     ready,
@@ -226,11 +233,22 @@ export function useProductRouteSync({
 
   const navigateWorkspace = useCallback(
     (workspaceId: string) => {
+      setHomeWorkspaces((current) => {
+        const next = new Set(current);
+        next.delete(workspaceId);
+        return next;
+      });
       leaveSession();
       pushRoute(workspaceHref(workspaceId));
     },
     [leaveSession, pushRoute],
   );
+
+  const selectHomeWorkspace = useCallback((workspaceId: string) => {
+    setHomeWorkspaces((current) => new Set(current).add(workspaceId));
+    leaveSession();
+    pushRoute(workspaceHref(workspaceId));
+  }, [leaveSession, pushRoute]);
 
   const openSettings = useCallback(
     (section: SettingsSectionId) => pushRoute(settingsHref(section)),
@@ -243,11 +261,13 @@ export function useProductRouteSync({
     pushRoute(
       workspace && session
         ? sessionHref(workspace.id, session.id)
-        : preferences
+        : workspace && homeWorkspaces.has(workspace.id)
+          ? workspaceHref(workspace.id)
+          : preferences
           ? preferredProductHref(catalog, preferences) ?? "/"
           : "/",
     );
-  }, [catalog, preferences, pushRoute]);
+  }, [catalog, preferences, pushRoute, homeWorkspaces]);
 
   return {
     route,
@@ -258,6 +278,7 @@ export function useProductRouteSync({
     viewSettings: route.kind === "settings",
     navigateSession,
     navigateWorkspace,
+    selectHomeWorkspace,
     openSettings,
     backToChat,
     returnHome: () => replaceRoute("/"),
