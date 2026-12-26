@@ -62,6 +62,7 @@ import { useSessionPins } from "./use-session-pins";
 /** Rows rendered per time group before a "load more" step (§7.1). */
 const RAIL_GROUP_PAGE = 20;
 const SESSION_SORT_KEY = "rove.ui-session-sort";
+type SessionStatusFilter = "all" | "running" | "needs_attention";
 
 function readSessionSort(): SessionSort {
   if (typeof window === "undefined") {
@@ -211,6 +212,7 @@ export function SessionRail({
   const { t } = useCopy();
   const [openDialog, setOpenDialog] = useState(false);
   const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<SessionStatusFilter>("all");
   const [sort, setSort] = useState<SessionSort>("recent");
   const [projectOrder, setProjectOrder] = useState<string[]>([]);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -266,6 +268,10 @@ export function SessionRail({
           ),
     [sessions, activeTagFilter],
   );
+  const matchesStatus = useCallback(
+    (session: SessionRecord) => statusFilter === "all" || session.status === statusFilter,
+    [statusFilter],
+  );
 
   const workspaceById = useMemo(
     () => new Map(workspaces.map((workspace) => [workspace.id, workspace])),
@@ -303,8 +309,13 @@ export function SessionRail({
   );
 
   const timeGroups = useMemo(
-    () => groupSessionsByTime(tagFilteredSessions, new Date(), sort),
-    [tagFilteredSessions, sort],
+    () =>
+      groupSessionsByTime(
+        tagFilteredSessions.filter((session) => !isPinned(session.id) && matchesStatus(session)),
+        new Date(),
+        sort,
+      ),
+    [tagFilteredSessions, sort, isPinned, matchesStatus],
   );
 
   const orderedWorkspaces = useMemo(
@@ -315,40 +326,76 @@ export function SessionRail({
     [workspaces, projectOrder, projectByWorkspace],
   );
 
-  // The flat row order the range selection resolves against: the Pinned strip
-  // first, then the time groups, then project bodies — the rail's visual order
-  // top to bottom, deduped (a pinned session renders twice).
-  const railOrder = useMemo(() => {
-    const seen = new Set<string>();
-    const order: string[] = [];
-    const push = (session: SessionRecord) => {
-      if (!seen.has(session.id)) {
-        seen.add(session.id);
-        order.push(session.id);
-      }
-    };
-    for (const session of pinnedSessions) {
-      push(session);
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const workspaceIds = useMemo(
+    () => workspaces.map((workspace) => workspace.id),
+    [workspaces],
+  );
+  const serverSearch = useServerSessionSearch({
+    query,
+    workspaceIds,
+    search: searchSessions,
+    enabled: Boolean(searchSessions),
+  });
+  const projectMatches = useMemo(() => {
+    const matches = new Map<string, SessionRecord[]>();
+    for (const [id, rows] of Object.entries(serverSearch.matchesByWorkspace ?? {})) {
+      const project = projectByWorkspace.get(id) ?? id;
+      const grouped = matches.get(project) ?? [];
+      grouped.push(...rows);
+      matches.set(project, grouped);
     }
+    return matches;
+  }, [serverSearch.matchesByWorkspace, projectByWorkspace]);
+  const searching = Boolean(normalizedQuery);
+  const visibleWorkspaces = useMemo(() => {
+    if (!searching) return [];
+    return orderedWorkspaces.flatMap((workspace) => {
+      const allSessions = applySessionOrder(
+        sessionsByWorkspace.get(workspace.id) ?? [],
+        pins,
+        activeSessionId,
+      );
+      const workspaceMatches = workspace.displayName.toLocaleLowerCase().includes(normalizedQuery);
+      const serverMatches = projectMatches.get(workspace.id);
+      const resolved = resolveSessionRows({
+        localSessions: allSessions,
+        serverMatches: serverMatches
+          ? applySessionOrder(serverMatches, pins, activeSessionId)
+          : null,
+        query,
+        workspaceMatches,
+      });
+      const matches = resolved.sessions.filter(
+        (session) => matchesStatus(session) && sessionMatchesTagFilter(session, activeTagFilter),
+      );
+      return workspaceMatches || matches.length > 0
+        ? [{ workspace, allSessions, sessions: matches }]
+        : [];
+    });
+  }, [
+    searching, orderedWorkspaces, sessionsByWorkspace, pins, activeSessionId,
+    normalizedQuery, projectMatches, query, matchesStatus, activeTagFilter,
+  ]);
+
+  // Search replaces the pinned shelf and time groups. Outside search every
+  // project row already occurs in one of those two zones.
+  const railOrder = useMemo(() => {
+    if (searching) {
+      return visibleWorkspaces.flatMap((group) => group.sessions.map((session) => session.id));
+    }
+    const order = pinnedSessions.map((session) => session.id);
     for (const group of SESSION_TIME_GROUPS) {
       for (const session of timeGroups.get(group) ?? []) {
-        push(session);
-      }
-    }
-    for (const workspace of orderedWorkspaces) {
-      for (const session of sessionsByWorkspace.get(workspace.id) ?? []) {
-        push(session);
+        order.push(session.id);
       }
     }
     return order;
-  }, [pinnedSessions, timeGroups, orderedWorkspaces, sessionsByWorkspace]);
+  }, [searching, visibleWorkspaces, pinnedSessions, timeGroups]);
 
-  // A deleted or archived-out session must not linger in the selection.
   useEffect(() => {
-    setSelection((current) =>
-      pruneSelection(current, new Set(liveSessionIds)),
-    );
-  }, [liveSessionIds]);
+    setSelection((current) => pruneSelection(current, new Set(railOrder)));
+  }, [railOrder]);
 
   const selectionAllArchived = useMemo(() => {
     if (selection.selected.size === 0) {
@@ -428,52 +475,6 @@ export function SessionRail({
       }
     }
   }, [selection.selected, onDeleteSession]);
-
-  const normalizedQuery = query.trim().toLocaleLowerCase();
-  const workspaceIds = useMemo(
-    () => workspaces.map((workspace) => workspace.id),
-    [workspaces],
-  );
-  const serverSearch = useServerSessionSearch({
-    query,
-    workspaceIds,
-    search: searchSessions,
-    enabled: Boolean(searchSessions),
-  });
-  const projectMatches = useMemo(() => {
-    const matches = new Map<string, SessionRecord[]>();
-    for (const [id, rows] of Object.entries(serverSearch.matchesByWorkspace ?? {})) {
-      const project = projectByWorkspace.get(id) ?? id;
-      const grouped = matches.get(project) ?? [];
-      grouped.push(...rows);
-      matches.set(project, grouped);
-    }
-    return matches;
-  }, [serverSearch.matchesByWorkspace, projectByWorkspace]);
-  const visibleWorkspaces = orderedWorkspaces.flatMap((workspace) => {
-    const allSessions = applySessionOrder(
-      sessionsByWorkspace.get(workspace.id) ?? [],
-      pins,
-      activeSessionId,
-    );
-    const workspaceMatches = normalizedQuery
-      ? workspace.displayName.toLocaleLowerCase().includes(normalizedQuery)
-      : false;
-    // F11: the server's rows win while it answered; with no answer the tested
-    // local projection decides (design §12's offline degradation).
-    const serverMatches = projectMatches.get(workspace.id);
-    const resolved = resolveSessionRows({
-      localSessions: allSessions,
-      serverMatches: serverMatches
-        ? applySessionOrder(serverMatches, pins, activeSessionId)
-        : null,
-      query,
-      workspaceMatches,
-    });
-    return resolved.visible
-      ? [{ workspace, allSessions, sessions: resolved.sessions }]
-      : [];
-  });
 
   // Workspaces whose session list is currently mounted. A collapse keeps the
   // subtree mounted for the length of the animation so it can shrink instead
@@ -758,7 +759,13 @@ export function SessionRail({
                   )
                 }
               />
-              {groupSessions.length === 0 ? <p className="sidebar-empty">{t("workspace.noSessionsBody")}</p> : null}
+              {groupSessions.length === 0 ? (
+                <p className="sidebar-empty">
+                  {t(allSessions.length > 0 || activeTagFilter !== null
+                    ? "workspace.noMatchingSessions"
+                    : "workspace.noSessionsBody")}
+                </p>
+              ) : null}
             </>
           ) : null}
         </div>
@@ -823,7 +830,6 @@ export function SessionRail({
     setDraggingWorkspace(null);
   }
 
-  const searching = Boolean(normalizedQuery);
   const sessionGroups = SESSION_TIME_GROUPS.map((group) => ({
     group,
     sessions: timeGroups.get(group) ?? [],
@@ -907,6 +913,20 @@ export function SessionRail({
           ? t("workspace.searchUnavailable")
           : t("workspace.searchScope")}
       </p>
+      <div className="rail-tag-filter" role="group" aria-label={t("workspace.statusFilterLabel")}>
+        {(["all", "needs_attention", "running"] as const).map((filter) => (
+          <button
+            key={filter}
+            type="button"
+            className="session-tag session-tag--filter"
+            data-active={statusFilter === filter || undefined}
+            aria-pressed={statusFilter === filter}
+            onClick={() => setStatusFilter(filter)}
+          >
+            {t("workspace.statusFilter." + filter)}
+          </button>
+        ))}
+      </div>
       {availableTags.length > 0 ? (
         <div
           className="rail-tag-filter"
@@ -1086,7 +1106,10 @@ export function SessionRail({
                       {
                         workspace,
                         allSessions,
-                        sessions: allSessions,
+                        sessions: allSessions.filter(
+                          (session) =>
+                            !isPinned(session.id) && matchesStatus(session),
+                        ),
                       },
                     ];
                   })

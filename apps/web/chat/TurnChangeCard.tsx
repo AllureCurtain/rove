@@ -5,7 +5,7 @@ import {
   ChevronDownIcon,
   CopyIcon,
 } from "@radix-ui/react-icons";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { useCopy } from "../copy/CopyProvider";
 import { DiffView } from "../product-v2/DiffView";
@@ -65,6 +65,7 @@ export function TurnChangeCard({
   mutation,
   onOpenFile,
   onRevert,
+  expanded = false,
 }: {
   tool: ToolCallView;
   mutation: ToolMutation;
@@ -76,10 +77,11 @@ export function TurnChangeCard({
    * action only while the call is settled and a revert is possible.
    */
   onRevert?: (path: string) => Promise<unknown>;
+  expanded?: boolean;
 }) {
   const { t } = useCopy();
   const [open, setOpen] = useState(
-    tool.status === "running" || tool.status === "error",
+    expanded || tool.status === "running" || tool.status === "error",
   );
   const [copied, setCopied] = useState(false);
   const [revertBusy, setRevertBusy] = useState(false);
@@ -93,10 +95,7 @@ export function TurnChangeCard({
     },
     [],
   );
-  const detailsId = `change-card-${tool.timelineId ?? tool.id}-${mutation.path}`.replace(
-    /[^A-Za-z0-9_-]/gu,
-    "-",
-  );
+  const detailsId = useId();
   const trimmed = mutation.diff ? trimDiff(mutation.diff) : null;
   const counts = mutation.diff
     ? diffLineCounts(trimmed ? trimmed.text : mutation.diff)

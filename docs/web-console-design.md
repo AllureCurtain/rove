@@ -238,6 +238,8 @@ On a cold switch, an opaque veil covers the transcript (not the composer) with s
 
 ### 5.6 Receipt
 
+When a finished turn has recorded file changes, the receipt includes a disclosure that opens the diffs from that turn. The recorded changes are read-only. File paths open the existing work-panel file preview.
+
 End of run: `9 steps · 42.6s · 18.2k tokens` — quiet mono, `tabular-nums`, part of the stream. Per-step tokens appear only inside expanded rows. Context compaction is written into the stream as a step (the existing `chat/CompactionPanel.tsx` plugs in). Model identity is turn metadata in the header, not a per-row label.
 
 ---
@@ -313,6 +315,7 @@ aside.sidebar (dark separate tier, resizable 240–520px, animated collapse)
 
 ### 7.3 Interactions
 
+- **Task filters** apply to the time groups and project rows. The pinned shelf stays visible across status changes. Search replaces the shelf and lists matching pinned and unpinned sessions together, respecting both status and tag filters. Batch selection drops sessions excluded by a search or filter.
 - **Row menu** (⋯ and right-click): Rename → Pin/Unpin → Archive/Restore → Branch (disabled while running) → Copy link → **Delete with armed confirm** (first click turns the item into "Delete?", second executes; blur disarms).
 - **Multi-select**: Ctrl/Shift selection → menu degrades to batch Archive/Delete.
 - **Drag**: session → project group reassigns; project rows reorder with before/after indicator lines.

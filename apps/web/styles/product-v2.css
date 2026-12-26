@@ -1731,6 +1731,22 @@ html[data-reading-resizing="true"] * {
   font-variant-numeric: tabular-nums;
 }
 
+.product-app-frame[data-ui-version="v2"] .turn-outcome > p {
+  margin: 0;
+}
+
+.product-app-frame[data-ui-version="v2"] .turn-outcome > details {
+  margin-block-start: 6px;
+  color: var(--v2-ink-2);
+  font-family: var(--font-ui);
+  font-size: 13px;
+}
+
+.product-app-frame[data-ui-version="v2"] .turn-outcome summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
 .product-app-frame[data-ui-version="v2"] .transcript-empty,
 .product-app-frame[data-ui-version="v2"] .restore-notice {
   width: min(100%, 760px);
@@ -9207,12 +9223,14 @@ kbd[data-unbound="true"] {
 
 .product-app-frame[data-ui-version="v2"] button.session-tag--filter {
   min-height: 22px;
+  color: var(--v2-ink-2);
+  transition-property: border-color, opacity, transform;
   cursor: pointer;
 }
 
 .product-app-frame[data-ui-version="v2"] button.session-tag--filter:hover:not(:disabled) {
   background: var(--v2-surface-hover);
-  color: var(--v2-ink-2);
+  color: var(--v2-ink);
 }
 
 .product-app-frame[data-ui-version="v2"] button.session-tag--filter[data-active] {
