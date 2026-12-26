@@ -1,0 +1,354 @@
+//! Product transcript and Job SSE share one ordered projection. Only the live
+//! job snapshot can supply actions, never an approval in the transcript.
+use crate::generated::{
+    JobStateResponse, JobStreamEvent, ProductTranscriptPartialReasonCode as Reason,
+    ProductTranscriptResponse, ProductTranscriptStatus, StreamEvent, TerminationReason,
+};
+
+#[derive(PartialEq, Eq)]
+pub enum Role {
+    User,
+    Assistant,
+    Notice,
+}
+
+#[derive(PartialEq, Eq)]
+pub struct Row {
+    pub role: Role,
+    pub text: String,
+}
+
+pub struct Gate {
+    pub id: String,
+    pub route: &'static str,
+    pub details: String,
+    pub accept: Option<&'static str>,
+}
+
+pub struct Turn {
+    pub ordinal: u64,
+    pub run: String,
+    pub job: String,
+    pub rows: Vec<Row>,
+    pub cursor: u64,
+    pub claimed: Vec<String>,
+    pub status: &'static str,
+    rejected: bool,
+    streaming: bool,
+    finished: bool,
+}
+
+impl Turn {
+    fn push(&mut self, role: Role, text: String) {
+        self.rows.push(Row { role, text });
+    }
+
+    fn project(&mut self, event: StreamEvent) {
+        match event {
+            StreamEvent::RunStarted { user_message, .. } => self.push(Role::User, user_message),
+            StreamEvent::MessageClaimedSuccessor { id } => self.claimed.push(id),
+            StreamEvent::PlanApprovalResolved {
+                approved_policy, ..
+            } => {
+                self.rejected = matches!(approved_policy, Some(None));
+            }
+            StreamEvent::LlmChunk { delta } => {
+                if self.streaming {
+                    self.rows.last_mut().unwrap().text.push_str(&delta);
+                } else {
+                    self.push(Role::Assistant, delta);
+                    self.streaming = true;
+                }
+            }
+            StreamEvent::LlmMessage { full, aborted, .. } => {
+                // The canonical message can correct the provisional deltas.
+                if self.streaming {
+                    self.rows.pop();
+                    self.streaming = false;
+                }
+                if !full.is_empty() {
+                    self.push(Role::Assistant, full);
+                }
+                if aborted == Some(true) {
+                    self.push(Role::Notice, "已停止，保留部分回复".into());
+                }
+            }
+            StreamEvent::RunCompleted { reason, output } => {
+                if !self.rows.iter().any(|row| row.role == Role::Assistant)
+                    && let Some(answer) = output.flatten().filter(|text| !text.is_empty())
+                {
+                    self.push(Role::Assistant, answer);
+                }
+                self.finished = true;
+                self.status = match reason {
+                    TerminationReason::Final => "已完成",
+                    TerminationReason::Cancelled => "已停止",
+                    TerminationReason::Error if self.rejected => "计划未获批准，任务已结束",
+                    TerminationReason::Error => "任务出错",
+                    _ => "任务已结束，请核对结果",
+                };
+            }
+            _ => {}
+        }
+    }
+
+    fn replay(&mut self, events: Vec<JobStreamEvent>, partial: bool) -> Option<()> {
+        for item in events {
+            if self.finished || item.seq <= self.cursor || (!partial && item.seq != self.cursor + 1)
+            {
+                return None;
+            }
+            if let StreamEvent::RunStarted { job_id, run_id, .. } = item.event.as_ref() {
+                if item.seq != 1 || *job_id != self.job || *run_id != self.run {
+                    return None;
+                }
+            } else if item.seq == 1 {
+                return None;
+            }
+            self.cursor = item.seq;
+            self.project(*item.event);
+        }
+        Some(())
+    }
+}
+
+#[derive(Default)]
+pub struct Conversation {
+    pub turns: Vec<Turn>,
+    pub before: Option<u64>,
+    pub partial: String,
+    pub gate: Option<Gate>,
+    pub pending_input: bool,
+}
+
+fn explain(code: Reason) -> &'static str {
+    match code {
+        Reason::RuntimeStateUnavailable => "运行状态不可用",
+        Reason::MissingRunMapping | Reason::RuntimeRunMissing => "缺少运行记录",
+        Reason::RuntimeIdentityMismatch => "运行身份不匹配",
+        Reason::MissingEventRange => "缺少部分事件",
+        Reason::CorruptEvent | Reason::CorruptArtifact => "记录损坏",
+        Reason::CleanedHistory => "历史已清理",
+        Reason::ResponseLimitReached => "达到响应大小上限",
+        Reason::UnknownEventType => "包含当前版本无法读取的事件",
+    }
+}
+
+impl Conversation {
+    pub fn rows(&self) -> impl Iterator<Item = &Row> {
+        self.turns.iter().flat_map(|turn| &turn.rows)
+    }
+
+    pub fn streaming_row(&self, index: usize) -> bool {
+        self.live().is_some_and(|turn| turn.streaming) && index + 1 == self.rows().count()
+    }
+
+    pub fn live(&self) -> Option<&Turn> {
+        self.turns.last().filter(|turn| !turn.finished)
+    }
+
+    /// Stage and check the entire page before replacing any displayed turns.
+    pub fn restore(
+        &mut self,
+        workspace: &str,
+        session: &str,
+        data: &str,
+        older: bool,
+    ) -> Option<()> {
+        let page: ProductTranscriptResponse = serde_json::from_str(data).ok()?;
+        if page.product_session_id != session || page.workspace_id != workspace {
+            return None;
+        }
+        let partial = matches!(page.status, ProductTranscriptStatus::Partial)
+            || !page.partial_reasons.is_empty();
+        let mut turns = Vec::new();
+        for segment in page.segments {
+            let binding = segment.binding;
+            let inherited = segment.inherited.unwrap_or(false);
+            if binding.product_session_id != session
+                && !(inherited
+                    && segment.source_product_session_id.flatten().as_ref()
+                        == Some(&binding.product_session_id))
+            {
+                return None;
+            }
+            let mut turn = Turn {
+                ordinal: binding.ordinal,
+                job: binding.runtime_job_id,
+                run: binding.runtime_run_id,
+                cursor: 0,
+                claimed: Vec::new(),
+                rows: Vec::new(),
+                rejected: false,
+                streaming: false,
+                finished: false,
+                status: "正在回复…",
+            };
+            turn.replay(segment.events, partial)?;
+            if !partial
+                && (turn.cursor != segment.observed_through_seq
+                    || turn.cursor != segment.last_event_seq)
+            {
+                return None;
+            }
+            if let Some(summary) = segment
+                .fallback
+                .flatten()
+                .and_then(|fallback| fallback.summary.flatten())
+            {
+                turn.push(Role::Notice, format!("报告摘要　{summary}"));
+            }
+            if inherited || segment.run_status != "running" {
+                if !turn.finished || (segment.run_status != "done" && turn.status == "已完成") {
+                    turn.status = "请核对运行结果";
+                }
+                turn.finished = true;
+            }
+            turns.push(turn);
+        }
+        let before = page.next_before_ordinal.flatten();
+        if before == Some(0)
+            || before.is_some_and(|cursor| turns.first().map(|turn| turn.ordinal) != Some(cursor))
+            || turns
+                .windows(2)
+                .any(|pair| pair[0].ordinal >= pair[1].ordinal)
+        {
+            return None;
+        }
+        if older {
+            let boundary = self.before?;
+            if turns.last()?.ordinal >= boundary {
+                return None;
+            }
+            turns.append(&mut self.turns);
+            self.turns = turns;
+            self.before = before;
+        } else {
+            // A refreshed last page overlaps the retained window as new turns arrive.
+            let start = turns.first().map(|turn| turn.ordinal);
+            let keep = start
+                .filter(|first| {
+                    before.is_some() && self.turns.iter().any(|old| old.ordinal == *first)
+                })
+                .map_or(0, |first| {
+                    self.turns.partition_point(|old| old.ordinal < first)
+                });
+            if keep == 0 {
+                self.before = before;
+                self.partial.clear();
+            }
+            self.turns.truncate(keep);
+            self.turns.extend(turns);
+            self.gate = None;
+            self.pending_input = false;
+        }
+        if partial {
+            let mut reasons = page
+                .partial_reasons
+                .into_iter()
+                .map(|reason| explain(reason.code))
+                .collect::<Vec<_>>();
+            reasons.sort_unstable();
+            reasons.dedup();
+            self.partial = format!("历史记录不完整　{}", reasons.join("、"));
+        }
+        Some(())
+    }
+
+    /// Reconcile an active run against its own job, including after a gap or EOF.
+    pub fn reconcile(&mut self, data: &str) -> Option<u64> {
+        let state: JobStateResponse = serde_json::from_str(data).ok()?;
+        let turn = self.turns.last_mut()?;
+        if turn.finished
+            || state.run_id != turn.run
+            || state.job_id != turn.job
+            || state.event_count < turn.cursor
+            || state.events.len() as u64 != state.event_count
+            || state
+                .events
+                .iter()
+                .enumerate()
+                .any(|(i, item)| item.seq != i as u64 + 1)
+            || !matches!(state.events.first()?.event.as_ref(), StreamEvent::RunStarted { job_id, run_id, .. } if job_id == &turn.job && run_id == &turn.run)
+        {
+            return None;
+        }
+        if state.status != "running" {
+            return Some(0);
+        }
+        self.gate = pending_gate(&state);
+        self.pending_input = !state.pending_inputs.is_empty();
+        // Replay the full live segment, repairing any missing prefix in a partial page.
+        turn.rows.clear();
+        turn.claimed.clear();
+        turn.streaming = false;
+        turn.rejected = false;
+        turn.cursor = 0;
+        turn.replay(state.events, false)?;
+        if turn.finished {
+            return None;
+        }
+        Some(turn.cursor)
+    }
+
+    pub fn event(&mut self, seq: u64, data: &str) -> Option<&'static str> {
+        let turn = self.turns.last_mut()?;
+        if turn.finished || seq != turn.cursor.checked_add(1)? {
+            return None;
+        }
+        let event: StreamEvent = serde_json::from_str(data).ok()?;
+        let action = match &event {
+            StreamEvent::RunStarted { .. } => return None,
+            StreamEvent::RunCompleted { .. } => "refresh",
+            StreamEvent::ToolCallApprovalNeeded { .. }
+            | StreamEvent::PlanApprovalNeeded { .. }
+            | StreamEvent::InputNeeded { .. } => "state",
+            StreamEvent::PlanApprovalResolved { .. }
+            | StreamEvent::ToolCallCompleted { .. }
+            | StreamEvent::ToolCallFailed { .. } => {
+                self.gate = None;
+                "continue"
+            }
+            StreamEvent::LlmChunk { .. } => "chunk",
+            StreamEvent::LlmMessage { .. } => "message",
+            _ => "continue",
+        };
+        turn.project(event);
+        turn.cursor = seq;
+        Some(action)
+    }
+}
+
+fn pending_gate(state: &JobStateResponse) -> Option<Gate> {
+    if let Some(plan) = state
+        .pending_plan_approvals
+        .as_deref()
+        .unwrap_or_default()
+        .first()
+    {
+        let steps = plan
+            .plan
+            .steps
+            .iter()
+            .map(|step| format!("• {}", step.title))
+            .collect::<Vec<_>>();
+        return Some(Gate {
+            id: plan.approval_id.clone(),
+            route: "plan-approvals",
+            details: format!("执行计划　{}\n{}", plan.plan.goal, steps.join("\n")),
+            accept: plan
+                .offered_modes
+                .iter()
+                .any(|mode| mode == "ask")
+                .then_some("按需询问并执行"),
+        });
+    }
+    let tool = state.pending_approvals.first()?;
+    let args = serde_json::to_string_pretty(&tool.args).ok()?;
+    Some(Gate {
+        id: tool.call_id.clone(),
+        route: "approvals",
+        details: format!("工具请求　{}\n{}\n{args}", tool.name, tool.reason),
+        accept: Some("允许一次"),
+    })
+}

@@ -122,6 +122,26 @@ API hosts acquire `.rove-api.lock` in the ProductStore directory before recovery
 
 When compiles are slow: use `cargo check -p <crate>` and targeted tests day to day instead of `--workspace`; desktop (Tauri) makes `--workspace` noticeably slower. Use `cargo clean` to reclaim space when `target/` grows large.
 
+## GPUI feasibility probe
+
+`apps/gpui` has its own Cargo workspace and lockfile. Use a worktree-local `target` directory. The browser checks use the Web project's Playwright installation, its pinned Chromium, Google Chrome and a temporary Fake `rove-api`. The Node scripts use `module.registerHooks` and `stripTypeScriptTypes` (tested on Node 24.22.1). Install `wasm-bindgen-cli` matching the probe lockfile (0.2.130) and put its executable on `PATH`.
+
+From the checkout root, after Web dependency installation, run the following commands. The native `--measure` mode closes its window after the input and scroll checks. Omit `-- --measure` for an interactive window.
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo build --locked --target-dir target -p rove-api
+cargo run --locked --manifest-path apps/gpui/Cargo.toml --target-dir target --release -- --measure
+node apps/gpui/build-web.mjs
+node apps/gpui/verify.mjs --chrome
+node apps/gpui/verify.mjs
+node apps/gpui/check-contracts.mjs
+```
+
+The two browser checks assert Chrome WebGPU and Chromium WebGL2 respectively on the measured Mac. `check-contracts.mjs` generates a temporary Rust crate in `target/gpui-contracts`, using Serde from the probe lockfile and the local Cargo cache. Build the native and Web probes first.
+
+For the performance comparison, run `pnpm build:web` and `pnpm build:desktop` in `apps/web`. From the checkout root, run `node apps/gpui/compare.mjs` and repeat with `--gpui-first` to reverse launch order. On macOS, `node apps/gpui/desktop.mjs` builds a separate instrumented Tauri executable in `target/gpui-tauri` and opens three temporary windows in sequence. See the [measurement record and platform prerequisites](../evidence/pilot/2026-12-15-gpui-p0/VALIDATION.md).
+
 ## Scripted CLI output
 
 `rove exec --json "<task>"` writes flushed JSONL `StreamEvent` records to stdout, using the same secret redaction as durable trace output. Human diagnostics remain on stderr. Consumers must check the exit status after draining stdout: `0` final, `1` execution/provider/artifact/output failure, `2` clap argument error, `3` step/token budget, `124` wall-time budget, `130` SIGINT and `143` SIGTERM. Only a fully finalized run publishes its terminal JSON record; missing completion requires inspecting saved artifacts before retrying side effects.

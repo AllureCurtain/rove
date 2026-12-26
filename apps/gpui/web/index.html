@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Rove GPUI</title>
+<style>
+  html, body { height: 100%; margin: 0; overflow: hidden; }
+  output { position: fixed; inset: 0; display: grid; place-content: center; }
+  #controls, #job, #catalog, #conversation { position: fixed; inset: 0 auto auto 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: pre-wrap; }
+  dialog iframe { display: block; width: 80vw; height: 70vh; border: none; }
+</style>
+<body>
+<output role="status">正在启动 Rove GPUI…</output>
+<div id="catalog" hidden>
+  <nav aria-label="工作区"></nav>
+  <button id="preview" disabled>预览 index.html</button>
+  <p role="status"></p>
+  <ul aria-label="会话"></ul>
+</div>
+<section id="conversation" aria-label="会话详情" hidden>
+  <button id="chat-back">返回会话</button>
+  <h1></h1>
+  <button id="chat-older" hidden>加载更早记录</button>
+  <button id="chat-latest">回到最新</button>
+  <div role="log" aria-label="对话记录"></div>
+  <p role="status"></p>
+  <pre></pre>
+  <button id="chat-reject" hidden>拒绝</button>
+  <button id="chat-accept" hidden></button>
+  <button id="chat-stop" hidden>停止</button>
+  <button id="chat-send" disabled>发送</button>
+</section>
+<dialog aria-label="隔离预览">
+  <form method="dialog"><button>关闭预览</button></form>
+</dialog>
+<div id="job" hidden>
+  <h1>工具审批</h1>
+  <p id="result" role="status"></p>
+  <p id="details"></p>
+  <div id="decisions" hidden>
+    <button id="reject">拒绝</button>
+    <button id="approve">允许一次</button>
+  </div>
+</div>
+<div id="controls" hidden>
+  <button id="latest">回到最新</button>
+  <button id="playback">回放</button>
+  <div role="status" id="announcement"></div>
+  <section aria-label="对话记录"><div id="history"></div><div id="additions"></div></section>
+</div>
+<script type="module">
+  const status = document.querySelector('output');
+  const timeout = setTimeout(failed, 30000);
+  // GPUI reports asynchronous adapter failures in a paragraph after run() returns.
+  const startup = new MutationObserver(() => {
+    const message = document.querySelector('body > p');
+    if (message?.textContent.startsWith('Failed to initialize browser graphics')) {
+      message.remove();
+      failed();
+    }
+  });
+  startup.observe(document.body, { childList: true });
+  function failed() {
+    startup.disconnect();
+    clearTimeout(timeout);
+    status.textContent = 'GPUI 启动失败。请检查浏览器图形加速、WebGPU 或 WebGL2 支持后重新加载。';
+  }
+  window.addEventListener('rove-ready', () => {
+    startup.disconnect();
+    clearTimeout(timeout);
+    status.remove();
+    document.body.dataset.ready = 'true';
+  }, { once: true });
+  try {
+    const { default: init, run } = await import('./rove_gpui_probe.js');
+    async function font(path) {
+      const response = await fetch(path);
+      if (!response.ok) throw new Error('Font unavailable');
+      return new Uint8Array(await response.arrayBuffer());
+    }
+    const [body, mono] = await Promise.all([font('./Inter-Regular.ttf'), font('./FiraMono-Medium.ttf'), init()]);
+    run(body, mono);
+  } catch {
+    failed();
+  }
+</script>
+</body>
+</html>
