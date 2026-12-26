@@ -511,8 +511,8 @@ fn product_mcp_health(
     server: McpServerConfig,
     runtime: Option<&McpServerRuntimeSnapshot>,
 ) -> ProductMcpHealthSnapshot {
-    let status = runtime.map_or_else(
-        || {
+    let status = runtime.map_or(
+        {
             if server.enabled {
                 ProductMcpHealthStatus::Unknown
             } else {
