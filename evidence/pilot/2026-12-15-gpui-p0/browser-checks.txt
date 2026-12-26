@@ -1,0 +1,14 @@
+Browser 159.0.8154.59
+Backend BrowserWebGpu
+Reading positions { rows: 992, first: 919, end: 939, chars: 9, mixedDraft: true } { rows: 1568, first: 919, end: 939, chars: 9, mixedDraft: true }
+PASS initial follow, IME commit, reading, resize, refollow, 20000 rows, restart, pause and resume
+PASS login, refresh, HttpOnly cookie, tab binding, authenticated REST, Job SSE resume, logout
+PASS page-only login with sessionStorage disabled, login required on reload
+
+Browser 148.0.7778.96
+Backend Gl
+Reading positions { rows: 896, first: 855, end: 875, chars: 9, mixedDraft: true } { rows: 1440, first: 855, end: 875, chars: 9, mixedDraft: true }
+PASS initial follow, IME commit, reading, resize, refollow, 20000 rows, restart, pause and resume
+PASS login, refresh, HttpOnly cookie, tab binding, authenticated REST, Job SSE resume, logout
+PASS page-only login with sessionStorage disabled, login required on reload
+PASS startup error without a graphics adapter

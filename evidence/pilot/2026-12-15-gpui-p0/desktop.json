@@ -1,0 +1,146 @@
+{
+  "tauri": [
+    {
+      "readyMs": 251,
+      "totalMs": 5321,
+      "width": 1280,
+      "height": 800,
+      "scale": 2,
+      "chars": 120,
+      "p50": 17,
+      "p95": 17
+    },
+    {
+      "readyMs": 108,
+      "totalMs": 2559,
+      "width": 1280,
+      "height": 800,
+      "scale": 2,
+      "chars": 120,
+      "p50": 17,
+      "p95": 17
+    },
+    {
+      "readyMs": 107,
+      "totalMs": 2556,
+      "width": 1280,
+      "height": 800,
+      "scale": 2,
+      "chars": 120,
+      "p50": 17,
+      "p95": 18
+    },
+    {
+      "readyMs": 233,
+      "totalMs": 3816,
+      "width": 1280,
+      "height": 800,
+      "scale": 2,
+      "chars": 120,
+      "p50": 17,
+      "p95": 18
+    },
+    {
+      "readyMs": 110,
+      "totalMs": 2546,
+      "width": 1280,
+      "height": 800,
+      "scale": 2,
+      "chars": 120,
+      "p50": 17,
+      "p95": 18
+    },
+    {
+      "readyMs": 108,
+      "totalMs": 2534,
+      "width": 1280,
+      "height": 800,
+      "scale": 2,
+      "chars": 120,
+      "p50": 17,
+      "p95": 17
+    }
+  ],
+  "gpui": [
+    {
+      "startupMs": 203,
+      "scale": 2,
+      "width": 1280,
+      "height": 800,
+      "static": {
+        "rows": 160,
+        "p50us": 8331,
+        "p95us": 8401
+      },
+      "streaming": {
+        "rows": 2176,
+        "p50us": 8333,
+        "p95us": 8585
+      }
+    },
+    {
+      "startupMs": 187,
+      "scale": 2,
+      "width": 1280,
+      "height": 801,
+      "static": {
+        "rows": 160,
+        "p50us": 8332,
+        "p95us": 8386
+      },
+      "streaming": {
+        "rows": 2144,
+        "p50us": 8331,
+        "p95us": 8674
+      }
+    },
+    {
+      "startupMs": 205,
+      "scale": 2,
+      "width": 1280,
+      "height": 801,
+      "static": {
+        "rows": 160,
+        "p50us": 8332,
+        "p95us": 8397
+      },
+      "streaming": {
+        "rows": 2144,
+        "p50us": 8330,
+        "p95us": 8482
+      }
+    },
+    {
+      "startupMs": 213,
+      "scale": 2,
+      "width": 1280,
+      "height": 801,
+      "static": {
+        "rows": 160,
+        "p50us": 8332,
+        "p95us": 8408
+      },
+      "streaming": {
+        "rows": 2144,
+        "p50us": 8332,
+        "p95us": 8385
+      }
+    },
+    {
+      "startupMs": 211,
+      "scale": 2,
+      "width": 1280,
+      "height": 801,
+      "static": {
+        "rows": 160,
+        "p50us": 8333,
+        "p95us": 8412
+      },
+      "streaming": {
+        "rows": 2144,
+        "p50us": 8333,
+        "p95us": 8356
+      }
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>Rove GPUI · 连接测试</title>
+<h1>连接测试</h1>
+<form id="login" autocomplete="off" hidden>
+  <label>本机 API 令牌 <input type="password" required autocomplete="off"></label>
+  <button>连接</button>
+</form>
+<form id="stream" hidden>
+  <label>任务 ID <input required pattern="[0-9A-HJKMNP-TV-Z]{26}"></label>
+  <button>验证事件续传</button>
+  <button type="button" id="open-job">查看 GPUI 审批样例</button>
+  <button type="button" id="logout">退出登录</button>
+  <a href="/?catalog">查看工作区与会话</a>
+</form>
+<p><output role="status">正在检查连接…</output></p>
+<a href="/">打开 GPUI 回放</a>
+<script type="module" src="./transport.js"></script>
+</html>

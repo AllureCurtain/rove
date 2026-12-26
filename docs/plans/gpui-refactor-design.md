@@ -1,7 +1,7 @@
 # Rove 全端 GPUI 重构设计与实施方案
 
 - 日期：2026-12-14 起草，2026-12-15 更新
-- 状态：**提案，等待技术验证与产品确认**
+- 状态：**提案，已完成首轮本地 P0 实测，G0/G1 仍有待验收项**。详见[评审、数据与兼容性清单](../../evidence/pilot/2026-12-15-gpui-p0/VALIDATION.md)。
 - 基线：Rove `7b19cab`，包括隔离 Git 会话与多仓库交付
 - 范围：以一套 GPUI Rust UI 替代 Rove 的 React/Next.js 产品界面和 Tauri/WebView Desktop 展示层，分别构建桌面原生版本与浏览器 WebAssembly 版本。
 
@@ -80,7 +80,7 @@ Rove 还需要把现有 `zh-CN` / `en-US` 文案从 TypeScript 页面迁移到 N
 
 ### 3.2 版本选择状态
 
-`gpui-pre 0.3.15` 与 `gpui-kit 0.12.0` 组合在 Rove 的原生桌面和 WebAssembly 目标上均待验证。
+`gpui-pre 0.3.15` 与 `gpui-kit 0.12.0` 已在[独立 Cargo 工作区](../../apps/gpui/Cargo.toml)通过四个目标的编译检查，并在 macOS、Chrome WebGPU 和 Chromium WebGL2 运行。Windows 和 Linux 仍需实机验证。主工作区集成受 ICU 版本约束，临时副本的验证结果见[本地评审](../../evidence/pilot/2026-12-15-gpui-p0/VALIDATION.md)。
 
 加入 Rove 工作区前，P0 必须用上述精确版本在隔离分支验证 macOS 原生、Windows 原生、Linux 原生及目标浏览器 WASM 构建。最终版本、Rust target、Cargo features 和 transitive dependency 图都写入新的 `Cargo.lock` 与验证记录。不得以浮动版本或跨 GPUI revision 拼接依赖解决单点问题。
 
