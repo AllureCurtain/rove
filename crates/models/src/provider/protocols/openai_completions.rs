@@ -412,6 +412,17 @@ fn normalize_chat_chunk(
 
 fn parse_chat_usage(json: &serde_json::Value) -> Option<Usage> {
     let usage = json.get("usage")?;
+    let cached_tokens = usage
+        .get("prompt_tokens_details")
+        .and_then(|details| details.get("cached_tokens"))
+        .and_then(|value| value.as_u64())
+        .or_else(|| {
+            usage
+                .get("prompt_cache_hit_tokens")
+                .and_then(|value| value.as_u64())
+        })
+        .or_else(|| usage.get("cached_tokens").and_then(|value| value.as_u64()))
+        .unwrap_or(0) as u32;
     Some(Usage {
         prompt_tokens: usage
             .get("prompt_tokens")
@@ -425,7 +436,7 @@ fn parse_chat_usage(json: &serde_json::Value) -> Option<Usage> {
             .get("total_tokens")
             .and_then(|value| value.as_u64())
             .unwrap_or(0) as u32,
-        cached_tokens: 0,
+        cached_tokens,
     })
 }
 
@@ -1166,5 +1177,62 @@ mod tests {
             })
             .unwrap_err();
         assert!(error.to_string().contains("reasoning_effort"));
+    }
+
+    #[test]
+    fn parse_chat_usage_extracts_cached_tokens_across_provider_shapes() {
+        let nested = parse_chat_usage(&serde_json::json!({
+            "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 50,
+                "total_tokens": 1050,
+                "prompt_tokens_details": { "cached_tokens": 768 }
+            }
+        }))
+        .unwrap();
+        assert_eq!(nested.cached_tokens, 768);
+
+        let deepseek = parse_chat_usage(&serde_json::json!({
+            "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 50,
+                "total_tokens": 1050,
+                "prompt_cache_hit_tokens": 512
+            }
+        }))
+        .unwrap();
+        assert_eq!(deepseek.cached_tokens, 512);
+
+        let flat = parse_chat_usage(&serde_json::json!({
+            "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 50,
+                "total_tokens": 1050,
+                "cached_tokens": 256
+            }
+        }))
+        .unwrap();
+        assert_eq!(flat.cached_tokens, 256);
+
+        // Legacy SSE normalizer should match the migrated parser.
+        let mut legacy_state = OpenAiToolCallState::default();
+        let legacy_events = normalize_openai_sse_data(
+            &mut legacy_state,
+            &serde_json::json!({
+                "choices": [{"delta": {}, "finish_reason": "stop"}],
+                "usage": {
+                    "prompt_tokens": 1000,
+                    "completion_tokens": 50,
+                    "total_tokens": 1050,
+                    "prompt_tokens_details": { "cached_tokens": 768 }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(legacy_events.iter().any(|event| matches!(
+            event,
+            ModelEvent::Usage { usage } if usage.cached_tokens == 768
+        )));
     }
 }
