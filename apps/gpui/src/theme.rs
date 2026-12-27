@@ -50,6 +50,12 @@ pub fn install(cx: &mut App) {
         theme.primary_foreground = graphite("--cp-accent-on");
         theme.primary_hover = graphite("--cp-accent-hover");
         theme.border = graphite("--cp-border");
+        theme.ring = theme.primary;
+        theme.accent = graphite("--cp-accent-soft");
+        theme.accent_foreground = theme.foreground;
+        theme.success = graphite("--cp-success");
+        theme.warning = graphite("--cp-warning");
+        theme.danger = graphite("--cp-danger");
         #[cfg(target_family = "wasm")]
         {
             theme.font_family = "Inter".into();

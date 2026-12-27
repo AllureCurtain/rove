@@ -9,7 +9,7 @@ import { createFakeJob, withApi } from './fixture.mjs';
 const { components: { schemas } } = JSON.parse(readFileSync('apps/api/openapi.json', 'utf8'));
 const reachable = new Set(['StreamEvent', 'JobStateResponse', 'ProductWorkspacesResponse',
   'ProductSessionsResponse', 'ProductEvent', 'ApiErrorResponse', 'ProductPreviewSession',
-  'ProductTranscriptResponse', 'ProductMessagesResponse']);
+  'ProductTranscriptResponse', 'ProductMessagesResponse', 'ProductAttachmentUploadResponse']);
 const refName = node => node.$ref.split('/').at(-1);
 const resolve = node => node.$ref ? schemas[refName(node)] : node;
 

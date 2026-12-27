@@ -229,7 +229,7 @@ impl Chat {
                 let job = self.history.turns.last().map(|turn| &turn.job);
                 return Some(
                     serde_json::json!({"job": job, "live": self.history.live().is_some(),
-                    "claimed": self.submitted.as_ref().is_some_and(|id| self.history.turns.iter().any(|turn| turn.claimed.contains(id)))})
+                    "claimed": self.submitted.as_ref().is_some_and(|id| self.history.claimed(id))})
                     .to_string(),
                 );
             }
@@ -271,7 +271,7 @@ impl Chat {
                 self.connected = true;
                 self.message = if self.history.gate.is_some() {
                     "等待审批"
-                } else if self.history.pending_input {
+                } else if self.history.pending_input.is_some() {
                     "等待输入，请在 Rove 中回答。"
                 } else {
                     "正在回复…"
@@ -291,7 +291,7 @@ impl Chat {
                 if matches!(next, "refresh" | "state") {
                     self.disconnect();
                     self.message = "正在核对任务状态…";
-                } else if self.history.gate.is_none() && !self.history.pending_input {
+                } else if self.history.gate.is_none() && self.history.pending_input.is_none() {
                     self.decision = None;
                     self.message = "正在回复…";
                 }

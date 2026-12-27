@@ -2,6 +2,10 @@
 
 New decisions go on top. Do not delete overturned decisions; mark them "superseded" and note which entry replaced them.
 
+## 2026-12-28 Native GPUI conversation preview
+
+Build the opt-in native conversation client in the existing GPUI Kit workspace. Keep Tauri as the packaged Desktop host during platform validation. The preview embeds `rove-api` to reuse ownership, recovery, Project Trust and tool approvals. GPUI Kit supplies the window and widgets. The standalone manifest needs direct Tokio and tokio-util dependencies for the listener, cancellation and GPUI executor bridge, reqwest for authenticated REST and resumable SSE, UUIDs for ephemeral credentials and submission identity, anyhow for host startup errors and tempfile for isolated acceptance tests. The browser and native clients share OpenAPI-generated Rust types and the conversation projection.
+
 ## 2026-12-27 Unicode dependency alignment for native GPUI
 
 Pin `icu_casemap` to the 2.4 series. The native client embeds `rove-api`, so GPUI's segmenter and the patch preflight case mapper must resolve compatible ICU collections and properties. The original 2.2 pin prevented that build. Keep compiled Unicode data and the existing normalization and case-folding checks. Run the Engine apply-patch contract suite for alias and reserved-name handling when updating this pin.

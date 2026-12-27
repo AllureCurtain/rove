@@ -122,6 +122,20 @@ API hosts acquire `.rove-api.lock` in the ProductStore directory before recovery
 
 When compiles are slow: use `cargo check -p <crate>` and targeted tests day to day instead of `--workspace`; desktop (Tauri) makes `--workspace` noticeably slower. Use `cargo clean` to reclaim space when `target/` grows large.
 
+## GPUI native conversation client
+
+The standalone `apps/gpui` workspace builds the native client with the `desktop` feature. Run these commands from the checkout root. On macOS, set `TMPDIR=/private/tmp` for tests so SQLite opens a canonical path.
+
+```bash
+cargo fmt --manifest-path apps/gpui/Cargo.toml --check
+cargo clippy --locked --manifest-path apps/gpui/Cargo.toml --target-dir target/gpui --features desktop --all-targets -- -D warnings
+cargo test --locked --manifest-path apps/gpui/Cargo.toml --target-dir target/gpui --features desktop --all-targets
+node apps/gpui/check-contracts.mjs --check
+ROVE_MODEL=fake ROVE_PROVIDER=fake cargo run --locked --manifest-path apps/gpui/Cargo.toml --target-dir target/gpui --features desktop --bin rove-gpui
+```
+
+For an isolated manual run, set `ROVE_DESKTOP_ROOT` to an absolute scratch directory and open a disposable workspace. The default store shares Desktop's ownership lock. The embedded test supplies its own roots, starts the real API in a child process, drives a headless GPUI window and verifies competing submissions, approval, rejection, cancellation, attachments and restart. Run `node apps/gpui/check-contracts.mjs --write` after a schema change and review the generated diff.
+
 ## GPUI feasibility probe
 
 `apps/gpui` has its own Cargo workspace and lockfile. Use a worktree-local `target` directory. The browser checks use the Web project's Playwright installation, its pinned Chromium, Google Chrome and a temporary Fake `rove-api`. The Node scripts use `module.registerHooks` and `stripTypeScriptTypes` (tested on Node 24.22.1). Install `wasm-bindgen-cli` matching the probe lockfile (0.2.130) and put its executable on `PATH`.
