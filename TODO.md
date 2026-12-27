@@ -28,7 +28,7 @@ The 2026-12-03 repository audit follow-up is implemented and integrated on 2026-
 
 ## Follow-ups outside the completed audit scope
 
-- [Shared task workspace UX](docs/plans/task-workspace-ux.md) follow-ups cover settings and workbench (P2), then native host and terminal acceptance (P3).
+- [Shared task workspace UX](docs/plans/task-workspace-ux.md) follow-ups cover settings link compatibility, model and trust scope, and schedule and delivery return paths (P2), then notification activation, installed Desktop and real-terminal acceptance (P3).
 - MCP sampling and remote OAuth: not enabled by schema compatibility; require their own design and interoperability work.
 - ACP editor integration (#117): a stdio adapter reusing Engine, editor-session acceptance, documentation and tests remain a separate feature request.
 - Stranded-queue recovery: explicit consent remains the design recorded in #89. Consider a directory-level recover-all shortcut only if real use demonstrates friction; automatic confirmation stays off.
