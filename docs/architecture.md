@@ -183,6 +183,10 @@ Shell tools pass the trusted operator policy into the shared local process host.
 
 Historical product forks validate the immutable run binding and the chosen run’s trace, checkpoint and report. The job row’s current run pointer is a mutable latest-run projection and does not determine whether an earlier bound run is a valid fork source. Source history is cut at the selected boundary and is revalidated when the child starts.
 
+### Container execution
+
+When the operator sets `ROVE_CONTAINER_ID`, the default execution environment maps validated working directories to the workspace mount inside the running container. Shell commands use the container runtime client. File tools use the host workspace through the same registry and approval path. The environment declines durable checkpoints because stopping the client cannot establish that container processes have exited.
+
 ## Command hook execution
 
 Bootstrap loads project command hook configuration only under its independent Project Trust capability and attaches the validated definitions to the Engine's HookRegistry. The shared tool-turn driver invokes matching commands as ordinary `run_shell` turns, emits canonical approval/start/completion/failure events, and disables recursive command dispatch. The original tool is validated and authorized before pre-hooks. Post-hooks follow its published completion so cancellation cannot erase known side effects. The kernel reserves a conservative invocation count including matching hooks before dispatch; direct, planned and delegated hosts share that budget extension. Hook start events carry their parent call and pre/post phase; persistence and trace history exclude their results from the provider conversation while retaining audit events, artifacts and mutations. Delegated runs inherit the parent Agent capability profile and a filtered registry; buffered child events are drained before publishing the parent result. Review has no command hooks. The existing Executor's in-process hooks also run only after the permission boundary.

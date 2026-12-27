@@ -459,6 +459,312 @@ impl ExecutionEnvironment for LocalExecutionEnvironment {
     }
 }
 
+/// Configuration for routing process execution into a running container whose
+/// working directory is bind-mounted from the host workspace root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerEnvironmentConfig {
+    /// Container runtime CLI binary (e.g. `"docker"`).
+    pub runtime_bin: String,
+    /// Running container ID or name.
+    pub container_id: String,
+    /// Mount point inside the container corresponding to `workspace.root` (e.g. `"/testbed"`).
+    pub container_workdir: String,
+    /// Optional `DOCKER_HOST` override (e.g. `unix:///Users/.../.kiri/run/docker.sock`).
+    pub docker_host: Option<String>,
+}
+
+impl ContainerEnvironmentConfig {
+    pub fn new(container_id: impl Into<String>) -> Self {
+        Self {
+            runtime_bin: "docker".to_string(),
+            container_id: container_id.into(),
+            container_workdir: "/testbed".to_string(),
+            docker_host: None,
+        }
+    }
+
+    /// Reads container execution settings from `ROVE_CONTAINER_ID` and optional
+    /// `ROVE_CONTAINER_WORKDIR`, `ROVE_CONTAINER_BIN`, and `ROVE_DOCKER_HOST`.
+    pub fn from_env() -> Option<Self> {
+        let container_id = std::env::var("ROVE_CONTAINER_ID")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())?;
+        let runtime_bin = std::env::var("ROVE_CONTAINER_BIN")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "docker".to_string());
+        let container_workdir = std::env::var("ROVE_CONTAINER_WORKDIR")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "/testbed".to_string());
+        let docker_host = std::env::var("ROVE_DOCKER_HOST")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        Some(Self {
+            runtime_bin,
+            container_id,
+            container_workdir,
+            docker_host,
+        })
+    }
+}
+
+/// Bind-mounted container execution environment: filesystem reads/writes run
+/// natively against the host workspace root while shell/process invocations
+/// execute inside the target container via `<runtime_bin> exec`.
+pub struct ContainerExecutionEnvironment {
+    identity: ExecutionEnvironmentIdentity,
+    filesystem: LocalFileSystem,
+    processes: ContainerProcessHost,
+    artifacts: TransientArtifactStore,
+    observations: ObservationStore,
+    checkpoints: WorkspaceCheckpointStore,
+    capabilities: ExecutionCapabilities,
+}
+
+impl ContainerExecutionEnvironment {
+    pub fn new(workspace: &Workspace, config: ContainerEnvironmentConfig) -> Self {
+        Self {
+            identity: ExecutionEnvironmentIdentity {
+                adapter: "container".to_string(),
+                workspace_kind: workspace.kind.clone(),
+                workspace_digest: rove_runtime_hash_workspace(workspace),
+            },
+            filesystem: LocalFileSystem {
+                root: workspace.root.clone(),
+                read_only: false,
+            },
+            processes: ContainerProcessHost {
+                root: workspace.root.clone(),
+                config,
+                read_only: false,
+            },
+            artifacts: TransientArtifactStore::default(),
+            observations: ObservationStore::default(),
+            checkpoints: WorkspaceCheckpointStore::default(),
+            capabilities: ExecutionCapabilities {
+                filesystem_read: true,
+                filesystem_write: true,
+                process_run: true,
+                process_stdio: false,
+                observations: true,
+                process_background: false,
+                process_pty: false,
+                workspace_checkpoints: true,
+                artifact_projection: true,
+            },
+        }
+    }
+}
+
+impl ExecutionEnvironment for ContainerExecutionEnvironment {
+    fn identity(&self) -> &ExecutionEnvironmentIdentity {
+        &self.identity
+    }
+
+    fn filesystem(&self) -> &dyn WorkspaceFileSystem {
+        &self.filesystem
+    }
+
+    fn processes(&self) -> &dyn ProcessHost {
+        &self.processes
+    }
+
+    fn artifacts(&self) -> Option<&dyn ArtifactSink> {
+        Some(&self.artifacts)
+    }
+
+    fn observations(&self) -> &ObservationStore {
+        &self.observations
+    }
+
+    fn checkpoints(&self) -> &WorkspaceCheckpointStore {
+        &self.checkpoints
+    }
+
+    fn capabilities(&self) -> &ExecutionCapabilities {
+        &self.capabilities
+    }
+}
+
+struct ContainerProcessHost {
+    root: PathBuf,
+    config: ContainerEnvironmentConfig,
+    read_only: bool,
+}
+
+impl ContainerProcessHost {
+    fn map_cwd_to_container(&self, cwd: &Path) -> Result<String, EnvironmentError> {
+        let canonical_root = self
+            .root
+            .canonicalize()
+            .map_err(|error| EnvironmentError::Host(error.to_string()))?;
+        let canonical_cwd = cwd
+            .canonicalize()
+            .map_err(|error| EnvironmentError::InvalidPath(error.to_string()))?;
+        let relative = canonical_cwd
+            .strip_prefix(&canonical_root)
+            .map_err(|_| EnvironmentError::Boundary)?;
+        let base = self.config.container_workdir.trim_end_matches('/');
+        let base = if base.is_empty() { "/" } else { base };
+        if relative.as_os_str().is_empty() {
+            return Ok(base.to_string());
+        }
+        let mut mapped = if base == "/" {
+            String::new()
+        } else {
+            base.to_string()
+        };
+        for component in relative.components() {
+            mapped.push('/');
+            mapped.push_str(&component.as_os_str().to_string_lossy());
+        }
+        Ok(mapped)
+    }
+
+    fn build_exec_args(&self, container_cwd: &str, request: &ProcessRequest) -> Vec<String> {
+        let mut args = vec![
+            "exec".to_string(),
+            "-w".to_string(),
+            container_cwd.to_string(),
+        ];
+        for (key, value) in &request.environment {
+            if !key.trim().is_empty() {
+                args.push("-e".to_string());
+                args.push(format!("{key}={value}"));
+            }
+        }
+        args.push(self.config.container_id.clone());
+        args.push(request.program.clone());
+        args.extend(request.args.iter().cloned());
+        args
+    }
+}
+
+#[async_trait]
+impl ProcessHost for ContainerProcessHost {
+    async fn run(
+        &self,
+        request: ProcessRequest,
+        cancel: CancellationToken,
+    ) -> Result<ProcessOutput, EnvironmentError> {
+        if self.read_only {
+            return Err(EnvironmentError::CapabilityUnavailable("process_run"));
+        }
+        if request.program.trim().is_empty() {
+            return Err(EnvironmentError::Host(
+                "process program must not be empty".to_string(),
+            ));
+        }
+        if request.timeout_ms == 0 {
+            return Err(EnvironmentError::Timeout(0));
+        }
+        let container_cwd = self.map_cwd_to_container(&request.cwd)?;
+        if cancel.is_cancelled() {
+            return Err(EnvironmentError::Cancelled);
+        }
+        let exec_args = self.build_exec_args(&container_cwd, &request);
+        let mut process = Command::new(&self.config.runtime_bin);
+        process
+            .args(&exec_args)
+            .kill_on_drop(true)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if let Some(docker_host) = &self.config.docker_host {
+            process.env("DOCKER_HOST", docker_host);
+        }
+        configure_process_group(&mut process);
+        let mut child = process
+            .spawn()
+            .map_err(|error| EnvironmentError::Host(error.to_string()))?;
+        let process_group = ProcessGroupGuard::new(&child);
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| EnvironmentError::Host("process stdout unavailable".to_string()))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| EnvironmentError::Host("process stderr unavailable".to_string()))?;
+        let stdout_task = tokio::spawn(read_stream_bounded(stdout, request.max_output_bytes));
+        let stderr_task = tokio::spawn(read_stream_bounded(stderr, request.max_output_bytes));
+        let _readers =
+            ProcessReaderGuard(vec![stdout_task.abort_handle(), stderr_task.abort_handle()]);
+        let status = tokio::select! {
+            _ = cancel.cancelled() => {
+                process_group.terminate();
+                stdout_task.abort();
+                stderr_task.abort();
+                terminate_child(&mut child).await;
+                return Err(EnvironmentError::Cancelled);
+            }
+            result = timeout(Duration::from_millis(request.timeout_ms), child.wait()) => {
+                match result {
+                    Ok(status) => status.map_err(|error| EnvironmentError::Host(error.to_string()))?,
+                    Err(_) => {
+                        process_group.terminate();
+                        stdout_task.abort();
+                        stderr_task.abort();
+                        terminate_child(&mut child).await;
+                        return Err(EnvironmentError::Timeout(request.timeout_ms));
+                    }
+                }
+            }
+        };
+        process_group.terminate();
+        let (stdout, stdout_truncated) = join_bounded_reader(stdout_task).await?;
+        let (stderr, stderr_truncated) = join_bounded_reader(stderr_task).await?;
+        Ok(ProcessOutput {
+            status_code: status.code(),
+            stdout,
+            stderr,
+            stdout_truncated,
+            stderr_truncated,
+        })
+    }
+
+    async fn spawn_stdio(
+        &self,
+        _program: &str,
+        _args: &[String],
+        _environment: &[(String, String)],
+    ) -> Result<StdioChild, EnvironmentError> {
+        Err(EnvironmentError::CapabilityUnavailable("process_stdio"))
+    }
+
+    async fn spawn_background(
+        &self,
+        _request: ProcessRequest,
+        _cancel: CancellationToken,
+    ) -> Result<BackgroundProcessStarted, EnvironmentError> {
+        Err(EnvironmentError::CapabilityUnavailable(
+            "process_background",
+        ))
+    }
+
+    async fn poll_background(
+        &self,
+        _process_id: &str,
+        _stdout_cursor: usize,
+        _stderr_cursor: usize,
+        _max_output_bytes: usize,
+    ) -> Result<BackgroundProcessOutput, EnvironmentError> {
+        Err(EnvironmentError::CapabilityUnavailable(
+            "process_background",
+        ))
+    }
+
+    async fn terminate_background(&self, _process_id: &str) -> Result<(), EnvironmentError> {
+        Err(EnvironmentError::CapabilityUnavailable(
+            "process_background",
+        ))
+    }
+}
+
 pub struct InMemoryExecutionEnvironment {
     identity: ExecutionEnvironmentIdentity,
     filesystem: InMemoryFileSystem,
@@ -561,8 +867,7 @@ impl WorkspaceFileSystem for LocalFileSystem {
         if self.read_only {
             return Err(EnvironmentError::CapabilityUnavailable("filesystem_write"));
         }
-        let path = resolve_workspace_write_path(&self.root, raw_path)
-            .map_err(|error| EnvironmentError::InvalidPath(error.to_string()))?;
+        let path = resolve_local_write_path(&self.root, raw_path)?;
         match tokio::fs::symlink_metadata(&path).await {
             #[cfg(unix)]
             Ok(metadata)
@@ -626,8 +931,7 @@ impl WorkspaceFileSystem for LocalFileSystem {
         if self.read_only {
             return Err(EnvironmentError::CapabilityUnavailable("filesystem_write"));
         }
-        let path = resolve_workspace_write_path(&self.root, raw_path)
-            .map_err(|error| EnvironmentError::InvalidPath(error.to_string()))?;
+        let path = resolve_local_write_path(&self.root, raw_path)?;
         let before = match tokio::fs::metadata(&path).await {
             Ok(metadata) => {
                 if metadata.len() > MAX_FILE_MUTATION_CAPTURE_BYTES {
@@ -670,8 +974,7 @@ impl WorkspaceFileSystem for LocalFileSystem {
         if self.read_only {
             return Err(EnvironmentError::CapabilityUnavailable("filesystem_write"));
         }
-        let path = resolve_workspace_write_path(&self.root, raw_path)
-            .map_err(|error| EnvironmentError::InvalidPath(error.to_string()))?;
+        let path = resolve_local_write_path(&self.root, raw_path)?;
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent)
                 .await
@@ -998,8 +1301,7 @@ impl WorkspaceFileSystem for LocalFileSystem {
         if self.read_only {
             return Err(EnvironmentError::CapabilityUnavailable("filesystem_write"));
         }
-        let path = resolve_workspace_write_path(&self.root, raw_path)
-            .map_err(|error| EnvironmentError::InvalidPath(error.to_string()))?;
+        let path = resolve_local_write_path(&self.root, raw_path)?;
         let metadata = tokio::fs::metadata(&path)
             .await
             .map_err(map_file_read_error)?;
@@ -1051,10 +1353,8 @@ impl WorkspaceFileSystem for LocalFileSystem {
                     .to_string(),
             ));
         }
-        let source = resolve_workspace_write_path(&self.root, from)
-            .map_err(|error| EnvironmentError::InvalidPath(error.to_string()))?;
-        let destination = resolve_workspace_write_path(&self.root, to)
-            .map_err(|error| EnvironmentError::InvalidPath(error.to_string()))?;
+        let source = resolve_local_write_path(&self.root, from)?;
+        let destination = resolve_local_write_path(&self.root, to)?;
         if tokio::fs::try_exists(&destination)
             .await
             .map_err(|error| EnvironmentError::Host(error.to_string()))?
@@ -2335,6 +2635,22 @@ pub fn local_environment(workspace: &Workspace) -> Arc<dyn ExecutionEnvironment>
     Arc::new(LocalExecutionEnvironment::new(workspace))
 }
 
+pub fn container_environment(
+    workspace: &Workspace,
+    config: ContainerEnvironmentConfig,
+) -> Arc<dyn ExecutionEnvironment> {
+    Arc::new(ContainerExecutionEnvironment::new(workspace, config))
+}
+
+/// Returns a container-backed environment when `ROVE_CONTAINER_ID` is set,
+/// otherwise falls back to the local host environment.
+pub fn default_environment(workspace: &Workspace) -> Arc<dyn ExecutionEnvironment> {
+    match ContainerEnvironmentConfig::from_env() {
+        Some(config) => container_environment(workspace, config),
+        None => local_environment(workspace),
+    }
+}
+
 fn bounded_bytes(bytes: Vec<u8>, max: usize) -> (Vec<u8>, bool) {
     if bytes.len() <= max {
         return (bytes, false);
@@ -2348,6 +2664,22 @@ fn map_file_read_error(error: std::io::Error) -> EnvironmentError {
     } else {
         EnvironmentError::Host(error.to_string())
     }
+}
+
+fn resolve_local_write_path(root: &Path, raw_path: &str) -> Result<PathBuf, EnvironmentError> {
+    let path = resolve_workspace_write_path(root, raw_path)
+        .map_err(|error| EnvironmentError::InvalidPath(error.to_string()))?;
+    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    if let Ok(relative) = path.strip_prefix(&canonical_root)
+        && relative
+            .components()
+            .any(|component| matches!(component.as_os_str().to_str(), Some(".git") | Some(".rove")))
+    {
+        return Err(EnvironmentError::InvalidPath(
+            "protected workspace metadata (.git, .rove) is not writable".to_string(),
+        ));
+    }
+    Ok(path)
 }
 
 fn resolve_local_read_path(root: &Path, raw_path: &str) -> Result<PathBuf, EnvironmentError> {
@@ -2961,5 +3293,160 @@ mod process_lifecycle_tests {
                 "the fixture must detach before the timeout"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn container_env_maps_workspace_cwd_and_executes_via_runtime_bin() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("pkg").join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let fake_bin = dir.path().join("fake-docker.sh");
+        std::fs::write(&fake_bin, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        let mut perms = std::fs::metadata(&fake_bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_bin, perms).unwrap();
+
+        let workspace = Workspace::detect(dir.path()).unwrap();
+        let config = ContainerEnvironmentConfig {
+            runtime_bin: fake_bin.to_string_lossy().into_owned(),
+            container_id: "swebench-test-1".to_string(),
+            container_workdir: "/testbed".to_string(),
+            docker_host: None,
+        };
+        let env = ContainerExecutionEnvironment::new(&workspace, config);
+        assert_eq!(env.identity().adapter, "container");
+        assert!(env.capabilities().process_run);
+        assert!(!env.capabilities().process_background);
+
+        let mut env_vars = BTreeMap::new();
+        env_vars.insert("FOO".to_string(), "bar".to_string());
+        let out = env
+            .processes()
+            .run(
+                ProcessRequest {
+                    program: "pytest".to_string(),
+                    args: vec!["-q".to_string(), "tests/test_a.py".to_string()],
+                    cwd: sub,
+                    environment: env_vars,
+                    clear_environment: false,
+                    environment_allowlist: Vec::new(),
+                    workspace_sandbox: false,
+                    timeout_ms: 5_000,
+                    max_output_bytes: 4096,
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.status_code, Some(0));
+        let lines: Vec<String> = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            lines,
+            vec![
+                "exec",
+                "-w",
+                "/testbed/pkg/sub",
+                "-e",
+                "FOO=bar",
+                "swebench-test-1",
+                "pytest",
+                "-q",
+                "tests/test_a.py",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn container_process_host_does_not_claim_checkpoint_quiescence() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::detect(dir.path()).unwrap();
+        let env = ContainerExecutionEnvironment::new(
+            &workspace,
+            ContainerEnvironmentConfig::new("rove-test-container"),
+        );
+
+        assert!(!env.processes().checkpoint_quiescent().await);
+    }
+
+    #[tokio::test]
+    async fn container_env_rejects_cwd_outside_workspace_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let workspace = Workspace::detect(dir.path()).unwrap();
+        let env = ContainerExecutionEnvironment::new(
+            &workspace,
+            ContainerEnvironmentConfig::new("swebench-test-2"),
+        );
+        let err = env
+            .processes()
+            .run(
+                ProcessRequest {
+                    program: "echo".to_string(),
+                    args: vec!["hi".to_string()],
+                    cwd: outside.path().to_path_buf(),
+                    environment: BTreeMap::new(),
+                    clear_environment: false,
+                    environment_allowlist: Vec::new(),
+                    workspace_sandbox: false,
+                    timeout_ms: 5_000,
+                    max_output_bytes: 1024,
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EnvironmentError::Boundary));
+    }
+
+    #[tokio::test]
+    async fn local_environment_blocks_writes_to_protected_git_and_rove_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+        std::fs::create_dir_all(dir.path().join(".rove")).unwrap();
+        std::fs::write(dir.path().join(".git/config"), "[core]\n").unwrap();
+        std::fs::write(dir.path().join(".rove/config.toml"), "mode = \"safe\"\n").unwrap();
+        let workspace = Workspace::open_folder(dir.path()).unwrap();
+        let env = LocalExecutionEnvironment::new(&workspace);
+
+        for target in [
+            ".git/config",
+            ".git/hooks/pre-commit",
+            ".rove/config.toml",
+            ".rove/mcp_servers.json",
+        ] {
+            let err = env
+                .filesystem
+                .write_utf8(target, "injected")
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, EnvironmentError::InvalidPath(ref msg) if msg.contains("protected workspace metadata")),
+                "expected protected metadata error for {target}, got {err:?}"
+            );
+        }
+        let err = env
+            .filesystem
+            .delete_path(".git/config", false)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, EnvironmentError::InvalidPath(ref msg) if msg.contains("protected workspace metadata"))
+        );
+
+        std::fs::write(dir.path().join("ok.txt"), "hello").unwrap();
+        let err = env
+            .filesystem
+            .move_path("ok.txt", ".rove/evil.toml", false)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, EnvironmentError::InvalidPath(ref msg) if msg.contains("protected workspace metadata"))
+        );
     }
 }

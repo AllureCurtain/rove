@@ -1469,7 +1469,10 @@ pub(crate) fn map_environment_error(error: EnvironmentError) -> ToolError {
         EnvironmentError::Boundary => ToolError::PermissionDenied {
             reason: "path escapes workspace".to_string(),
         },
-        EnvironmentError::InvalidPath(reason) if reason.contains("escapes workspace") => {
+        EnvironmentError::InvalidPath(reason)
+            if reason.contains("escapes workspace")
+                || reason.contains("protected workspace metadata") =>
+        {
             ToolError::PermissionDenied { reason }
         }
         EnvironmentError::InvalidPath(reason) | EnvironmentError::Conflict(reason) => {

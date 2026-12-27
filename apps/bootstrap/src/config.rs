@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use rove_agents::AgentSelector;
 use rove_engine::engine::{ProviderRetryPolicy, SilentTurnRecoveryPolicy};
 use rove_foundation::execution::{
-    EvaluatorMode, ExecutionPolicy, FinalizerPolicy, StrategySelectionSource,
+    EvaluatorMode, ExecutionPolicy, ExecutionStrategy, FinalizerPolicy, StrategySelectionSource,
 };
 use rove_foundation::root::WorkspaceKind;
 use rove_state::memory::paths::MemoryPaths;
@@ -168,6 +168,8 @@ impl Default for AgentConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct ExecutionConfig {
+    /// Explicit runtime execution strategy (`react` or `plan_react`).
+    pub strategy: Option<ExecutionStrategy>,
     /// Bounded model evaluation for typed plan ambiguity. Rule-only by default.
     pub evaluator_mode: Option<ExecutionEvaluatorMode>,
     /// Independent finalization authority. Deterministic by default.
@@ -216,6 +218,9 @@ impl ExecutionConfig {
     /// so partial configuration cannot silently remove a budget the strategy
     /// projection established.
     pub fn apply_to(&self, mut policy: ExecutionPolicy) -> ExecutionPolicy {
+        if let Some(strategy) = self.strategy {
+            policy.strategy = strategy;
+        }
         if let Some(mode) = self.evaluator_mode {
             policy.evaluator_mode = match mode {
                 ExecutionEvaluatorMode::RuleOnly => EvaluatorMode::RuleOnly,
@@ -1597,9 +1602,13 @@ impl AppConfig {
 
         // The resolved policy is the authority, so validate the exact value the
         // runtime will receive rather than the config fragment alone.
+        let plan_enabled = execution
+            .strategy
+            .map(ExecutionStrategy::is_planned)
+            .unwrap_or(true);
         let policy = execution.apply_to(ExecutionPolicy::from_max_steps_and_plan_flag(
             self.runtime.max_steps,
-            true,
+            plan_enabled,
         ));
         policy
             .validate()
@@ -1768,6 +1777,8 @@ struct RuntimeConfigLayer {
 #[derive(Debug, Default, Serialize)]
 struct ExecutionConfigLayer {
     #[serde(skip_serializing_if = "Option::is_none")]
+    strategy: Option<ExecutionStrategy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     evaluator_mode: Option<ExecutionEvaluatorMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     finalizer_policy: Option<ExecutionFinalizerPolicy>,
@@ -1799,7 +1810,8 @@ struct ExecutionConfigLayer {
 
 impl ExecutionConfigLayer {
     fn is_empty(&self) -> bool {
-        self.evaluator_mode.is_none()
+        self.strategy.is_none()
+            && self.evaluator_mode.is_none()
             && self.finalizer_policy.is_none()
             && self.max_plan_steps.is_none()
             && self.max_step_attempts.is_none()
@@ -1819,6 +1831,7 @@ impl ExecutionConfigLayer {
 impl From<&ExecutionConfig> for ExecutionConfigLayer {
     fn from(config: &ExecutionConfig) -> Self {
         Self {
+            strategy: config.strategy,
             evaluator_mode: config.evaluator_mode,
             finalizer_policy: config.finalizer_policy,
             max_plan_steps: config.max_plan_steps,
@@ -2087,6 +2100,13 @@ fn env_layer(
     // `evaluator_mode`/`finalizer_policy` enums stay config-file-only so env
     // cannot smuggle in a second spelling of the enum values.
     let mut execution = ExecutionConfigLayer::default();
+    if let Some(value) = env_string("ROVE_EXECUTION_STRATEGY") {
+        execution.strategy = Some(parse_env_execution_strategy(
+            "ROVE_EXECUTION_STRATEGY",
+            &value,
+        )?);
+        keys.push("ROVE_EXECUTION_STRATEGY".to_string());
+    }
     for (field, slot) in [
         (
             "ROVE_EXECUTION_MAX_PLAN_STEPS",
@@ -2515,6 +2535,14 @@ fn parse_env_bool(name: &str, value: &str) -> anyhow::Result<bool> {
     }
 }
 
+fn parse_env_execution_strategy(name: &str, value: &str) -> anyhow::Result<ExecutionStrategy> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "react" => Ok(ExecutionStrategy::React),
+        "plan_react" | "plan-react" => Ok(ExecutionStrategy::PlanReact),
+        _ => anyhow::bail!("{name} is invalid: expected react or plan_react"),
+    }
+}
+
 fn parse_csv(raw: &str) -> Vec<String> {
     raw.split(',')
         .map(str::trim)
@@ -2653,6 +2681,7 @@ mod tests {
             "ROVE_CONTEXT_SOFT_LIMIT_TOKENS",
             "ROVE_CONTEXT_HARD_LIMIT_TOKENS",
             "ROVE_CONTEXT_RESERVED_TOKENS",
+            "ROVE_EXECUTION_STRATEGY",
             "ROVE_EXECUTION_MAX_PLAN_STEPS",
             "ROVE_EXECUTION_MAX_STEP_ATTEMPTS",
             "ROVE_EXECUTION_MAX_MODEL_TURNS",
@@ -3987,6 +4016,44 @@ max_tool_calls = 200
             error
                 .to_string()
                 .contains("ROVE_EXECUTION_MAX_TOOL_CALLS is invalid"),
+            "unexpected error: {error}"
+        );
+        clear_config_env();
+    }
+
+    #[test]
+    fn execution_strategy_env_var_selects_react_or_plan_react() {
+        let _guard = env_lock();
+        clear_config_env();
+        let tmp = tempfile::TempDir::new().unwrap();
+        write_user_config(&tmp, "schema_version = 1");
+        unsafe {
+            std::env::set_var("ROVE_EXECUTION_STRATEGY", "react");
+        }
+
+        let config = AppConfig::load(tmp.path(), AppConfigOverrides::default()).unwrap();
+        assert_eq!(
+            config.runtime.execution.strategy,
+            Some(ExecutionStrategy::React)
+        );
+
+        unsafe {
+            std::env::set_var("ROVE_EXECUTION_STRATEGY", "plan-react");
+        }
+        let config = AppConfig::load(tmp.path(), AppConfigOverrides::default()).unwrap();
+        assert_eq!(
+            config.runtime.execution.strategy,
+            Some(ExecutionStrategy::PlanReact)
+        );
+
+        unsafe {
+            std::env::set_var("ROVE_EXECUTION_STRATEGY", "invalid_mode");
+        }
+        let error = AppConfig::load(tmp.path(), AppConfigOverrides::default()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("ROVE_EXECUTION_STRATEGY is invalid"),
             "unexpected error: {error}"
         );
         clear_config_env();

@@ -9,9 +9,9 @@ use rove_engine::engine::{
     Engine, EngineConfig, EngineEnvironmentOptions, ProviderRetryPolicy, SilentTurnRecoveryPolicy,
 };
 use rove_foundation::environment::{
-    ExecutionEnvironment, LocalExecutionEnvironment, local_environment,
+    ExecutionEnvironment, LocalExecutionEnvironment, default_environment,
 };
-use rove_foundation::execution::ExecutionPolicy;
+use rove_foundation::execution::{ExecutionPolicy, ExecutionStrategy};
 use rove_foundation::root::Workspace;
 use rove_foundation::runtime_identity::RunModelSnapshot;
 use rove_foundation::types::{
@@ -57,7 +57,7 @@ pub async fn build_engine_with_extra_tools(
     let environment = options
         .environment
         .clone()
-        .unwrap_or_else(|| local_environment(options.workspace));
+        .unwrap_or_else(|| default_environment(options.workspace));
     let mut registry = tool_registry_for_config_with_environment(
         options.workspace,
         options.config,
@@ -85,12 +85,22 @@ pub fn build_engine_with_registry(
 
     let environment = options
         .environment
-        .unwrap_or_else(|| local_environment(options.workspace));
-    let checkpoints = if environment.identity().adapter == "local" {
+        .unwrap_or_else(|| default_environment(options.workspace));
+    let checkpoints = if matches!(
+        environment.identity().adapter.as_str(),
+        "local" | "container"
+    ) {
         workspace_checkpoint_store(options.config, options.workspace)?
     } else {
         None
     };
+    let plan_enabled = options
+        .config
+        .runtime
+        .execution
+        .strategy
+        .map(ExecutionStrategy::is_planned)
+        .unwrap_or(true);
     let execution_policy =
         options
             .config
@@ -98,7 +108,7 @@ pub fn build_engine_with_registry(
             .execution
             .apply_to(ExecutionPolicy::from_max_steps_and_plan_flag(
                 options.max_steps,
-                true,
+                plan_enabled,
             ));
     let selector_text = options
         .agent_selector
@@ -138,7 +148,7 @@ pub fn build_engine_with_registry(
         context_manager,
         EngineConfig {
             max_steps: options.max_steps,
-            plan_enabled: true,
+            plan_enabled,
             // Configured dimensions overlay the deterministic projection, so an
             // unconfigured deployment keeps its existing behavior exactly.
             execution_policy: Some(execution_policy),

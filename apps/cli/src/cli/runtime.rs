@@ -14,7 +14,7 @@ use rove_app_bootstrap::{
 use rove_core::ToolRegistry;
 use rove_engine::conversation::{MessageDomainService, SqliteMessageRepository};
 use rove_engine::engine::Engine;
-use rove_foundation::environment::{ExecutionEnvironment, local_environment};
+use rove_foundation::environment::{ExecutionEnvironment, default_environment};
 use rove_foundation::root::Workspace;
 use rove_foundation::types::{ApprovalPolicy, ToolApprovalProvider, UserInputProvider};
 use rove_models::fake::FakeModelClient;
@@ -364,7 +364,7 @@ pub async fn build_cli_runtime(options: CliRuntimeOptions) -> anyhow::Result<Cli
 
     let approval_policy = cli_approval_policy(options.approval);
     let providers = options.interaction.into_providers(approval_policy);
-    let environment = local_environment(&workspace);
+    let environment = default_environment(&workspace);
     let tool_registry =
         tool_registry_for_config_with_environment(&workspace, &config, Arc::clone(&environment))
             .await?;

@@ -140,6 +140,12 @@ After reviewing the package, grant its instruction capability with `rove trust g
 
 `react` skips planner calls. A simple answer without tools takes one model request in the deterministic test; tools, retries or compaction can require more. The one-step `plan_react` fixture takes two requests (plan and answer); finalizer behavior depends on policy and evidence.
 
+For a single invocation, use `ROVE_EXECUTION_STRATEGY=react rove exec --model fake "hello"` in a POSIX shell. Use `plan_react` for planned execution.
+
+## Running shell commands in a container
+
+Mount the project in a running container and set `ROVE_CONTAINER_ID` to its name or ID. Set `ROVE_CONTAINER_WORKDIR` to the mount path if it differs from `/testbed`. Rove runs shell commands in the container and reads and edits files through the host workspace. Stopping the local client can leave processes running inside the container. Check those processes before continuing. Durable whole-turn rollback is unavailable for these runs.
+
 ## Execution budgets
 
 Purpose: bound how much work a run and each plan step may do.
