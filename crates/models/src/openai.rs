@@ -312,6 +312,17 @@ fn normalize_openai_chat_chunk(
     }
 
     if let Some(usage_obj) = json.get("usage") {
+        let cached_tokens = usage_obj
+            .get("prompt_tokens_details")
+            .and_then(|details| details.get("cached_tokens"))
+            .and_then(|v| v.as_u64())
+            .or_else(|| {
+                usage_obj
+                    .get("prompt_cache_hit_tokens")
+                    .and_then(|v| v.as_u64())
+            })
+            .or_else(|| usage_obj.get("cached_tokens").and_then(|v| v.as_u64()))
+            .unwrap_or(0) as u32;
         let usage = Usage {
             prompt_tokens: usage_obj
                 .get("prompt_tokens")
@@ -325,7 +336,7 @@ fn normalize_openai_chat_chunk(
                 .get("total_tokens")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0) as u32,
-            cached_tokens: 0,
+            cached_tokens,
         };
         events.push(ModelEvent::Usage { usage });
     }
