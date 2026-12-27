@@ -2,6 +2,10 @@
 
 New decisions go on top. Do not delete overturned decisions; mark them "superseded" and note which entry replaced them.
 
+## 2026-12-27 Unicode dependency alignment for native GPUI
+
+Pin `icu_casemap` to the 2.4 series. The native client embeds `rove-api`, so GPUI's segmenter and the patch preflight case mapper must resolve compatible ICU collections and properties. The original 2.2 pin prevented that build. Keep compiled Unicode data and the existing normalization and case-folding checks. Run the Engine apply-patch contract suite for alias and reserved-name handling when updating this pin.
+
 ## 2026-12-03 Project command hooks use ordinary authorized shell tool turns
 
 - Decision: `.rove/config.toml` may define bounded `hooks.pre_tool` and `hooks.post_tool` command lists matched by exact tool names. Loading requires both `project_configuration` and the independent digest-bound `hooks_extensions` grant. Normal CLI/API assembly installs them; Review assembly stays read-only and disables command hooks. Rebasing a config to a different workspace clears its hooks.
