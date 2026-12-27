@@ -4,6 +4,8 @@ Updated: 2026-12-27
 
 ## Remaining verification
 
+- [ ] **GPUI Desktop**: ICU 2.4 resolves with GPUI Kit and passes all 12 Engine apply-patch contracts on macOS. Connect the native workspace and conversation view to the embedded API and verify the Fake workflow.
+
 - [ ] **Real-provider durable collaboration and memory quality**: the configured DeepSeek task timed out after 35 seconds on 2026-12-04. Deterministic Engine/Fake fixtures pass, but real-model quality, latency and monetary savings remain unverified. See `evidence/pilot/2026-12-04-memory-completion/VALIDATION.md`.
 - [ ] **Installed Desktop acceptance on Windows and Linux**: run the installation, onboarding, approval, restart, second-instance and uninstall matrix in `docs/desktop-plan.md`. Native Windows filesystem contracts and three-OS package builds pass; they do not establish installed application behavior. macOS arm64 installed acceptance passed on 2026-11-14.
 - [ ] **Signed release and clean-machine validation**: macOS signing/notarization, Windows signing, a formal release channel and clean-machine package validation require the corresponding certificates and machines.
