@@ -4,6 +4,7 @@ Updated: 2026-12-27
 
 ## Remaining verification
 
+- [ ] **Coding evaluation** — Review the [recorded evaluation](docs/resume-eval-plan.md) and verify reproducibility with the container runtime before expanding the sample.
 - [ ] **Container execution and resume** — Independently review container process cancellation, host file permissions, resumed budgets and prompt accounting before enabling container-backed evaluation.
 - [ ] **Real-provider durable collaboration and memory quality**: the configured DeepSeek task timed out after 35 seconds on 2026-12-04. Deterministic Engine/Fake fixtures pass, but real-model quality, latency and monetary savings remain unverified. See `evidence/pilot/2026-12-04-memory-completion/VALIDATION.md`.
 - [ ] **Installed Desktop acceptance on Windows and Linux**: run the installation, onboarding, approval, restart, second-instance and uninstall matrix in `docs/desktop-plan.md`. Native Windows filesystem contracts and three-OS package builds pass; they do not establish installed application behavior. macOS arm64 installed acceptance passed on 2026-11-14.

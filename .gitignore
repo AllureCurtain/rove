@@ -30,3 +30,6 @@
 # to the checked-in desktop-schema.json template, not source. Ignoring it keeps
 # `git add -A` from sweeping a generated copy into a commit.
 /apps/desktop/gen/schemas/macOS-schema.json
+/.venv-swebench/
+/benchmarks/swebench/.cache/
+/logs/
