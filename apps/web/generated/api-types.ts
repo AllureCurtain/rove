@@ -6319,6 +6319,7 @@ export interface components {
             stable_prefix_hash: string;
             system_prompt_bytes?: number;
             token_estimate: number;
+            tool_schema_tokens?: number;
             tool_signature: string;
             total_bytes?: number;
             workspace_fingerprint: string;

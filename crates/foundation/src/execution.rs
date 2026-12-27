@@ -306,6 +306,7 @@ pub struct ExecutionBudgetSnapshot {
 pub struct ExecutionBudgetTracker {
     limits: ExecutionBudgetLimits,
     usage: ExecutionBudgetUsage,
+    base_wall_time_ms: u64,
     started: Instant,
     exhausted: Option<ExecutionBudgetExhaustion>,
     cost_enforced: bool,
@@ -317,9 +318,11 @@ impl ExecutionBudgetTracker {
         usage: ExecutionBudgetUsage,
         cost_enforced: bool,
     ) -> Self {
+        let base_wall_time_ms = usage.wall_time_ms;
         Self {
             limits,
             usage,
+            base_wall_time_ms,
             started: Instant::now(),
             exhausted: None,
             cost_enforced,
@@ -347,8 +350,8 @@ impl ExecutionBudgetTracker {
         &mut self,
         phase: ExecutionPhase,
     ) -> Result<(), ExecutionBudgetExhaustion> {
-        self.usage.wall_time_ms =
-            u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.usage.wall_time_ms = self.base_wall_time_ms.saturating_add(elapsed_ms);
         self.check_limit(
             ExecutionBudgetDimension::WallTime,
             phase,
@@ -1528,5 +1531,40 @@ mod tests {
                 kind: "replace_remaining"
             })
         );
+    }
+
+    #[test]
+    fn wall_time_accumulates_across_resumed_runs_and_enforces_limit() {
+        let initial_usage = ExecutionBudgetUsage {
+            wall_time_ms: 250,
+            ..ExecutionBudgetUsage::default()
+        };
+        let limits = ExecutionBudgetLimits {
+            max_wall_time_ms: Some(1_000),
+            ..ExecutionBudgetLimits::default()
+        };
+        let mut tracker = ExecutionBudgetTracker::new(limits, initial_usage, false);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        tracker.refresh_wall_time(ExecutionPhase::Run).unwrap();
+        assert!(
+            tracker.usage().wall_time_ms >= 255,
+            "expected resumed wall_time_ms >= 255, got {}",
+            tracker.usage().wall_time_ms
+        );
+
+        let tight_limits = ExecutionBudgetLimits {
+            max_wall_time_ms: Some(200),
+            ..ExecutionBudgetLimits::default()
+        };
+        let mut exceeded = ExecutionBudgetTracker::new(
+            tight_limits,
+            ExecutionBudgetUsage {
+                wall_time_ms: 250,
+                ..ExecutionBudgetUsage::default()
+            },
+            false,
+        );
+        let err = exceeded.refresh_wall_time(ExecutionPhase::Run).unwrap_err();
+        assert_eq!(err.dimension, ExecutionBudgetDimension::WallTime);
     }
 }

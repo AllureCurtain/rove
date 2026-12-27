@@ -372,13 +372,15 @@ impl AgentKernelHost for StepKernelHost<'_> {
             let mut turn_working_memory = self.working_memory.clone();
             turn_working_memory.push(runtime_guidance(&self.ctx));
             turn_working_memory.extend(scoped.messages);
+            let tool_schemas = self.ctx.descriptors();
             let mut pruning = PruningFacts::default();
-            let mut context = self.ctx.context_manager.build_with_required_history(
+            let mut context = self.ctx.context_manager.build_with_required_history_and_tools(
                 &self.step_prompt,
                 &turn_working_memory,
                 projected_summary.as_deref().or(self.compact_summary.as_deref()),
                 step_history,
                 kernel_history,
+                &tool_schemas,
             );
 
             if context.over_hard_limit {
@@ -458,12 +460,13 @@ impl AgentKernelHost for StepKernelHost<'_> {
                         .as_deref()
                         .map(|summary| guard.project_erasure_text(summary))
                 });
-                context = self.ctx.context_manager.build_with_required_history(
+                context = self.ctx.context_manager.build_with_required_history_and_tools(
                     &self.step_prompt,
                     &turn_working_memory,
                     rebuilt_summary.as_deref().or(self.compact_summary.as_deref()),
                     step_history,
                     kernel_history,
+                    &tool_schemas,
                 );
                 if context.over_hard_limit {
                     yield KernelBeforeModelTurnItem::Stop {
@@ -476,8 +479,6 @@ impl AgentKernelHost for StepKernelHost<'_> {
                     return;
                 }
             }
-
-            let tool_schemas = self.ctx.descriptors();
             let mut metadata = context.metadata.clone();
             metadata.apply_pruning(&pruning);
             yield KernelBeforeModelTurnItem::Event(StreamEvent::PromptBuilt {
@@ -591,10 +592,9 @@ impl AgentKernelHost for StepKernelHost<'_> {
         outcome: &'a Self::ToolOutcome,
         _cancel_token: CancellationToken,
     ) -> BoxFuture<'a, KernelHook<(), Self::Event, Self::Stop>> {
+        let blocking_denial = blocking_permission_denied(outcome, self.ctx.registry);
         Box::pin(async move {
-            if let Some(reason) = outcome.first_error_reason()
-                && is_permission_denied(&reason)
-            {
+            if let Some(reason) = blocking_denial {
                 KernelHook::Stop {
                     reason: StepKernelStop::ToolFailure { replan: false },
                     output: Some(reason),
@@ -667,6 +667,148 @@ fn record_step_event(metrics: &mut StepRunMetrics, event: &StreamEvent) {
     }
 }
 
+fn blocking_permission_denied(
+    outcome: &ToolTurnOutcome,
+    registry: &rove_core::ToolRegistry,
+) -> Option<String> {
+    outcome.records.iter().find_map(|record| {
+        let reason = record.error_reason.as_deref()?;
+        if !is_permission_denied(reason) {
+            return None;
+        }
+        let is_destructive = registry
+            .descriptor(&record.call.name)
+            .map(|descriptor| descriptor.destructive)
+            .unwrap_or(true);
+        if is_destructive || is_hard_boundary_denial(reason) {
+            Some(reason.to_string())
+        } else {
+            None
+        }
+    })
+}
+
 fn is_permission_denied(reason: &str) -> bool {
     reason.starts_with("Permission denied:")
+}
+
+fn is_hard_boundary_denial(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    lower.contains("escapes workspace")
+        || lower.contains("workspace root")
+        || lower.contains("active agent profile")
+        || lower.contains("requires approval")
+        || lower.contains("approval")
+        || lower.contains("rejected")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use rove_core::{
+        Tool, ToolCallAction, ToolContext, ToolDescriptor, ToolError, ToolOutput, ToolRegistry,
+    };
+    use serde_json::json;
+
+    use crate::tool_turn::ToolExecutionRecord;
+
+    struct DummyTool {
+        name: &'static str,
+        destructive: bool,
+    }
+
+    #[async_trait]
+    impl Tool for DummyTool {
+        fn schema(&self) -> ToolDescriptor {
+            ToolDescriptor {
+                name: self.name.to_string(),
+                description: "dummy test tool".to_string(),
+                parameters: json!({ "type": "object", "properties": {} }),
+                destructive: self.destructive,
+                parallel_safe: !self.destructive,
+                capability_id: None,
+                capability: None,
+            }
+        }
+
+        async fn execute(
+            &self,
+            _args: serde_json::Value,
+            _ctx: &ToolContext<'_>,
+        ) -> Result<ToolOutput, ToolError> {
+            unreachable!("unit test only inspects descriptors")
+        }
+    }
+
+    fn outcome_with_error(tool_name: &str, reason: &str) -> ToolTurnOutcome {
+        ToolTurnOutcome {
+            records: vec![ToolExecutionRecord {
+                call: ToolCallAction {
+                    call_id: CallId::new(),
+                    tool_use_id: None,
+                    name: tool_name.to_string(),
+                    args: json!({}),
+                },
+                history_output: format!("Error: {reason}"),
+                error_reason: Some(reason.to_string()),
+                artifacts: Vec::new(),
+            }],
+        }
+    }
+
+    #[test]
+    fn non_destructive_ssrf_permission_denial_is_recoverable() {
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(DummyTool {
+            name: "web_fetch",
+            destructive: false,
+        }));
+        let outcome = outcome_with_error(
+            "web_fetch",
+            "Permission denied: DNS must resolve exclusively to bounded public addresses",
+        );
+
+        assert_eq!(blocking_permission_denied(&outcome, &registry), None);
+    }
+
+    #[test]
+    fn destructive_permission_denial_blocks_step() {
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(DummyTool {
+            name: "run_shell",
+            destructive: true,
+        }));
+        let reason = "Permission denied: destructive tool rejected";
+        let outcome = outcome_with_error("run_shell", reason);
+
+        assert_eq!(
+            blocking_permission_denied(&outcome, &registry).as_deref(),
+            Some(reason)
+        );
+    }
+
+    #[test]
+    fn workspace_escape_and_profile_denials_still_block_non_destructive_tools() {
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(DummyTool {
+            name: "read_file",
+            destructive: false,
+        }));
+
+        let escape_reason = "Permission denied: path escapes workspace";
+        let escape_outcome = outcome_with_error("read_file", escape_reason);
+        assert_eq!(
+            blocking_permission_denied(&escape_outcome, &registry).as_deref(),
+            Some(escape_reason)
+        );
+
+        let profile_reason =
+            "Permission denied: active Agent profile does not permit capability 'fs.read'";
+        let profile_outcome = outcome_with_error("read_file", profile_reason);
+        assert_eq!(
+            blocking_permission_denied(&profile_outcome, &registry).as_deref(),
+            Some(profile_reason)
+        );
+    }
 }

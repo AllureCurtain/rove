@@ -11726,6 +11726,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "tool_schema_tokens": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "tool_signature": {
             "type": "string"
           },

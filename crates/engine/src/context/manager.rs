@@ -4,9 +4,12 @@ use std::ops::Range;
 use rove_foundation::prompt_metadata::{
     PromptBuildMetadata, message_bytes, prompt_hash, stable_hash,
 };
+use rove_foundation::types::ToolDescriptor;
 use rove_models::{Message, Role};
 
-pub use rove_foundation::prompt_metadata::{estimate_message_tokens, estimate_messages_tokens};
+pub use rove_foundation::prompt_metadata::{
+    estimate_message_tokens, estimate_messages_tokens, estimate_tool_schema_tokens,
+};
 
 /// Manages prompt construction and context budget.
 ///
@@ -28,6 +31,7 @@ struct HistoryBuildInputs<'a> {
     compact_summary: Option<&'a str>,
     history: &'a [Message],
     required_history: &'a [Message],
+    tools: &'a [ToolDescriptor],
     stable_prefix_hash: &'a str,
 }
 
@@ -159,12 +163,30 @@ impl ContextManager {
         compact_summary: Option<&str>,
         history: &[Message],
     ) -> ContextBuild {
-        self.build_with_required_history(
+        self.build_with_checkpoint_and_tools(
             user_message,
             working_memory,
             compact_summary,
             history,
             &[],
+        )
+    }
+
+    pub fn build_with_checkpoint_and_tools(
+        &self,
+        user_message: &str,
+        working_memory: &[Message],
+        compact_summary: Option<&str>,
+        history: &[Message],
+        tools: &[ToolDescriptor],
+    ) -> ContextBuild {
+        self.build_with_required_history_and_tools(
+            user_message,
+            working_memory,
+            compact_summary,
+            history,
+            &[],
+            tools,
         )
     }
 
@@ -180,6 +202,25 @@ impl ContextManager {
         history: &[Message],
         required_history: &[Message],
     ) -> ContextBuild {
+        self.build_with_required_history_and_tools(
+            user_message,
+            working_memory,
+            compact_summary,
+            history,
+            required_history,
+            &[],
+        )
+    }
+
+    pub fn build_with_required_history_and_tools(
+        &self,
+        user_message: &str,
+        working_memory: &[Message],
+        compact_summary: Option<&str>,
+        history: &[Message],
+        required_history: &[Message],
+        tools: &[ToolDescriptor],
+    ) -> ContextBuild {
         let stable_prefix_hash = self.stable_prefix_hash(working_memory, compact_summary);
         match self.history_limit {
             HistoryLimit::MessageCount(max_history) => self.build_by_message_count(
@@ -189,6 +230,7 @@ impl ContextManager {
                     compact_summary,
                     history,
                     required_history,
+                    tools,
                     stable_prefix_hash: &stable_prefix_hash,
                 },
                 max_history,
@@ -200,6 +242,7 @@ impl ContextManager {
                     compact_summary,
                     history,
                     required_history,
+                    tools,
                     stable_prefix_hash: &stable_prefix_hash,
                 },
                 budget,
@@ -242,10 +285,12 @@ impl ContextManager {
         messages.extend(project_history_results(&retained_history, protected_start));
         messages.push(Message::user(input.user_message));
 
-        let token_estimate = estimate_messages_tokens(&messages);
+        let tool_schema_tokens = estimate_tool_schema_tokens(input.tools);
+        let token_estimate = estimate_messages_tokens(&messages) + tool_schema_tokens;
         let metadata = self.build_metadata(
             &messages,
             token_estimate,
+            tool_schema_tokens,
             included_history_messages,
             start,
             input.stable_prefix_hash,
@@ -273,9 +318,11 @@ impl ContextManager {
         if let Some(summary) = input.compact_summary {
             prefix.push(compact_summary_message(summary));
         }
+        let tool_schema_tokens = estimate_tool_schema_tokens(input.tools);
         let required_tokens = estimate_messages_tokens(&prefix)
             + estimate_messages_tokens(input.required_history)
-            + estimate_message_tokens(&current_user);
+            + estimate_message_tokens(&current_user)
+            + tool_schema_tokens;
         let target_limit = prompt_target_limit(budget, required_tokens);
 
         let mut start = input.history.len();
@@ -300,7 +347,7 @@ impl ContextManager {
         messages.extend(project_history_results(&retained_history, protected_start));
         messages.push(current_user);
 
-        let token_estimate = estimate_messages_tokens(&messages);
+        let token_estimate = estimate_messages_tokens(&messages) + tool_schema_tokens;
         let over_hard_limit = token_estimate
             > budget
                 .hard_limit_tokens
@@ -315,6 +362,7 @@ impl ContextManager {
         let metadata = self.build_metadata(
             &messages,
             token_estimate,
+            tool_schema_tokens,
             included_history_messages,
             dropped_history_messages,
             input.stable_prefix_hash,
@@ -345,6 +393,7 @@ impl ContextManager {
         &self,
         messages: &[Message],
         token_estimate: usize,
+        tool_schema_tokens: usize,
         included_history_messages: usize,
         dropped_history_messages: usize,
         stable_prefix_hash: &str,
@@ -355,6 +404,7 @@ impl ContextManager {
             workspace_fingerprint: String::new(),
             tool_signature: String::new(),
             token_estimate,
+            tool_schema_tokens,
             included_history_messages,
             dropped_history_messages,
             system_prompt_bytes: self.system_prompt.len(),
@@ -924,5 +974,58 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(tools[0], "old payload");
         assert_eq!(&tools[1..], &["current a", "current b"]);
+    }
+
+    #[test]
+    fn token_budget_accounts_for_tool_schema_tokens_in_estimate_and_compaction() {
+        let tool = ToolDescriptor {
+            name: "run_shell".to_string(),
+            description:
+                "Execute a bounded shell command inside the configured execution environment."
+                    .to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string", "description": "Shell command" },
+                    "cwd": { "type": "string", "description": "Working directory" }
+                },
+                "required": ["command"]
+            }),
+            destructive: true,
+            parallel_safe: false,
+            capability_id: None,
+            capability: None,
+        };
+        let schema_tokens = estimate_tool_schema_tokens(std::slice::from_ref(&tool));
+        assert!(schema_tokens > 0);
+
+        let history = vec![
+            Message::user("older turn one"),
+            Message::assistant("older response one"),
+        ];
+        let base_required =
+            estimate_messages_tokens(&[Message::system("system"), Message::user("current")]);
+        let history_tokens = estimate_messages_tokens(&history);
+        // Budget fits messages + history without tool schemas, but exceeds soft limit once tool schemas are counted.
+        let budget = ContextBudget {
+            soft_limit_tokens: base_required + history_tokens + 2,
+            hard_limit_tokens: base_required + history_tokens + schema_tokens + 64,
+            reserved_tokens: 0,
+        };
+        let manager = ContextManager::with_token_budget("system".to_string(), budget);
+
+        let without_tools = manager.build_with_checkpoint("current", &[], None, &history);
+        let with_tools =
+            manager.build_with_checkpoint_and_tools("current", &[], None, &history, &[tool]);
+
+        assert!(!without_tools.auto_compaction_needed);
+        assert_eq!(without_tools.metadata.tool_schema_tokens, 0);
+        assert!(with_tools.auto_compaction_needed);
+        assert_eq!(with_tools.metadata.tool_schema_tokens, schema_tokens);
+        assert!(with_tools.dropped_history_messages > 0);
+        assert_eq!(
+            with_tools.token_estimate,
+            with_tools.metadata.token_estimate
+        );
     }
 }

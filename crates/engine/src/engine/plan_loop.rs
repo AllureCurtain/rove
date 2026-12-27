@@ -1103,6 +1103,7 @@ async fn finalize_planned_run(
         }
     }
 
+    let _ = budget.refresh_wall_time(ExecutionPhase::Finalizer);
     let finalized = result.unwrap_or_else(|| {
         finalizer.deterministic(
             &context,

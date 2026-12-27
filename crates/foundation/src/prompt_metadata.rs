@@ -5,6 +5,7 @@ use rove_core::ToolDescriptor;
 use rove_models::Message;
 
 const MESSAGE_OVERHEAD_TOKENS: usize = 4;
+const TOOL_SCHEMA_OVERHEAD_TOKENS: usize = 8;
 const CHARS_PER_TOKEN: usize = 4;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
@@ -14,6 +15,8 @@ pub struct PromptBuildMetadata {
     pub workspace_fingerprint: String,
     pub tool_signature: String,
     pub token_estimate: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tool_schema_tokens: usize,
     pub included_history_messages: usize,
     pub dropped_history_messages: usize,
     #[serde(default)]
@@ -101,6 +104,20 @@ pub fn prompt_hash(messages: &[Message]) -> String {
 
 pub fn estimate_messages_tokens(messages: &[Message]) -> usize {
     messages.iter().map(estimate_message_tokens).sum()
+}
+
+/// Estimate the prompt-token footprint of the active tool JSON schemas sent
+/// alongside the conversation messages. Returns `0` when no tools are exposed.
+pub fn estimate_tool_schema_tokens(tools: &[ToolDescriptor]) -> usize {
+    tools
+        .iter()
+        .map(|tool| {
+            TOOL_SCHEMA_OVERHEAD_TOKENS
+                + estimate_text_tokens(&tool.name)
+                + estimate_text_tokens(&tool.description)
+                + estimate_text_tokens(&tool.parameters.to_string())
+        })
+        .sum()
 }
 
 pub fn estimate_message_tokens(message: &Message) -> usize {
@@ -270,6 +287,45 @@ mod tests {
         assert_ne!(
             prompt_hash(&[Message::user("a")]),
             prompt_hash(&[Message::user("b")])
+        );
+    }
+
+    #[test]
+    fn estimate_tool_schema_tokens_scales_with_schema_size() {
+        assert_eq!(estimate_tool_schema_tokens(&[]), 0);
+        let small = ToolDescriptor {
+            name: "echo".to_string(),
+            description: "Echo text".to_string(),
+            parameters: serde_json::json!({ "type": "object" }),
+            destructive: false,
+            parallel_safe: true,
+            capability_id: None,
+            capability: None,
+        };
+        let large = ToolDescriptor {
+            name: "run_shell".to_string(),
+            description: "Execute a bounded shell command inside the configured execution environment with explicit timeout and working directory.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string", "description": "Shell command to execute" },
+                    "cwd": { "type": "string", "description": "Workspace-relative working directory" },
+                    "timeout_ms": { "type": "integer", "description": "Execution timeout in milliseconds" }
+                },
+                "required": ["command"]
+            }),
+            destructive: true,
+            parallel_safe: false,
+            capability_id: None,
+            capability: None,
+        };
+        let small_tokens = estimate_tool_schema_tokens(std::slice::from_ref(&small));
+        let large_tokens = estimate_tool_schema_tokens(std::slice::from_ref(&large));
+        assert!(small_tokens > 0);
+        assert!(large_tokens > small_tokens);
+        assert_eq!(
+            estimate_tool_schema_tokens(&[small, large]),
+            small_tokens + large_tokens
         );
     }
 }

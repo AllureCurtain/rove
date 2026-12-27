@@ -547,6 +547,7 @@ pub(crate) fn run_unplanned_loop<'a>(
             initial_total_tokens,
             max_total_tokens: policy.budgets.max_total_tokens,
             max_model_turns: Some(remaining_turns),
+            workspace_mutated: false,
             silent_turn_attempts: 0,
             silence: Arc::new(Mutex::new(SilentTurnEvidence::default())),
             active_instruction_target,
@@ -647,6 +648,13 @@ pub(crate) fn run_unplanned_loop<'a>(
                             finish_reason = PlanFinishReason::BudgetExhausted;
                         }
                     }
+                    if let Err(exhaustion) = budget.refresh_wall_time(ExecutionPhase::Run) {
+                        budget.mark_exhausted(exhaustion);
+                        if reason == TerminationReason::Final {
+                            reason = TerminationReason::TimeLimit;
+                            finish_reason = PlanFinishReason::BudgetExhausted;
+                        }
+                    }
                     yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
                         phase: ExecutionPhase::Run,
                         snapshot: Box::new(budget.snapshot()),
@@ -721,6 +729,8 @@ struct UnplannedKernelHost<'a> {
     /// Model turns the kernel was granted for this run, so a recovery turn can
     /// check it is affordable before spending one.
     max_model_turns: Option<u32>,
+    /// Tracks whether any workspace-mutating tool has succeeded during this run.
+    workspace_mutated: bool,
     /// Silent-turn recovery turns already spent by this run.
     silent_turn_attempts: u32,
     /// What the run has produced so far, recorded by the model and tool turn
@@ -818,12 +828,21 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
             let mut turn_working_memory = self.working_memory.clone();
             turn_working_memory.push(runtime_guidance(&self.ctx));
             turn_working_memory.extend(scoped.messages);
+            if let Some(notice) = budget_pressure_guidance(
+                self.max_model_turns,
+                state.model_turns,
+                self.workspace_mutated,
+            ) {
+                turn_working_memory.push(notice);
+            }
+            let tool_schemas = self.ctx.descriptors();
             let mut pruning = PruningFacts::default();
-            let mut context = self.ctx.context_manager.build_with_checkpoint(
+            let mut context = self.ctx.context_manager.build_with_checkpoint_and_tools(
                 &self.user_message,
                 &turn_working_memory,
                 projected_summary.as_deref().or(self.compact_summary.as_deref()),
                 prompt_history,
+                &tool_schemas,
             );
             attach_content_blocks(&mut context.messages, &self.content_blocks);
             if context.over_hard_limit {
@@ -917,11 +936,12 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                         .as_deref()
                         .map(|summary| guard.project_erasure_text(summary))
                 });
-                context = self.ctx.context_manager.build_with_checkpoint(
+                context = self.ctx.context_manager.build_with_checkpoint_and_tools(
                     &self.user_message,
                     &turn_working_memory,
                     rebuilt_summary.as_deref().or(self.compact_summary.as_deref()),
                     prompt_history,
+                    &tool_schemas,
                 );
                 if context.over_hard_limit {
                     yield KernelBeforeModelTurnItem::Stop {
@@ -934,8 +954,6 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                     return;
                 }
             }
-
-            let tool_schemas = self.ctx.descriptors();
             let mut metadata = context.metadata.clone();
             metadata.apply_pruning(&pruning);
             yield KernelBeforeModelTurnItem::Event(StreamEvent::PromptBuilt {
@@ -1068,9 +1086,14 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
     fn after_tool_turn<'a>(
         &'a mut self,
         _state: &'a mut KernelState,
-        _outcome: &'a Self::ToolOutcome,
+        outcome: &'a Self::ToolOutcome,
         _cancel_token: CancellationToken,
     ) -> BoxFuture<'a, KernelHook<(), Self::Event, Self::Stop>> {
+        if outcome.records.iter().any(|record| {
+            record.error_reason.is_none() && is_workspace_mutation_tool(&record.call.name)
+        }) {
+            self.workspace_mutated = true;
+        }
         Box::pin(async { KernelHook::continue_with(()) })
     }
 
@@ -1325,6 +1348,41 @@ pub(crate) fn run_kernel_model_turn<'a>(
     })
 }
 
+const BUDGET_PRESSURE_MIN_LIMIT: u32 = 8;
+const BUDGET_PRESSURE_REMAINING_THRESHOLD: u32 = 4;
+
+fn is_workspace_mutation_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "apply_patch" | "edit_file" | "write_file" | "delete_path" | "move_path"
+    )
+}
+
+fn budget_pressure_guidance(
+    max_model_turns: Option<u32>,
+    model_turns_used: u32,
+    workspace_mutated: bool,
+) -> Option<Message> {
+    let limit = max_model_turns?;
+    if limit < BUDGET_PRESSURE_MIN_LIMIT {
+        return None;
+    }
+    let remaining = limit.saturating_sub(model_turns_used);
+    if remaining == 0 || remaining > BUDGET_PRESSURE_REMAINING_THRESHOLD {
+        return None;
+    }
+    let guidance = if workspace_mutated {
+        format!(
+            "Turn budget notice: {remaining} model turn(s) remaining. Finish any final verification and provide a concise summary."
+        )
+    } else {
+        format!(
+            "Turn budget notice: {remaining} model turn(s) remaining and no file edits have been applied yet. Stop exploratory shell commands, apply your best concrete fix now, and wrap up."
+        )
+    };
+    Some(Message::system(guidance))
+}
+
 #[cfg(test)]
 mod tests {
     use rove_models::{FakeModelClient, FakeTurn, ModelError};
@@ -1499,5 +1557,28 @@ mod tests {
             .is_none(),
             "output before the failure makes the same failure terminal"
         );
+    }
+
+    #[test]
+    fn budget_pressure_guidance_triggers_only_in_final_window() {
+        assert!(budget_pressure_guidance(None, 20, false).is_none());
+        assert!(budget_pressure_guidance(Some(4), 3, false).is_none());
+        assert!(budget_pressure_guidance(Some(28), 23, false).is_none());
+
+        let unedited = budget_pressure_guidance(Some(28), 24, false)
+            .expect("notice expected when 4 turns remain without edits");
+        assert!(unedited.content.contains("4 model turn(s) remaining"));
+        assert!(
+            unedited
+                .content
+                .contains("no file edits have been applied yet")
+        );
+
+        let edited = budget_pressure_guidance(Some(28), 26, true)
+            .expect("notice expected when 2 turns remain after edits");
+        assert!(edited.content.contains("2 model turn(s) remaining"));
+        assert!(edited.content.contains("Finish any final verification"));
+
+        assert!(budget_pressure_guidance(Some(28), 28, false).is_none());
     }
 }
