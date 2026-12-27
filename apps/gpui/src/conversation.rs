@@ -1,11 +1,12 @@
 //! Product transcript and Job SSE share one ordered projection. Only the live
 //! job snapshot can supply actions, never an approval in the transcript.
 use crate::generated::{
-    JobStateResponse, JobStreamEvent, ProductTranscriptPartialReasonCode as Reason,
-    ProductTranscriptResponse, ProductTranscriptStatus, StreamEvent, TerminationReason,
+    JobStateResponse, JobStreamEvent, PendingInputResponse,
+    ProductTranscriptPartialReasonCode as Reason, ProductTranscriptResponse,
+    ProductTranscriptStatus, StreamEvent, TerminationReason,
 };
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     User,
     Assistant,
@@ -46,7 +47,8 @@ impl Turn {
     fn project(&mut self, event: StreamEvent) {
         match event {
             StreamEvent::RunStarted { user_message, .. } => self.push(Role::User, user_message),
-            StreamEvent::MessageClaimedSuccessor { id } => self.claimed.push(id),
+            StreamEvent::MessageClaimedSuccessor { id }
+            | StreamEvent::MessageAppliedCurrentRun { id } => self.claimed.push(id),
             StreamEvent::PlanApprovalResolved {
                 approved_policy, ..
             } => {
@@ -54,7 +56,11 @@ impl Turn {
             }
             StreamEvent::LlmChunk { delta } => {
                 if self.streaming {
-                    self.rows.last_mut().unwrap().text.push_str(&delta);
+                    self.rows
+                        .last_mut()
+                        .expect("a streaming turn has a provisional row")
+                        .text
+                        .push_str(&delta);
                 } else {
                     self.push(Role::Assistant, delta);
                     self.streaming = true;
@@ -118,7 +124,7 @@ pub struct Conversation {
     pub before: Option<u64>,
     pub partial: String,
     pub gate: Option<Gate>,
-    pub pending_input: bool,
+    pub pending_input: Option<PendingInputResponse>,
 }
 
 fn explain(code: Reason) -> &'static str {
@@ -143,6 +149,12 @@ impl Conversation {
         self.live().is_some_and(|turn| turn.streaming) && index + 1 == self.rows().count()
     }
 
+    pub fn claimed(&self, id: &str) -> bool {
+        self.turns
+            .iter()
+            .any(|turn| turn.claimed.iter().any(|claim| claim == id))
+    }
+
     pub fn live(&self) -> Option<&Turn> {
         self.turns.last().filter(|turn| !turn.finished)
     }
@@ -155,6 +167,10 @@ impl Conversation {
         data: &str,
         older: bool,
     ) -> Option<()> {
+        self.merge(Self::parse(workspace, session, data)?, older)
+    }
+
+    pub(crate) fn parse(workspace: &str, session: &str, data: &str) -> Option<Self> {
         let page: ProductTranscriptResponse = serde_json::from_str(data).ok()?;
         if page.product_session_id != session || page.workspace_id != workspace {
             return None;
@@ -215,6 +231,29 @@ impl Conversation {
         {
             return None;
         }
+        let mut result = Self {
+            turns,
+            before,
+            ..Self::default()
+        };
+        if partial {
+            let mut reasons = page
+                .partial_reasons
+                .into_iter()
+                .map(|reason| explain(reason.code))
+                .collect::<Vec<_>>();
+            reasons.sort_unstable();
+            reasons.dedup();
+            result.partial = format!("历史记录不完整　{}", reasons.join("、"));
+        }
+        Some(result)
+    }
+
+    /// Merge validated data against the current window, including any pages
+    /// prepended while the latest snapshot was being prepared.
+    pub(crate) fn merge(&mut self, page: Self, older: bool) -> Option<()> {
+        let mut turns = page.turns;
+        let before = page.before;
         if older {
             let boundary = self.before?;
             if turns.last()?.ordinal >= boundary {
@@ -239,18 +278,11 @@ impl Conversation {
             }
             self.turns.truncate(keep);
             self.turns.extend(turns);
-            self.gate = None;
-            self.pending_input = false;
+            self.gate = page.gate;
+            self.pending_input = page.pending_input;
         }
-        if partial {
-            let mut reasons = page
-                .partial_reasons
-                .into_iter()
-                .map(|reason| explain(reason.code))
-                .collect::<Vec<_>>();
-            reasons.sort_unstable();
-            reasons.dedup();
-            self.partial = format!("历史记录不完整　{}", reasons.join("、"));
+        if !page.partial.is_empty() {
+            self.partial = page.partial;
         }
         Some(())
     }
@@ -277,7 +309,7 @@ impl Conversation {
             return Some(0);
         }
         self.gate = pending_gate(&state);
-        self.pending_input = !state.pending_inputs.is_empty();
+        self.pending_input = state.pending_inputs.into_iter().next();
         // Replay the full live segment, repairing any missing prefix in a partial page.
         turn.rows.clear();
         turn.claimed.clear();
@@ -297,17 +329,36 @@ impl Conversation {
             return None;
         }
         let event: StreamEvent = serde_json::from_str(data).ok()?;
+        // A delegate can request a decision on the parent job. Its text and
+        // terminal events must never advance the parent's own reply or status.
+        let decision_event = match &event {
+            StreamEvent::SubagentEvent { event, .. } => event.as_ref(),
+            event => event,
+        };
+        let refresh_decisions = match decision_event {
+            StreamEvent::ToolCallApprovalNeeded { .. }
+            | StreamEvent::PlanApprovalNeeded { .. }
+            | StreamEvent::InputNeeded { .. } => true,
+            StreamEvent::PlanApprovalResolved {
+                approval_id: id, ..
+            }
+            | StreamEvent::ToolCallCompleted { call_id: id, .. }
+            | StreamEvent::ToolCallFailed { call_id: id, .. } => {
+                self.gate.as_ref().is_some_and(|gate| gate.id == *id)
+                    || self
+                        .pending_input
+                        .as_ref()
+                        .is_some_and(|input| input.input_id == *id)
+            }
+            _ => false,
+        };
         let action = match &event {
             StreamEvent::RunStarted { .. } => return None,
             StreamEvent::RunCompleted { .. } => "refresh",
-            StreamEvent::ToolCallApprovalNeeded { .. }
-            | StreamEvent::PlanApprovalNeeded { .. }
-            | StreamEvent::InputNeeded { .. } => "state",
-            StreamEvent::PlanApprovalResolved { .. }
-            | StreamEvent::ToolCallCompleted { .. }
-            | StreamEvent::ToolCallFailed { .. } => {
+            _ if refresh_decisions => {
                 self.gate = None;
-                "continue"
+                self.pending_input = None;
+                "state"
             }
             StreamEvent::LlmChunk { .. } => "chunk",
             StreamEvent::LlmMessage { .. } => "message",
@@ -352,3 +403,6 @@ fn pending_gate(state: &JobStateResponse) -> Option<Gate> {
         accept: Some("允许一次"),
     })
 }
+
+#[cfg(test)]
+mod tests;

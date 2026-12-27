@@ -111,6 +111,12 @@ While the window is in the tray or simply unfocused, the OS shows a native notif
 
 If another Rove window or API host already uses the same data directory, a second start is refused. Return to the running app, or close it before reopening. Changing the API port does not permit sharing an active data directory. A process crash releases ownership automatically; do not delete `.rove-api.lock` to clear it. Separate data roots can run independently.
 
+## Native GPUI preview
+
+Use the [source launch command](development.md#gpui-native-conversation-client) to try the Chinese-language client with the offline Fake model. Quit Desktop from its menu first, or give the preview a separate `ROVE_DESKTOP_ROOT`. Closing the preview window shuts down its embedded server. Drafts survive switching sessions in the same window and expire on exit.
+
+Open a folder with **Cmd/Ctrl+O**, create a session with **Cmd/Ctrl+N** and search session titles with **Cmd/Ctrl+K**. Use **添加附件** to choose a file. Press **Enter** to send or **Shift+Enter** to add a line. Review the plan or tool arguments before approving. You can also reject, answer a question or stop the current run. **Cmd/Ctrl+R** refreshes the session and **Cmd/Ctrl+B** toggles the sidebar. Use the packaged Desktop app for file browsing, diffs, Canvas, settings and manual recovery.
+
 ## Trusting a project
 
 Purpose: allow project config, `.env`, MCP servers, hooks, and agent definitions to take effect.

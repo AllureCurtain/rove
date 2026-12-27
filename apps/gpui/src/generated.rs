@@ -525,6 +525,27 @@ pub struct ProductMessagesResponse {
     pub r#next_before_seq: Option<Option<i64>>,
 }
 #[derive(Deserialize)]
+pub struct ProductAttachmentUploadResponse {
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub r#attachment_id: ProductAttachmentId,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub r#content_type: String,
+    #[serde(default, deserialize_with = "present")]
+    pub r#expires_at: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#name: Option<Option<String>>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub r#product_session_id: ProductSessionId,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub r#sha256: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub r#size: u64,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub r#status: ProductAttachmentStatus,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub r#warnings: Vec<String>,
+}
+#[derive(Deserialize)]
 #[serde(tag = "type")]
 pub enum ContentBlock {
     #[serde(rename = "text")]
@@ -1278,6 +1299,16 @@ pub struct ProductMessage {
     pub r#status: ProductMessageStatus,
     #[serde(default, deserialize_with = "present")]
     pub r#successor_run_id: Option<Option<String>>,
+}
+pub type ProductAttachmentId = String;
+#[derive(Deserialize)]
+pub enum ProductAttachmentStatus {
+    #[serde(rename = "staged")]
+    Staged,
+    #[serde(rename = "referenced")]
+    Referenced,
+    #[serde(rename = "expired")]
+    Expired,
 }
 #[derive(Deserialize)]
 pub struct AgentSelector {
@@ -2127,7 +2158,6 @@ pub enum ProductTranscriptFallbackSource {
     #[serde(rename = "report")]
     Report,
 }
-pub type ProductAttachmentId = String;
 #[derive(Deserialize)]
 pub enum ProductAttachmentAvailability {
     #[serde(rename = "available")]

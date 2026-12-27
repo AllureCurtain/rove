@@ -7,6 +7,8 @@ mod catalog;
 #[cfg(target_family = "wasm")]
 mod chat;
 pub mod conversation;
+#[cfg(all(feature = "desktop", not(target_family = "wasm")))]
+pub mod desktop;
 pub mod generated;
 mod host;
 #[cfg(target_family = "wasm")]

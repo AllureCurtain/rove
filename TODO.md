@@ -1,16 +1,15 @@
 # TODO
 
-Updated: 2026-12-27
+Updated: 2026-12-28
 
 ## Remaining verification
 
-- [ ] **GPUI Desktop**: ICU 2.4 resolves with GPUI Kit and passes all 12 Engine apply-patch contracts on macOS. Connect the native workspace and conversation view to the embedded API and verify the Fake workflow.
-
+- [ ] **GPUI Desktop** — Verify physical-window rendering, system IME composition and OS lifecycle on macOS, Windows and Linux. File browsing, diffs, Canvas and settings remain in the [migration plan](docs/plans/gpui-refactor-design.md).
 - [ ] **Real-provider durable collaboration and memory quality**: the configured DeepSeek task timed out after 35 seconds on 2026-12-04. Deterministic Engine/Fake fixtures pass, but real-model quality, latency and monetary savings remain unverified. See `evidence/pilot/2026-12-04-memory-completion/VALIDATION.md`.
 - [ ] **Installed Desktop acceptance on Windows and Linux**: run the installation, onboarding, approval, restart, second-instance and uninstall matrix in `docs/desktop-plan.md`. Native Windows filesystem contracts and three-OS package builds pass; they do not establish installed application behavior. macOS arm64 installed acceptance passed on 2026-11-14.
 - [ ] **Signed release and clean-machine validation**: macOS signing/notarization, Windows signing, a formal release channel and clean-machine package validation require the corresponding certificates and machines.
 - [ ] **Windows ConPTY real-use automation**: remains an external environment gate.
-- [ ] **GPUI G0/G1 and conversation probe**: repeat the six paired Markdown trials after block completion changes, review browser recovery results and connect catalog selection to stored history, sending and streamed replies. Verify ICU integration and real OS input before migrating product screens. See the [local P0 review](evidence/pilot/2026-12-15-gpui-p0/VALIDATION.md).
+- [ ] **GPUI G0/G1 and conversation probe**: repeat the six paired Markdown trials after block completion changes, review browser recovery results and verify real OS input before migrating product screens. See the [local P0 review](evidence/pilot/2026-12-15-gpui-p0/VALIDATION.md).
 
 ## Completed reliability work
 
@@ -47,6 +46,7 @@ The 2026-12-03 repository audit follow-up is implemented and integrated on 2026-
 
 Keep only the last 10 entries; detailed historical evidence remains under `evidence/` and in Git.
 
+- 2026-12-28 Added the [native GPUI conversation preview](docs/development.md#gpui-native-conversation-client). Verified embedded API startup and restart, concurrent queue receipts, approvals, Chinese attachments, cancellation and headless window interaction with Fake. The WebGL2 and WebGPU probes passed the browser recovery and conversation checks.
 - 2026-12-26 Added task status filters and read-only turn change receipts (P1). Search includes matching pinned sessions. Batch selection drops filtered-out sessions. The combined P0/P1 build passed 1,495 Web unit tests and 269 production browser tests. The 8 browser skips passed separately with the real API and Fake provider, including the optional workbench smoke. All 8 accessibility checks passed in three consecutive runs.
 - 2026-12-26 Implemented shared Web and Desktop task controls (P0). The decision panel owns pending approvals and questions, and Stop preserves pending-send attachments and any newer draft. Production browser regression passed 265 tests with 8 skipped, and hosted real-API acceptance with Fake passed 7 tests with 1 optional smoke skipped.
 - 2026-12-15 Documented the [GPUI Desktop and Web proposal](docs/plans/gpui-refactor-design.md) and completed its first [isolated P0 experiment](evidence/pilot/2026-12-15-gpui-p0/VALIDATION.md). Checked four targets, ran macOS and two browser backends, measured React/Tauri alongside GPUI, and decoded generated Rust event fixtures and a Fake job stream.
@@ -56,4 +56,3 @@ Keep only the last 10 entries; detailed historical evidence remains under `evide
 - 2026-12-06 Multi-workspace Skills Web UI, composer attachment, and role snapshots (Task 57 Batch 3b Web): added `Settings -> Skills`, on-demand `SKILL.md`/bundle import and draft saving, Composer Skill attachment and session distillation, and immutable `AgentRolesDialog`/`SubtaskTab` Skill snapshots with full `zh-CN`/`en-US` copy while preserving `Settings -> Memory`.
 - 2026-12-06 Skills, Knowledge Base, and Canvas API/Tools/Bootstrap (Task 57 Batches 3b/4b/5b Backend): added `apps/api/src/product/{workbench_tools,skill_files,skills,knowledge*,canvases}.rs`, `.rove/skills` trust digests in `apps/bootstrap`, `document_extraction` re-export in `crates/tools`, `config.toml` profile fallback fixes in preferences & session execution, and abandoned follow-up KB job reconciliation, while keeping memory governance and auth intact.
 - 2026-12-06 Workbench, skill snapshot, and versioned canvas stores (Task 57 Batch 3b/5b Storage): added `apps/product-store` migrations `028–030` (`WorkbenchControlStore`, `CanvasStore`, `render_canvas_html`, `AgentRole.skill_refs`, `CreateProductMessageRequest.workbench`) while preserving `memory_procedures`.
-- 2026-12-06 Multi-workspace knowledge store and StateIndex migrations 007–009 (Task 57 Batch 4a): added `rove_state::knowledge` and `knowledge_store` with per-workspace SQLite FTS5 wiki pages, stable-key forward links, crash recovery, and watch directories.
