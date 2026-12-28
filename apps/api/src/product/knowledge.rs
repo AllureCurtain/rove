@@ -2288,7 +2288,7 @@ fn open_workspace_file_descriptors(
 fn open_workspace_file_descriptors(
     _workspace_root: &Path,
     _relative: &str,
-    _observer: Option<&dyn Fn(usize)>,
+    _observer: Option<Arc<dyn Fn(usize) + Send + Sync>>,
 ) -> Result<OpenedKnowledgeFile, ApiError> {
     Err(ApiError::bad_request_with_code(
         "knowledge_workspace_descriptor_unsupported",
