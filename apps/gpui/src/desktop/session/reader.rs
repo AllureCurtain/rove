@@ -5,7 +5,8 @@ use gpui::{AsyncWindowContext, WeakEntity};
 
 use super::{Api, Draft, INVALID, Session, SessionChanged};
 use crate::conversation::Conversation;
-use crate::generated::{ProductMessage, ProductMessageStatus};
+use crate::desktop::api::Events;
+use crate::generated::{ProductMessage, ProductMessageStatus, ProductSessionStatus};
 
 // Parse and replay the transcript and full job snapshot on the blocking pool.
 // Only the validated projection is installed on GPUI's foreground executor.
@@ -89,6 +90,9 @@ pub(super) struct Reader {
     previous_input: Option<String>,
     attempts: u32,
     waiting: usize,
+    product: Option<Events>,
+    catalog_dirty: bool,
+    starting: bool,
 }
 
 impl Reader {
@@ -107,15 +111,18 @@ impl Reader {
             previous_input,
             attempts: 0,
             waiting: 0,
+            product: None,
+            catalog_dirty: false,
+            starting: false,
         }
     }
 
     pub(super) async fn run(&mut self, cx: &mut AsyncWindowContext) {
         loop {
             match self.read(cx).await {
-                Ok(true) => return,
-                Ok(false) => self.attempts = 0,
+                Ok(()) => self.attempts = 0,
                 Err(error) => {
+                    self.product = None;
                     let exhausted = self.attempts >= 5;
                     let result = self.this.update(cx, |view, cx| {
                         view.connected = false;
@@ -136,9 +143,28 @@ impl Reader {
         }
     }
 
-    async fn read(&mut self, cx: &mut AsyncWindowContext) -> Result<bool, &'static str> {
+    async fn read(&mut self, cx: &mut AsyncWindowContext) -> Result<(), &'static str> {
+        // Subscribe before reading the transcript so another client cannot
+        // start a run in the gap between the snapshot and the idle listener.
+        if self.product.is_none() {
+            self.product = Some(self.api.product_events().await?);
+            self.catalog_dirty = true;
+        }
         let page = load_page(&self.api, &self.workspace, &self.id, None).await?;
         let live = page.live().map(|turn| (turn.job.clone(), turn.cursor));
+        let catalog_changed = std::mem::take(&mut self.catalog_dirty);
+        if catalog_changed && live.is_none() {
+            // The catalog marks the session running when the turn is claimed.
+            // Its runtime binding and the first transcript events arrive later.
+            self.starting = self
+                .api
+                .sessions(&self.workspace)
+                .await?
+                .iter()
+                .any(|session| {
+                    session.id == self.id && matches!(session.status, ProductSessionStatus::Running)
+                });
+        }
         // A competing live job must remain actionable even if the ledger is
         // unavailable. Check delivery separately when the transcript goes idle.
         let receipt = self
@@ -182,21 +208,34 @@ impl Reader {
                 view.connected = true;
                 view.status = if view.archived {
                     "会话已归档"
+                } else if self.starting {
+                    "正在启动…"
                 } else {
                     view.chat.turns.last().map_or("", |turn| turn.status)
                 };
-                if self.waiting > 0 || !view.chat.turns.is_empty() {
+                if catalog_changed || self.waiting > 0 {
+                    self.waiting = 0;
                     cx.emit(SessionChanged);
                 }
                 Ok(false)
             })
             .map_err(|_| INVALID)??;
         let Some((job, cursor)) = live else {
-            if waiting {
-                tokio::time::sleep(Duration::from_millis(300)).await;
+            let change = self
+                .product
+                .as_mut()
+                .ok_or(INVALID)?
+                .session_changed(&self.id);
+            tokio::select! {
+                result = change => {
+                    result?;
+                    self.catalog_dirty = true;
+                }
+                () = tokio::time::sleep(Duration::from_millis(300)), if waiting || self.starting => {}
             }
-            return Ok(!waiting);
+            return Ok(());
         };
+        self.product = None;
         let mut events = self.api.events(&job, cursor).await?;
         self.this
             .update(cx, |view, cx| {
@@ -242,7 +281,7 @@ impl Reader {
                 .map_err(|_| INVALID)??;
             self.attempts = 0;
             if refresh {
-                return Ok(false);
+                return Ok(());
             }
         }
     }

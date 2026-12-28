@@ -14,7 +14,7 @@ path = "src/bin/rove-gpui.rs"
 required-features = ["desktop"]
 
 [features]
-desktop = ["dep:anyhow", "dep:reqwest", "dep:rove-api", "dep:tokio", "dep:tokio-util", "dep:uuid"]
+desktop = ["dep:anyhow", "dep:libc", "dep:reqwest", "dep:rove-api", "dep:tokio", "dep:tokio-util", "dep:uuid"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -33,6 +33,9 @@ rove-api = { path = "../api", optional = true }
 tokio = { version = "1.52", features = ["full"], optional = true }
 tokio-util = { version = "0.7", features = ["rt"], optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 gpui-kit = { version = "=0.12.0", features = ["test-support"] }

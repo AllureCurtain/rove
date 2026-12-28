@@ -176,6 +176,12 @@ impl Desktop {
             return;
         }
         self.busy = true;
+        if let Some(current) = &self.current {
+            current.update(cx, |session, cx| {
+                session.navigating = true;
+                cx.notify();
+            });
+        }
         self.error = None;
         cx.notify();
         let task = self.runtime.spawn(Catalog::load(
@@ -187,6 +193,12 @@ impl Desktop {
             let result = task.await.unwrap_or(Err("无法读取工作区，请刷新重试。"));
             let _ = this.update_in(cx, |view, window, cx| {
                 view.busy = false;
+                if let Some(current) = &view.current {
+                    current.update(cx, |session, cx| {
+                        session.navigating = false;
+                        cx.notify();
+                    });
+                }
                 match result {
                     Ok(catalog) => view.apply(catalog, window, cx),
                     Err(message) => view.error = Some(message),
