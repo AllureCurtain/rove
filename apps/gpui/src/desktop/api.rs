@@ -15,7 +15,7 @@ use tokio::fs;
 use tokio::io::AsyncReadExt;
 
 use crate::generated::{
-    ProductAttachmentStatus, ProductAttachmentUploadResponse, ProductMessage,
+    ProductAttachmentStatus, ProductAttachmentUploadResponse, ProductEvent, ProductMessage,
     ProductMessagesResponse, ProductSession, ProductSessionsResponse, ProductWorkspace,
     ProductWorkspacesResponse,
 };
@@ -27,6 +27,7 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 const MAX_UPLOAD_BYTES: u64 = 20 * 1024 * 1024;
+const ATTACHMENT_UNREADABLE: &str = "无法读取附件，请选择普通文件。";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Receipt {
@@ -250,21 +251,36 @@ impl Api {
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or("附件名称无效。")?;
-        let unreadable = "无法读取附件，请选择普通文件。";
-        if !path.is_absolute()
-            || !fs::symlink_metadata(path)
-                .await
-                .map_err(|_| unreadable)?
-                .is_file()
-        {
-            return Err(unreadable);
+        if !path.is_absolute() {
+            return Err(ATTACHMENT_UNREADABLE);
         }
-        let file = fs::File::open(path).await.map_err(|_| unreadable)?;
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        #[cfg(windows)]
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+        let file = options
+            .open(path)
+            .await
+            .map_err(|_| ATTACHMENT_UNREADABLE)?;
+        let metadata = file.metadata().await.map_err(|_| ATTACHMENT_UNREADABLE)?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(ATTACHMENT_UNREADABLE);
+            }
+        }
+        if !metadata.is_file() {
+            return Err(ATTACHMENT_UNREADABLE);
+        }
         let mut bytes = Vec::new();
         file.take(MAX_UPLOAD_BYTES + 1)
             .read_to_end(&mut bytes)
             .await
-            .map_err(|_| unreadable)?;
+            .map_err(|_| ATTACHMENT_UNREADABLE)?;
         if bytes.is_empty() || bytes.len() as u64 > MAX_UPLOAD_BYTES {
             return Err("附件不能为空，且不能超过 20 MiB。");
         }
@@ -387,11 +403,20 @@ impl Api {
 
     pub(super) async fn events(&self, job: &str, after: u64) -> ApiResult<Events> {
         let url = self.url(&format!("jobs/{}/events", checked_id(job)?));
-        let open = self
-            .client
-            .get(url)
-            .header(header::ACCEPT, "text/event-stream")
-            .header("last-event-id", after);
+        self.open_events(
+            self.client.get(url).header("last-event-id", after),
+            Some(after),
+        )
+        .await
+    }
+
+    pub(super) async fn product_events(&self) -> ApiResult<Events> {
+        self.open_events(self.client.get(self.url("product/events")), None)
+            .await
+    }
+
+    async fn open_events(&self, open: RequestBuilder, after: Option<u64>) -> ApiResult<Events> {
+        let open = open.header(header::ACCEPT, "text/event-stream");
         let response = tokio::time::timeout(TIMEOUT, request(open))
             .await
             .map_err(|_| DISCONNECTED)??;
@@ -416,6 +441,19 @@ pub(super) struct Events {
 }
 
 impl Events {
+    pub(super) async fn session_changed(&mut self, session: &str) -> ApiResult<()> {
+        loop {
+            let (seq, data) = self.next().await?;
+            let event: ProductEvent = serde_json::from_str(&data).map_err(|_| INVALID)?;
+            if u64::try_from(event.seq).ok() != Some(seq) {
+                return Err(INVALID);
+            }
+            if event.session_id.flatten().as_deref() == Some(session) {
+                return Ok(());
+            }
+        }
+    }
+
     pub(super) async fn next(&mut self) -> ApiResult<(u64, String)> {
         loop {
             if let Some(event) = self.frames.next()? {
@@ -438,14 +476,16 @@ struct Frames {
     bytes: Vec<u8>,
     scan: usize,
     cursor: u64,
+    contiguous: bool,
 }
 
 impl Frames {
-    fn new(cursor: u64) -> Self {
+    fn new(after: Option<u64>) -> Self {
         Self {
             bytes: Vec::new(),
             scan: 0,
-            cursor,
+            cursor: after.unwrap_or(0),
+            contiguous: after.is_some(),
         }
     }
 
@@ -480,7 +520,7 @@ impl Frames {
             self.scan = 0;
             if let Some(payload) = payload {
                 let seq = id.ok_or(INVALID)?;
-                if Some(seq) != self.cursor.checked_add(1) {
+                if seq <= self.cursor || (self.contiguous && seq - self.cursor != 1) {
                     return Err(INVALID);
                 }
                 self.cursor = seq;
@@ -510,7 +550,7 @@ mod tests {
 
     #[test]
     fn fragmented_sse_keeps_utf8_multiline_data_and_coalesced_frames() {
-        let mut frames = Frames::new(7);
+        let mut frames = Frames::new(Some(7));
         let bytes =
             ": keep-alive\r\n\r\nid: 8\r\ndata: 你好\r\ndata:  two\r\n\r\nid:9\ndata:done\n\n"
                 .as_bytes();
@@ -532,11 +572,11 @@ mod tests {
             "id: 3\ndata: x\n\n",
             "id: 5\ndata: x\n\n",
         ] {
-            let mut frames = Frames::new(3);
+            let mut frames = Frames::new(Some(3));
             frames.bytes.extend_from_slice(frame.as_bytes());
             assert!(frames.next().is_err());
         }
-        let mut frames = Frames::new(0);
+        let mut frames = Frames::new(Some(0));
         frames.bytes.resize(MAX_FRAME_BYTES + 1, b'a');
         assert!(frames.next().is_err());
     }

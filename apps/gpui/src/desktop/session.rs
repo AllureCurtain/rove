@@ -81,6 +81,7 @@ pub(super) struct Session {
     pub older: bool,
     pub writing: bool,
     pub uploading: bool,
+    pub navigating: bool,
 }
 
 impl Session {
@@ -132,6 +133,7 @@ impl Session {
             older: false,
             writing: false,
             uploading: false,
+            navigating: false,
         };
         view.focus(window, cx);
         view.refresh(window, cx);
@@ -176,6 +178,7 @@ impl Session {
             && !self.archived
             && !self.needs_recovery
             && !self.busy()
+            && !self.navigating
             && self.chat.live().is_none()
             && !editor.is_composing()
             && !editor.value().trim().is_empty()
@@ -187,6 +190,7 @@ impl Session {
         }
         let text = self.editor.read(cx).value().to_string();
         let submission = self.draft.submit(text);
+        self.reader = None;
         self.writing = true;
         self.connected = false;
         self.warning = None;
@@ -230,7 +234,7 @@ impl Session {
     }
 
     pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy() || self.archived || self.draft.attachments.len() >= 32 {
+        if self.busy() || self.navigating || self.archived || self.draft.attachments.len() >= 32 {
             return;
         }
         let picker = cx.prompt_for_paths(PathPromptOptions {
@@ -279,7 +283,11 @@ impl Session {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.writing || !self.connected || self.chat.live().is_none_or(|turn| turn.job != job) {
+        if self.writing
+            || self.navigating
+            || !self.connected
+            || self.chat.live().is_none_or(|turn| turn.job != job)
+        {
             return;
         }
         let route = match &action {

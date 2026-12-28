@@ -125,6 +125,26 @@ async fn exercise_session() {
     fs::write(&file, "").unwrap();
     assert!(api.upload(&session, &file).await.is_err());
     fs::write(&file, "今日会议纪要").unwrap();
+    #[cfg(unix)]
+    {
+        let linked = folder.join("linked.txt");
+        std::os::unix::fs::symlink(&file, &linked).unwrap();
+        assert!(api.upload(&session, &linked).await.is_err());
+        let fifo = folder.join("pipe.txt");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            time::timeout(Duration::from_secs(2), api.upload(&session, &fifo))
+                .await
+                .unwrap()
+                .is_err()
+        );
+    }
     let attachment = api.upload(&session, &file).await.unwrap();
     assert_eq!(attachment.name, "笔记.txt");
     api.send(&session, "核对附件", "second", &[attachment])
@@ -358,7 +378,11 @@ fn exercise_window(runtime: &tokio::runtime::Runtime) {
         .await
         .unwrap();
     });
-    wait(&mut cx, "send", true);
+    cx.update_window(handle, |_, window, cx| {
+        let current = view.read(cx).current.clone().unwrap();
+        current.update(cx, |session, cx| session.send(window, cx));
+    })
+    .unwrap();
     wait(&mut cx, "approve", false);
     cx.update(|cx| {
         let current = view.read(cx).current.as_ref().unwrap().read(cx);
@@ -412,7 +436,40 @@ fn exercise_window(runtime: &tokio::runtime::Runtime) {
             1
         );
     });
+    // A run started through the API while the displayed session is idle
+    // must make its approval actionable without clicking Send or Refresh.
+    let external = runtime
+        .block_on(api.send(&session, "由另一个客户端启动", "while-idle", &[]))
+        .unwrap();
+    wait(&mut cx, "deny", false);
+    cx.update(|cx| {
+        let current = view.read(cx).current.as_ref().unwrap().read(cx);
+        assert!(current.chat.live().unwrap().claimed.contains(&external.id));
+    });
+    wait(&mut cx, "deny", true);
     wait(&mut cx, "create", false);
+    wait(&mut cx, "attach", false);
+    // Exercise the gap before the asynchronous create response can be applied.
+    cx.update_window(handle, |_, window, cx| {
+        window.input("切换会话时保留草稿", cx);
+        window.render_frame(cx);
+        window.click("create", cx);
+        let current = view.read(cx).current.clone().unwrap();
+        current.update(cx, |session, cx| {
+            assert!(session.navigating);
+            assert!(!session.can_send(cx));
+            session.send(window, cx);
+            session.attach(window, cx);
+            assert!(!session.busy());
+            assert_eq!(
+                session.editor.read(cx).value().as_ref(),
+                "切换会话时保留草稿"
+            );
+        });
+    })
+    .unwrap();
+    wait(&mut cx, "attach", false);
+    cx.update(|cx| assert_ne!(view.read(cx).current.as_ref().unwrap().read(cx).id, session));
     cx.quit();
     runtime.block_on(server.shutdown());
 }

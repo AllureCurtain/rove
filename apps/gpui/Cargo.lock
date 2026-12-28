@@ -7218,6 +7218,7 @@ dependencies = [
  "anyhow",
  "gpui-kit",
  "gpui-pre",
+ "libc",
  "raw-window-handle",
  "reqwest",
  "rove-api",

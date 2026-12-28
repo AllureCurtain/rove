@@ -35,7 +35,7 @@ impl Session {
                     .icon(IconName::File)
                     .label("添加附件")
                     .loading(self.uploading)
-                    .disabled(self.busy() || self.draft.attachments.len() >= 32)
+                    .disabled(self.busy() || self.navigating || self.draft.attachments.len() >= 32)
                     .on_click(cx.listener(|s, _, w, cx| s.attach(w, cx))),
             )
             .child(status);
@@ -46,7 +46,7 @@ impl Session {
                     .primary()
                     .icon(IconName::Square)
                     .label("停止")
-                    .disabled(!self.connected || self.writing)
+                    .disabled(!self.connected || self.writing || self.navigating)
                     .on_click(
                         cx.listener(move |s, _, w, cx| s.act(&job, "", Decision::Stop, w, cx)),
                     ),
@@ -66,7 +66,7 @@ impl Session {
 
     fn decision(&self, cx: &Context<Self>) -> Option<Div> {
         let job = self.chat.live()?.job.clone();
-        let disabled = self.writing || !self.connected;
+        let disabled = self.writing || self.navigating || !self.connected;
         let panel = gpui::div()
             .flex()
             .flex_col()
