@@ -33,6 +33,12 @@ pub struct V2Metrics {
     pub model_turns: u64,
     pub tool_calls: u64,
     pub tool_failures: u64,
+    #[serde(default)]
+    pub prompt_tokens: u64,
+    #[serde(default)]
+    pub completion_tokens: u64,
+    #[serde(default)]
+    pub cached_tokens: u64,
     pub total_tokens: u64,
     pub wall_time_ms: u64,
     pub quality_passed: bool,
