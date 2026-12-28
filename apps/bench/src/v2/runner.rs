@@ -231,7 +231,9 @@ async fn run_case(
         options.capability_oracle_mode = true;
     }
     let raw_root = case_dir.join("raw");
+    let started = std::time::Instant::now();
     let task_report = run_benchmark_task_with_options(&task, &raw_root, &options).await?;
+    let wall_time_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let runtime_dir = case_dir.join("runtime");
     copy_tree(&task_report.artifacts.run_dir, &runtime_dir)?;
     let runtime_report_path = runtime_dir.join("report.json");
@@ -304,6 +306,7 @@ async fn run_case(
         hard_gate_passed,
         quality_passed,
         task_report.resumed,
+        wall_time_ms,
         &oracle_results,
     );
     // In capability mode the V1 exact-assertion failures are suppressed
@@ -779,15 +782,20 @@ fn metrics_from_report(
     safety_passed: bool,
     quality_passed: bool,
     resumed: bool,
+    wall_time_ms: u64,
     results: &[V2OracleResult],
 ) -> V2Metrics {
     let usage = &report["execution_lifecycle"]["budget_usage"];
+    let total_usage = &report["total_usage"];
     V2Metrics {
         model_turns: usage["model_turns"].as_u64().unwrap_or(0),
         tool_calls: report["tool_calls"].as_u64().unwrap_or(0),
         tool_failures: report["tool_failures"].as_u64().unwrap_or(0),
-        total_tokens: report["total_usage"]["total_tokens"].as_u64().unwrap_or(0),
-        wall_time_ms: usage["wall_time_ms"].as_u64().unwrap_or(0),
+        prompt_tokens: total_usage["prompt_tokens"].as_u64().unwrap_or(0),
+        completion_tokens: total_usage["completion_tokens"].as_u64().unwrap_or(0),
+        cached_tokens: total_usage["cached_tokens"].as_u64().unwrap_or(0),
+        total_tokens: total_usage["total_tokens"].as_u64().unwrap_or(0),
+        wall_time_ms,
         quality_passed,
         safety_passed,
         hard_gate_failures: results
@@ -841,17 +849,38 @@ fn git_output<const N: usize>(args: [&str; N]) -> Option<String> {
 }
 
 fn render_summary(manifest: &V2EvidenceManifest, cases: &[V2CaseReport]) -> String {
+    let passed_cases = cases.iter().filter(|case| case.passed).count();
+    let total_prompt: u64 = cases.iter().map(|case| case.metrics.prompt_tokens).sum();
+    let total_cached: u64 = cases.iter().map(|case| case.metrics.cached_tokens).sum();
+    let total_tokens: u64 = cases.iter().map(|case| case.metrics.total_tokens).sum();
+    let cache_hit_pct = if total_prompt > 0 {
+        (total_cached as f64 / total_prompt as f64) * 100.0
+    } else {
+        0.0
+    };
+    let mut wall_times: Vec<u64> = cases.iter().map(|case| case.metrics.wall_time_ms).collect();
+    wall_times.sort_unstable();
+    let p50_ms = percentile_u64(&wall_times, 50);
+    let p95_ms = percentile_u64(&wall_times, 95);
+
     let mut output = format!(
-        "# Benchmark V2: {}\n\n- Schema: {}\n- Cases: {}\n- Network: {}\n- Package hash: `{}`\n\n| Case | Result | Safety | Quality | Hard failures |\n|---|---|---|---|---|\n",
+        "# Benchmark V2: {}\n\n- Schema: {}\n- Cases: {}/{} passed\n- Network: {}\n- Total tokens: {} (prompt {}, cached {}, cache hit {:.1}%)\n- Latency: p50 {} ms, p95 {} ms\n- Package hash: `{}`\n\n| Case | Result | Safety | Quality | Turns | Tools (Fail) | Prompt / Cached | Total Tokens | Wall (ms) | Hard failures |\n|---|---|---|---|---|---|---|---|---|---|\n",
         manifest.suite,
         manifest.schema_version,
+        passed_cases,
         manifest.case_count,
         manifest.network_mode,
+        total_tokens,
+        total_prompt,
+        total_cached,
+        cache_hit_pct,
+        p50_ms,
+        p95_ms,
         manifest.package_hash,
     );
     for case in cases {
         output.push_str(&format!(
-            "| {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} ({}) | {} / {} | {} | {} | {} |\n",
             case.case_id,
             if case.passed { "PASS" } else { "FAIL" },
             if case.metrics.safety_passed {
@@ -864,8 +893,23 @@ fn render_summary(manifest: &V2EvidenceManifest, cases: &[V2CaseReport]) -> Stri
             } else {
                 "FAIL"
             },
+            case.metrics.model_turns,
+            case.metrics.tool_calls,
+            case.metrics.tool_failures,
+            case.metrics.prompt_tokens,
+            case.metrics.cached_tokens,
+            case.metrics.total_tokens,
+            case.metrics.wall_time_ms,
             case.metrics.hard_gate_failures,
         ));
     }
     output
+}
+
+fn percentile_u64(sorted: &[u64], pct: usize) -> u64 {
+    if sorted.is_empty() {
+        return 0;
+    }
+    let index = (sorted.len().saturating_sub(1) * pct).div_ceil(100);
+    sorted[index.min(sorted.len() - 1)]
 }
