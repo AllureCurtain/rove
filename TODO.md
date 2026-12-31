@@ -15,6 +15,7 @@ Updated: 2026-12-31
 ## Core Engine implementation
 
 - [x] Phase 1. Independent plan-step and model-turn limits, cumulative wall-time cancellation, durable tool dispatch, normalized model requests and usage, and V1/V2 benchmark resume aggregation. See the [implementation record](docs/plans/agent-engine-optimization.md#phase-1-实施记录).
+- [x] Phase 1 follow-up. V1/V2 stop on failed checkpoint restoration, flag sequence gaps and unlinked prior usage, and ignore torn writes beyond the resume cutoff. [Regression coverage](docs/development.md#engine-foundation-regression) includes both benchmark runners.
 - [ ] Phases 2–5. Follow the [migration sequence](docs/plans/agent-engine-optimization.md#迁移与回退) for context, shared budgets, Plan Mode and the default strategy change.
 
 ## Remaining verification
