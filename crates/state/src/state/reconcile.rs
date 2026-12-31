@@ -159,9 +159,22 @@ fn rebuild_history_from_trace(
     if !read.has_explicit_history() {
         return;
     }
+    let cutoff = read
+        .history_items
+        .iter()
+        .rev()
+        .find_map(|record| match &record.item {
+            HistoryItem::Compacted(item) => item.compacted_through_seq,
+            _ => None,
+        });
     let items: Vec<HistoryItem> = read
         .history_items
         .iter()
+        .filter(|record| {
+            cutoff.is_none_or(|seq| {
+                record.seq > seq && !matches!(record.item, HistoryItem::Compacted(_))
+            })
+        })
         .map(|record| record.item.clone())
         .collect();
     let projected = rove_core::history::history_to_messages(&items);
@@ -436,6 +449,22 @@ fn apply_event(state: &mut TaskState, event: &StreamEvent) -> bool {
             // `source_message_count` describe the run that compacted, and the
             // snapshot's own projection of them stays the write authority.
             if let Some(checkpoint) = state.checkpoint.as_mut() {
+                if let (Some(retain), Some(summary)) =
+                    (compacted.retained_history_messages, summary)
+                {
+                    checkpoint.summary = Some(summary.clone());
+                    checkpoint.history_pruned = true;
+                    if let Some(session) = &mut checkpoint.session {
+                        *session = session.suffix(retain);
+                    }
+                    checkpoint
+                        .preserved_tail
+                        .drain(..checkpoint.preserved_tail.len().saturating_sub(retain));
+                    state
+                        .history
+                        .drain(..state.history.len().saturating_sub(retain));
+                    advanced = true;
+                }
                 let mut replayed = checkpoint.compaction.clone();
                 replayed.inherit_session_breaker(compacted);
                 if replayed != checkpoint.compaction {
@@ -534,6 +563,7 @@ mod tests {
 
     fn checkpoint(last_event_seq: Option<u64>) -> PromptCheckpoint {
         PromptCheckpoint {
+            observed_files: Vec::new(),
             summary: None,
             preserved_tail: Vec::new(),
             session: None,

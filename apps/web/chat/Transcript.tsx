@@ -1753,17 +1753,19 @@ export function ApprovalCard({
   parentCallId?: string;
   tool: ToolCallView;
   busy: boolean;
-  onApproval: (tool: ToolCallView, decision: "approve" | "reject", rule?: ApprovalRuleChoice) => void;
+  onApproval: (tool: ToolCallView, decision: "approve" | "reject", rule?: ApprovalRuleChoice, feedback?: string) => void;
   onDetail?: (tool: ToolCallView, trigger: HTMLElement) => void;
 }) {
   const { t } = useCopy();
   const [scope, setScope] = useState<"once" | "session" | "project">("once");
   const [prefix, setPrefix] = useState("");
+  const [feedback, setFeedback] = useState("");
   const [prefixOnly, setPrefixOnly] = useState(false);
   useEffect(() => {
     setScope("once");
     setPrefix("");
     setPrefixOnly(false);
+    setFeedback("");
   }, [tool.id, tool.pendingApproval?.supports_rules]);
   const args = tool.pendingApproval?.args ?? tool.args;
   const path = args && typeof args === "object" && "path" in args && typeof args.path === "string"
@@ -1800,6 +1802,10 @@ export function ApprovalCard({
         {args !== undefined ? <pre tabIndex={0}>{formatValue(args)}</pre> : null}
       </div>
       <div className="approval-card__permissions">
+        <label className="field">
+          <span>{t("inspector.rejectFeedback")}</span>
+          <input value={feedback} disabled={busy} maxLength={1024} onChange={(event) => setFeedback(event.target.value)} />
+        </label>
         {tool.pendingApproval?.supports_rules ? (
           <label className="field">
             <span>{t("inspector.ruleScope")}</span>
@@ -1842,7 +1848,7 @@ export function ApprovalCard({
           type="button"
           className="danger"
           disabled={busy || !tool.pendingApproval}
-          onClick={() => onApproval(tool, "reject")}
+          onClick={() => feedback.trim() ? onApproval(tool, "reject", undefined, feedback.trim()) : onApproval(tool, "reject")}
         >
           <Cross2Icon />
           {t("chat.reject")}

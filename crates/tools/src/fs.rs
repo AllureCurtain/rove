@@ -81,6 +81,7 @@ impl Tool for FsReadTool {
             }),
             destructive: false,
             parallel_safe: true,
+            interactive: false,
             capability_id: Some("workspace.fs.read".to_string()),
             capability: None,
         }
@@ -208,6 +209,13 @@ impl Tool for FsReadTool {
         let content = std::str::from_utf8(bytes)
             .expect("range boundaries were checked")
             .to_string();
+        crate::file_reads::publish(
+            ctx,
+            &normalized_path,
+            &file.version,
+            file.bytes.len(),
+            std::iter::once(offset..end).collect(),
+        );
         if !explicit_v2 && !truncated && offset == 0 {
             return Ok(ToolOutput::text(content));
         }
@@ -282,6 +290,7 @@ impl Tool for FsWriteTool {
             }),
             destructive: true,
             parallel_safe: false,
+            interactive: false,
             capability_id: Some("workspace.fs.write".to_string()),
             capability: None,
         }
@@ -337,7 +346,18 @@ impl Tool for FsWriteTool {
                 reason: "observation_id and version must be supplied together".to_string(),
             });
         }
-        if mode == "overwrite"
+        let normalized_path = normalize_tool_path(raw_path)?;
+        if let Some(state) = ctx.extension::<crate::file_reads::FileReadState>()
+            && existing_kind.is_some()
+        {
+            let current = services
+                .environment
+                .filesystem()
+                .read_versioned(raw_path, MAX_VERSIONED_FILE_BYTES)
+                .await
+                .map_err(map_environment_error)?;
+            state.ranges(&normalized_path, &current.version)?;
+        } else if mode == "overwrite"
             && existing_kind.is_some()
             && observation_id.is_none()
             && ctx
@@ -357,7 +377,7 @@ impl Tool for FsWriteTool {
                 .map_err(map_environment_error)?;
             require_file_observation(services, raw_path, observation_id, version, &current).await?;
         }
-        let mutation = if mode == "create" {
+        let mutation = if mode == "create" || existing_kind.is_none() {
             services
                 .environment
                 .filesystem()
@@ -371,7 +391,6 @@ impl Tool for FsWriteTool {
                 .await
         }
         .map_err(map_environment_error)?;
-        let normalized_path = normalize_tool_path(raw_path)?;
         let operation = match mutation.operation {
             FileMutationOperation::Create => ToolMutationOperation::Create,
             FileMutationOperation::Update => ToolMutationOperation::Update,
@@ -385,6 +404,13 @@ impl Tool for FsWriteTool {
             use sha2::{Digest, Sha256};
             format!("sha256:{:x}", Sha256::digest(content.as_bytes()))
         };
+        crate::file_reads::publish(
+            ctx,
+            &normalized_path,
+            &new_version,
+            content.len(),
+            std::iter::once(0..content.len()).collect(),
+        );
         Ok(ToolOutput {
             content: serde_json::json!({
                 "path": normalized_path.clone(),

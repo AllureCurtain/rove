@@ -48,7 +48,7 @@ impl Turn {
         match event {
             StreamEvent::RunStarted { user_message, .. } => self.push(Role::User, user_message),
             StreamEvent::MessageClaimedSuccessor { id }
-            | StreamEvent::MessageAppliedCurrentRun { id } => self.claimed.push(id),
+            | StreamEvent::MessageAppliedCurrentRun { id, .. } => self.claimed.push(id),
             StreamEvent::PlanApprovalResolved {
                 approved_policy, ..
             } => {
@@ -343,6 +343,7 @@ impl Conversation {
                 approval_id: id, ..
             }
             | StreamEvent::ToolCallCompleted { call_id: id, .. }
+            | StreamEvent::ToolCallSkipped { call_id: id, .. }
             | StreamEvent::ToolCallFailed { call_id: id, .. } => {
                 self.gate.as_ref().is_some_and(|gate| gate.id == *id)
                     || self

@@ -950,6 +950,7 @@ const enUS: CopyDictionary = {
     approvalUnavailable: "This request is no longer pending in the current run. This does not confirm approval by this window or tool success.",
     panelWidth: "Panel width (Left/Right arrows, Home/End)",
     panelWidthValue: "Panel width {{width}} pixels",
+    rejectFeedback: "Reason for rejecting (optional)",
     ruleScope: "Permission scope",
     scopeOnce: "Once",
     scopeSession: "Allow this tool for this session",

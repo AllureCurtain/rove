@@ -268,6 +268,7 @@ mod tests {
             }),
             destructive: false,
             parallel_safe: true,
+            interactive: false,
             capability_id: Some(capability_id.to_string()),
             capability: None,
         }

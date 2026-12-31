@@ -54,6 +54,7 @@ impl Tool for SessionSearchTool {
                 }, "required":["query"],"additionalProperties":false
             }),
             destructive: false, parallel_safe: true,
+            interactive: false,
             capability_id: Some("memory.session.search".into()), capability: None,
         }
     }
@@ -83,6 +84,7 @@ impl Tool for SessionReadTool {
                 }, "required":["source_ref"],"additionalProperties":false
             }),
             destructive: false, parallel_safe: true,
+            interactive: false,
             capability_id: Some("memory.session.read".into()), capability: None,
         }
     }

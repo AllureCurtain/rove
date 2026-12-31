@@ -865,7 +865,7 @@ impl MessageRepository for SqliteMessageRepository {
                 Some("current_run"),
                 None,
             ),
-            StreamEvent::MessageAppliedCurrentRun { id } => (
+            StreamEvent::MessageAppliedCurrentRun { id, .. } => (
                 id,
                 &["intervention_requested"][..],
                 "applied_current_run",

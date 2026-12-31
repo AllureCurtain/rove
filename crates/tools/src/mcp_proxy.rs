@@ -1430,6 +1430,7 @@ fn tool_infos_from_catalog(snapshot: &McpCatalogSnapshot) -> Vec<McpToolInfo> {
                 // remains conservative even when a server claims read-only.
                 destructive: true,
                 parallel_safe: false,
+                interactive: false,
                 capability_id: Some(entry.capability_id.clone()),
                 capability: None,
             },

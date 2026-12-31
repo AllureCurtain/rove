@@ -1433,7 +1433,7 @@ export function useSessionContinuity({
   }, [dispatch]);
 
   const approve = useCallback(
-    async (tool: ToolCallView, decision: "approve" | "reject", rule?: ApprovalRuleChoice) => {
+    async (tool: ToolCallView, decision: "approve" | "reject", rule?: ApprovalRuleChoice, feedback?: string) => {
       const { activeSession: session, runState: state } = approvalContextRef.current;
       const controller = controllerRef.current;
       const currentTool = state.tools.find((item) => item === tool);
@@ -1454,7 +1454,7 @@ export function useSessionContinuity({
           current.runState.activeRunId === state.activeRunId;
       };
       try {
-        await controller.approve(state.activeJobId, tool.id, decision, state.activeRunId, rule);
+        await controller.approve(state.activeJobId, tool.id, decision, state.activeRunId, rule, feedback);
         if (isCurrent()) void refreshStatusesRef.current();
       } catch (error) {
         if (isCurrent() && !isRunControllerInactive(error)) {

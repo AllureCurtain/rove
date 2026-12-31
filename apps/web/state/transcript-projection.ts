@@ -201,6 +201,8 @@ export function toWorkbenchStreamEvent(event: ProductStreamEvent): StreamEvent {
           envelope: event.result.envelope,
         },
       };
+    case "tool_call_skipped":
+      return event;
     case "tool_call_failed":
       return {
         type: event.type,

@@ -17,8 +17,10 @@ Updated: 2026-12-31
 - [x] Phase 1. Independent plan-step and model-turn limits, cumulative wall-time cancellation, durable tool dispatch, normalized model requests and usage, and V1/V2 benchmark resume aggregation. See the [implementation record](docs/plans/agent-engine-optimization.md#phase-1-实施记录).
 - [x] Phase 1 follow-up. V1/V2 stop on failed checkpoint restoration, flag sequence gaps and unlinked prior usage, and ignore torn writes beyond the resume cutoff. [Regression coverage](docs/development.md#engine-foundation-regression) includes both benchmark runners.
 - [x] Phase 2 provider routing. Carry a session anchor through direct, planned, delegated and compaction calls. Cover cache controls and opt-in gateway affinity with local protocol fixtures.
-- [ ] Phase 2. Stabilize context prefixes, calibrate context pressure, retain recent transactions and improve tool dispatch and file observations.
-- [ ] Phases 3–5. Follow the [migration sequence](docs/plans/agent-engine-optimization.md#迁移与回退) for shared budgets, Plan Mode and the default strategy change.
+- [x] Phase 2. Stabilize context prefixes, calibrate context pressure, retain recent transactions and improve tool dispatch and file observations.
+- [ ] Phase 3. Share run budgets, enforce convergence and record delivery evidence.
+- [ ] Phase 4. Integrate interactive Plan Mode and recover pending reviews.
+- [ ] Phase 5. Switch new runs to the shared loop after validating persisted legacy routing.
 
 ## Remaining verification
 

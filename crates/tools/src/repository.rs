@@ -33,6 +33,7 @@ impl Tool for RepositoryMapTool {
             parameters: serde_json::json!({"type":"object","properties":{},"additionalProperties":false}),
             destructive: false,
             parallel_safe: true,
+            interactive: false,
             capability_id: Some("workspace.repository.map".to_string()),
             capability: None,
         }

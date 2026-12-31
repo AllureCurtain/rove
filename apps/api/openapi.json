@@ -3641,6 +3641,36 @@
         ],
         "type": "object"
       },
+      "FileObservationFact": {
+        "properties": {
+          "byte_end": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "byte_start": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "total_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "version",
+          "byte_start",
+          "byte_end",
+          "total_bytes"
+        ],
+        "type": "object"
+      },
       "FinalOutcomeStatus": {
         "description": "User-visible terminal classification. This is deliberately separate from\nprocess-level `RunStatus` and compatibility `TerminationReason`.",
         "enum": [
@@ -11854,6 +11884,14 @@
               "null"
             ]
           },
+          "retained_history_messages": {
+            "description": "Size of the live suffix at the instant this prefix was summarized.",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "source_message_count": {
             "minimum": 0,
             "type": "integer"
@@ -13681,6 +13719,54 @@
             "type": "object"
           },
           {
+            "description": "The executor never received this request.",
+            "properties": {
+              "call_id": {
+                "format": "ulid",
+                "type": "string"
+              },
+              "hook": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CommandHookInvocation"
+                  }
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/components/schemas/ToolSkipStatus"
+              },
+              "tool_use_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "enum": [
+                  "tool_call_skipped"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "call_id",
+              "name",
+              "reason",
+              "status",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
             "description": "A tool payload became a durable artifact.\n\nCarries only the reference. The payload never travels on the event\nstream, so a large artifact cannot bloat a trace or an SSE frame.",
             "properties": {
               "artifact": {
@@ -14251,6 +14337,12 @@
           {
             "description": "A previously accepted steer has been incorporated into a model request\nwhose stream has been successfully polled. This is deliberately\ndistinct from acceptance: a cancellation, token limit, or runtime\nfailure can still intervene after the safe point and before a model\nturn begins.",
             "properties": {
+              "content_blocks": {
+                "items": {
+                  "$ref": "#/components/schemas/ContentBlock"
+                },
+                "type": "array"
+              },
               "id": {
                 "type": "string"
               },
@@ -14400,6 +14492,12 @@
           {
             "description": "Harness included the intervention in a successfully-polled model turn.",
             "properties": {
+              "content_blocks": {
+                "items": {
+                  "$ref": "#/components/schemas/ContentBlock"
+                },
+                "type": "array"
+              },
               "id": {
                 "type": "string"
               },
@@ -14531,6 +14629,12 @@
           "decision": {
             "example": "approve",
             "type": "string"
+          },
+          "feedback": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "rule": {
             "oneOf": [
@@ -15589,6 +15693,12 @@
               "null"
             ]
           },
+          "observed_files": {
+            "items": {
+              "$ref": "#/components/schemas/FileObservationFact"
+            },
+            "type": "array"
+          },
           "read_only": {
             "type": "boolean"
           },
@@ -15854,6 +15964,15 @@
         "enum": [
           "low",
           "high"
+        ],
+        "type": "string"
+      },
+      "ToolSkipStatus": {
+        "description": "A request closed before dispatch, with its original provider identity.",
+        "enum": [
+          "skipped",
+          "rejected",
+          "blocked"
         ],
         "type": "string"
       },

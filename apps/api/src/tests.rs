@@ -1330,6 +1330,7 @@ async fn submit_approval_conflicts_when_responder_was_dropped() {
         State(state),
         Path((record.job_id, call_id)),
         Ok(Json(SubmitApprovalRequest {
+            feedback: None,
             rule: None,
             decision: ApprovalDecision::Approve,
         })),
@@ -1383,6 +1384,7 @@ async fn scoped_approval_does_not_persist_when_cancelled_during_sqlite_decision(
             State(state),
             Path((job_id, call_id)),
             Ok(Json(SubmitApprovalRequest {
+                feedback: None,
                 decision: ApprovalDecision::Approve,
                 rule: Some(ApprovalRuleChoice {
                     scope: ApprovalRuleScope::Project,

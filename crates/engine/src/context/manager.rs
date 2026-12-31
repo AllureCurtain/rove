@@ -1,4 +1,5 @@
-use std::collections::{HashMap, HashSet};
+use super::window::TurnWindow;
+use std::collections::HashSet;
 use std::ops::Range;
 
 use rove_foundation::prompt_metadata::{
@@ -20,15 +21,6 @@ pub use rove_foundation::prompt_metadata::{estimate_message_tokens, estimate_mes
 pub struct ContextManager {
     system_prompt: String,
     history_limit: HistoryLimit,
-}
-
-struct HistoryBuildInputs<'a> {
-    user_message: &'a str,
-    working_memory: &'a [Message],
-    compact_summary: Option<&'a str>,
-    history: &'a [Message],
-    required_history: &'a [Message],
-    stable_prefix_hash: &'a str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,152 +172,106 @@ impl ContextManager {
         history: &[Message],
         required_history: &[Message],
     ) -> ContextBuild {
+        let window = TurnWindow::new(history.len(), &[]);
+        self.build_turn(
+            &window,
+            Message::user(user_message),
+            working_memory,
+            compact_summary,
+            history,
+            required_history,
+        )
+    }
+
+    /// Insert the task once, between inherited history and this task's turns.
+    /// A window cursor only advances after a successful compaction.
+    pub(crate) fn build_turn(
+        &self,
+        window: &TurnWindow,
+        goal: Message,
+        working_memory: &[Message],
+        compact_summary: Option<&str>,
+        history: &[Message],
+        required_history: &[Message],
+    ) -> ContextBuild {
         let stable_prefix_hash = self.stable_prefix_hash(working_memory, compact_summary);
-        match self.history_limit {
-            HistoryLimit::MessageCount(max_history) => self.build_by_message_count(
-                &HistoryBuildInputs {
-                    user_message,
-                    working_memory,
-                    compact_summary,
-                    history,
-                    required_history,
-                    stable_prefix_hash: &stable_prefix_hash,
-                },
-                max_history,
-            ),
-            HistoryLimit::TokenBudget(budget) => self.build_by_token_budget(
-                &HistoryBuildInputs {
-                    user_message,
-                    working_memory,
-                    compact_summary,
-                    history,
-                    required_history,
-                    stable_prefix_hash: &stable_prefix_hash,
-                },
-                budget,
-            ),
-        }
-    }
-
-    fn build_by_message_count(
-        &self,
-        input: &HistoryBuildInputs<'_>,
-        max_history: usize,
-    ) -> ContextBuild {
-        let mut messages = Vec::new();
-
-        messages.push(Message::system(self.system_prompt.clone()));
-        messages.extend_from_slice(input.working_memory);
-        if let Some(summary) = input.compact_summary {
-            messages.push(compact_summary_message(summary));
-        }
-
-        let mut start = input.history.len();
-        let mut included_history_messages = input.required_history.len();
-        let selectable_limit = max_history.saturating_sub(input.required_history.len());
-        for unit in replay_safe_history_suffix_units(input.history).iter().rev() {
-            let unit_messages = unit.end - unit.start;
-            if included_history_messages.saturating_sub(input.required_history.len())
-                + unit_messages
-                > selectable_limit
-            {
-                break;
-            }
-            included_history_messages += unit_messages;
-            start = unit.start;
-        }
-        let mut retained_history = input.history[start..].to_vec();
-        retained_history.extend_from_slice(input.required_history);
-        let protected_start = retained_history
-            .len()
-            .saturating_sub(input.required_history.len());
-        messages.extend(project_history_results(&retained_history, protected_start));
-        messages.push(Message::user(input.user_message));
-
-        let token_estimate = estimate_messages_tokens(&messages);
-        let metadata = self.build_metadata(
-            &messages,
-            token_estimate,
-            included_history_messages,
-            start,
-            input.stable_prefix_hash,
-        );
-        ContextBuild {
-            messages,
-            token_estimate,
-            included_history_messages,
-            dropped_history_messages: start,
-            over_hard_limit: false,
-            auto_compaction_needed: start > 0,
-            metadata,
-        }
-    }
-
-    fn build_by_token_budget(
-        &self,
-        input: &HistoryBuildInputs<'_>,
-        budget: ContextBudget,
-    ) -> ContextBuild {
-        let current_user = Message::user(input.user_message);
-        let mut prefix = Vec::new();
-        prefix.push(Message::system(self.system_prompt.clone()));
-        prefix.extend_from_slice(input.working_memory);
-        if let Some(summary) = input.compact_summary {
+        let history = &history[window.compacted.min(history.len())..];
+        let mut prefix = vec![Message::system(self.system_prompt.clone())];
+        prefix.extend_from_slice(working_memory);
+        if let Some(summary) = compact_summary {
             prefix.push(compact_summary_message(summary));
         }
-        let required_tokens = estimate_messages_tokens(&prefix)
-            + estimate_messages_tokens(input.required_history)
-            + estimate_message_tokens(&current_user);
-        let target_limit = prompt_target_limit(budget, required_tokens);
-
-        let mut start = input.history.len();
-        let mut selected_tokens = 0;
-        let mut included_history_messages = input.required_history.len();
-        for unit in replay_safe_history_suffix_units(input.history).iter().rev() {
-            let unit_tokens = estimate_messages_tokens(&input.history[unit.clone()]);
-            if required_tokens + selected_tokens + unit_tokens > target_limit {
-                break;
+        let units = replay_safe_history_suffix_units(history);
+        let mut start = units.first().map_or(history.len(), |unit| unit.start);
+        let assemble = |start: usize| {
+            let split = window
+                .goal_position
+                .saturating_sub(window.compacted)
+                .clamp(start, history.len());
+            let mut messages = prefix.clone();
+            messages.extend_from_slice(&history[start..split]);
+            messages.push(goal.clone());
+            messages.extend_from_slice(&history[split..]);
+            messages.extend_from_slice(required_history);
+            messages
+        };
+        let mut messages = assemble(start);
+        let mut estimate = window.estimate(&messages);
+        let mut over_hard_limit = false;
+        let mut pressure = false;
+        match self.history_limit {
+            HistoryLimit::MessageCount(max_history) => {
+                let limit = max_history.saturating_sub(required_history.len());
+                if history.len() - start > limit {
+                    start = units
+                        .iter()
+                        .find(|unit| history.len() - unit.start <= limit)
+                        .map_or(history.len(), |unit| unit.start);
+                    messages = assemble(start);
+                    estimate = window.estimate(&messages);
+                }
             }
-            selected_tokens += unit_tokens;
-            included_history_messages += unit.end - unit.start;
-            start = unit.start;
+            HistoryLimit::TokenBudget(budget) => {
+                let soft = budget
+                    .soft_limit_tokens
+                    .saturating_sub(budget.reserved_tokens);
+                let hard = budget
+                    .hard_limit_tokens
+                    .saturating_sub(budget.reserved_tokens);
+                pressure = estimate >= soft;
+                if estimate > soft.min(hard) {
+                    let required = window.estimate(&assemble(history.len()));
+                    let target = prompt_target_limit(budget, required);
+                    let mut available = target.saturating_sub(required);
+                    // Leave room for subsequent turns following a large compaction.
+                    if available > 4096 {
+                        available = available * 3 / 4;
+                    }
+                    start = history.len();
+                    for unit in units.iter().rev() {
+                        let cost = estimate_messages_tokens(&history[unit.clone()]);
+                        if cost > available {
+                            break;
+                        }
+                        available -= cost;
+                        start = unit.start;
+                    }
+                    messages = assemble(start);
+                    estimate = window.estimate(&messages);
+                }
+                over_hard_limit = estimate > hard;
+            }
         }
-
-        let mut messages = prefix;
-        let mut retained_history = input.history[start..].to_vec();
-        retained_history.extend_from_slice(input.required_history);
-        let protected_start = retained_history
-            .len()
-            .saturating_sub(input.required_history.len());
-        messages.extend(project_history_results(&retained_history, protected_start));
-        messages.push(current_user);
-
-        let token_estimate = estimate_messages_tokens(&messages);
-        let over_hard_limit = token_estimate
-            > budget
-                .hard_limit_tokens
-                .saturating_sub(budget.reserved_tokens);
-        let auto_compaction_needed = token_estimate
-            >= budget
-                .soft_limit_tokens
-                .saturating_sub(budget.reserved_tokens)
-            || start > 0;
-
-        let dropped_history_messages = start;
-        let metadata = self.build_metadata(
-            &messages,
-            token_estimate,
-            included_history_messages,
-            dropped_history_messages,
-            input.stable_prefix_hash,
-        );
+        let included = history.len() - start + required_history.len();
+        let metadata =
+            self.build_metadata(&messages, estimate, included, start, &stable_prefix_hash);
         ContextBuild {
             messages,
-            token_estimate,
-            included_history_messages,
-            dropped_history_messages,
+            token_estimate: estimate,
+            included_history_messages: included,
+            dropped_history_messages: start,
             over_hard_limit,
-            auto_compaction_needed,
+            auto_compaction_needed: pressure || start > 0,
             metadata,
         }
     }
@@ -337,6 +283,17 @@ impl ContextManager {
     }
 
     /// Get the system prompt.
+    pub(crate) fn soft_limit(&self) -> Option<usize> {
+        match self.history_limit {
+            HistoryLimit::TokenBudget(budget) => Some(
+                budget
+                    .soft_limit_tokens
+                    .saturating_sub(budget.reserved_tokens),
+            ),
+            HistoryLimit::MessageCount(_) => None,
+        }
+    }
+
     pub fn system_prompt(&self) -> &str {
         &self.system_prompt
     }
@@ -409,71 +366,7 @@ impl ContextManager {
     }
 }
 
-/// Keep the most recent occurrence of each retained artifact inline. Older
-/// duplicate payloads become deterministic references. This only transforms
-/// the provider working set; canonical Session/trace/artifact bytes remain
-/// unchanged and the current round is always available to the model.
-fn project_history_results(history: &[Message], protected_start: usize) -> Vec<Message> {
-    let mut latest = HashMap::<String, usize>::new();
-    for (index, message) in history.iter().enumerate() {
-        if message.role != Role::Tool {
-            continue;
-        }
-        for block in &message.content_blocks {
-            if let rove_models::ContentBlock::RichReference {
-                kind, reference, ..
-            } = block
-                && kind == "tool_artifact"
-            {
-                latest.insert(reference.clone(), index);
-            }
-        }
-    }
-    let current_round_start = history
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(index, message)| {
-            (message.role == Role::Assistant && !message.tool_calls.is_empty()).then_some(index)
-        });
-    history.iter().enumerate().map(|(index, message)| {
-            let Some((reference, title, mime_type)) = message.content_blocks.iter().find_map(|block| {
-                if let rove_models::ContentBlock::RichReference {
-                    kind,
-                    reference,
-                    title,
-                    mime_type,
-                } = block
-                    && kind == "tool_artifact"
-                {
-                    return Some((reference, title, mime_type));
-                }
-                None
-            }) else {
-                return message.clone();
-            };
-            let in_current_round = current_round_start.is_some_and(|round_start| index > round_start);
-            let is_latest = latest.get(reference).is_some_and(|latest_index| *latest_index == index);
-            if index >= protected_start || in_current_round || is_latest {
-                return message.clone();
-            }
-            let mut projected = message.clone();
-            projected.content = format!(
-                "[tool result reference] artifact {reference}; {}. Full retained content can be resolved through the canonical artifact authority.",
-                title.as_deref().unwrap_or("content-addressed result")
-            );
-            projected.content_blocks = vec![rove_models::ContentBlock::RichReference {
-                kind: "tool_artifact".to_string(),
-                reference: reference.clone(),
-                mime_type: mime_type.clone(),
-                title: title.clone(),
-            }];
-            projected
-        })
-        .collect()
-}
-
-fn replay_safe_history_suffix_units(history: &[Message]) -> Vec<Range<usize>> {
+pub(crate) fn replay_safe_history_suffix_units(history: &[Message]) -> Vec<Range<usize>> {
     let mut units = Vec::new();
     let mut index = 0;
 
@@ -533,7 +426,7 @@ pub fn session_summary_message(summary: &str) -> Message {
 }
 
 pub fn compact_summary_message(summary: &str) -> Message {
-    Message::system(format!("Compact summary: {summary}"))
+    Message::user(format!("Compact summary: {summary}"))
 }
 
 pub fn durable_memory_message(index: &str) -> Message {
@@ -811,7 +704,7 @@ mod tests {
     }
 
     #[test]
-    fn older_duplicate_artifact_becomes_reference_while_latest_result_stays_inline() {
+    fn duplicate_artifacts_preserve_the_existing_prefix_without_pressure() {
         let mut history = artifact_result(
             "call-a",
             "full old payload",
@@ -830,9 +723,9 @@ mod tests {
             .filter(|message| message.role == Role::Tool)
             .collect::<Vec<_>>();
         assert_eq!(tools.len(), 2);
-        assert!(tools[0].content.starts_with("[tool result reference]"));
+        assert_eq!(tools[0].content, "full old payload");
         assert_eq!(tools[1].content, "full current payload");
-        assert_eq!(context.metadata.referenced_tool_results, 1);
+        assert_eq!(context.metadata.referenced_tool_results, 0);
         assert_eq!(
             context.metadata.total_bytes,
             context.messages.iter().map(message_bytes).sum::<usize>()

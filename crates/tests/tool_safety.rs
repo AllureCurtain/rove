@@ -170,6 +170,7 @@ impl Tool for NestedFixtureTool {
             }),
             destructive: false,
             parallel_safe: false,
+            interactive: false,
             capability_id: None,
             capability: None,
         }
@@ -845,6 +846,7 @@ impl Tool for ComposedSchemaTool {
             }),
             destructive: false,
             parallel_safe: false,
+            interactive: false,
             capability_id: None,
             capability: None,
         }

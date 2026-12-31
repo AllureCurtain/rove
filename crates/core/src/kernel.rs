@@ -172,6 +172,15 @@ pub trait AgentKernelHost: Send {
     ) -> BoxFuture<'a, KernelHook<(), Self::Event, Self::Stop>>;
 
     /// Reserve the upper bound of tool invocations, including host-owned hooks.
+    fn skipped_tool_event(_call: &ToolCallAction, _reason: &str) -> Option<Self::Event> {
+        None
+    }
+
+    /// Hosts with a dispatch fence count only events that crossed it.
+    fn tool_dispatch(_event: &Self::Event) -> Option<bool> {
+        None
+    }
+
     fn tool_call_cost(&self, action: &KernelToolAction) -> u32 {
         action.call_count()
     }
@@ -439,27 +448,49 @@ where
                 Action::ToolBatch { calls } => KernelToolAction::Batch(calls),
             };
 
+            if turn.stop_reason == rove_models::StopReason::MaxTokens {
+                let reason = "Tool request truncated at the output limit. Reissue complete calls in smaller batches.";
+                let (events, history) = skipped_tools::<H>(&tool_action, &turn, reason);
+                state.history.extend(history);
+                for event in events { yield KernelItem::Event(event); }
+                if limits.max_repairs.is_some_and(|limit| state.repairs >= limit) {
+                    yield finished_item(&mut host, state, KernelTermination::RepairLimit);
+                    return;
+                }
+                state.repairs = state.repairs.saturating_add(1);
+                continue;
+            }
             let call_count = host.tool_call_cost(&tool_action).max(tool_action.call_count());
             if limits
                 .max_tool_calls
                 .is_some_and(|limit| state.tool_calls.saturating_add(call_count) > limit)
             {
+                let (events, history) = skipped_tools::<H>(&tool_action, &turn, "Tool call limit reached");
+                state.history.extend(history);
+                for event in events { yield KernelItem::Event(event); }
                 yield finished_item(&mut host, state, KernelTermination::ToolCallLimit);
                 return;
             }
             // Reserve an entire batch before dispatch so a limit can never
             // leave half of a model-requested batch executed.
             if host.shared_tool_budget().is_some_and(|budget| !budget.try_reserve(call_count)) {
+                let (events, history) = skipped_tools::<H>(&tool_action, &turn, "Shared tool call limit reached");
+                state.history.extend(history);
+                for event in events { yield KernelItem::Event(event); }
                 yield finished_item(&mut host, state, KernelTermination::ToolCallLimit);
                 return;
             }
             state.tool_calls = state.tool_calls.saturating_add(call_count);
 
+            let mut dispatched = None;
             let outcome = {
                 let mut tool_stream = host.tool_turn(tool_action, cancel_token.clone());
                 loop {
                     match tool_stream.next().await {
                         Some(KernelToolTurnItem::Event(event)) => {
+                            if let Some(started) = H::tool_dispatch(&event) {
+                                *dispatched.get_or_insert(0u32) += u32::from(started);
+                            }
                             // Approval and input events must be forwarded while
                             // execution is waiting so an interface can resolve
                             // the corresponding live channel.
@@ -488,6 +519,11 @@ where
                 }
             };
 
+            if let Some(count) = dispatched {
+                let unused = call_count.saturating_sub(count);
+                state.tool_calls = state.tool_calls.saturating_sub(unused);
+                if let Some(budget) = host.shared_tool_budget() { budget.release_unexecuted(unused); }
+            }
             state
                 .history
                 .extend(host.tool_history(&turn.full_response, &outcome));
@@ -524,6 +560,33 @@ where
             }
         }
     })
+}
+
+fn skipped_tools<H: AgentKernelHost>(
+    action: &KernelToolAction,
+    turn: &ModelTurn,
+    reason: &str,
+) -> (Vec<H::Event>, Vec<Message>) {
+    let calls = match action {
+        KernelToolAction::Call(call) => std::slice::from_ref(call),
+        KernelToolAction::Batch(calls) => calls.as_slice(),
+    };
+    let mut history = vec![Message::assistant_with_tool_calls(
+        turn.full_response.clone(),
+        turn.tool_calls.clone(),
+    )];
+    let mut events = Vec::new();
+    for call in calls {
+        events.extend(H::skipped_tool_event(call, reason));
+        history.push(Message::tool_with_status(
+            format!("Error: {reason}"),
+            call.tool_use_id.clone(),
+            rove_models::InternalCallId::new(call.call_id.to_string()).ok(),
+            Some(call.name.clone()),
+            rove_models::ToolResultStatus::Error,
+        ));
+    }
+    (events, history)
 }
 
 fn finished_item<H: AgentKernelHost>(

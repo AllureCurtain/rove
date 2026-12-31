@@ -557,6 +557,7 @@ mod tests {
                 }),
                 destructive: false,
                 parallel_safe: self.parallel_safe,
+                interactive: false,
                 capability_id: None,
                 capability: None,
             }
@@ -620,6 +621,7 @@ mod tests {
                 }),
                 destructive: false,
                 parallel_safe: true,
+                interactive: false,
                 capability_id: None,
                 capability: None,
             }

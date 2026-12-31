@@ -216,7 +216,7 @@ pub fn run_model_turn<'a>(
         );
         if assistant_turn.tool_calls.is_empty() {
             assistant_turn.tool_calls = canonical_calls_from_compatibility_action(&action);
-            if !assistant_turn.tool_calls.is_empty() {
+            if !assistant_turn.tool_calls.is_empty() && assistant_turn.stop_reason != StopReason::MaxTokens {
                 assistant_turn.stop_reason = StopReason::ToolUse;
             }
         }

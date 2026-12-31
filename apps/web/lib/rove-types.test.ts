@@ -221,6 +221,14 @@ const streamEventFixtures: StreamEvent[] = [
     },
   },
   {
+    type: "tool_call_skipped",
+    call_id: "call-2",
+    tool_use_id: "wire-2",
+    name: "edit_file",
+    status: "rejected",
+    reason: "Keep the public fields",
+  },
+  {
     type: "tool_artifact_stored",
     call_id: "call-1",
     artifact: {

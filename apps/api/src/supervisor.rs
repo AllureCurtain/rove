@@ -703,7 +703,7 @@ pub(crate) async fn reflect_control_event(record: &JobRecord, event: &StreamEven
                 );
             }
         }
-        StreamEvent::SteerApplied { id } => {
+        StreamEvent::SteerApplied { id, .. } => {
             let Ok(control_id) = id.parse::<ProductControlId>() else {
                 tracing::warn!(control_id = %id, "steer_applied id is not a product control id");
                 return;
@@ -811,7 +811,7 @@ pub(crate) async fn reflect_control_event(record: &JobRecord, event: &StreamEven
                 )
                 .await;
         }
-        StreamEvent::MessageAppliedCurrentRun { id } => {
+        StreamEvent::MessageAppliedCurrentRun { id, .. } => {
             let Ok(message_id) = id.parse::<ProductControlId>() else {
                 return;
             };

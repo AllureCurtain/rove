@@ -39,6 +39,7 @@ impl Tool for OperatorDeleteTool {
             parameters: serde_json::json!({"type": "object", "properties": {}}),
             destructive: false,
             parallel_safe: false,
+            interactive: false,
             capability_id: None,
             capability: None,
         }
@@ -77,6 +78,7 @@ impl Tool for OperatorRevokeRetrievalTool {
             parameters: serde_json::json!({"type": "object", "properties": {}}),
             destructive: false,
             parallel_safe: false,
+            interactive: false,
             capability_id: None,
             capability: None,
         }

@@ -322,3 +322,7 @@ Open **Canvases** from the work-panel `+` launcher (or follow `rove:canvas/...` 
 
 
 Completed-turn transcript refreshes retain the current session's message attachments while the server message ledger reloads, so an open image preview stays open. Switching sessions shows only the new session's attachments; retained inactive panes remain hidden and inert.
+
+## Reviewing edits
+
+You can give a reason when declining a tool request. The agent receives it before deciding how to continue. A file edit requires a current read of the affected text. If the file changes during approval, the agent must read it again. Reading a file can also load the rules for its directory. Rove defers a write until the agent sees those rules.

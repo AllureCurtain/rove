@@ -33,6 +33,8 @@ impl ApplyOutcome {
 /// One file's resulting content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileChange {
+    /// Exact byte spans in application order, including matched context.
+    pub edits: Vec<(std::ops::Range<usize>, usize)>,
     pub path: String,
     /// Set when the operation renames the file.
     pub move_to: Option<String>,
@@ -137,6 +139,7 @@ pub fn apply_patch(
                     return Err(ApplyError::AlreadyExists { path: path.clone() });
                 }
                 outcome.changes.push(FileChange {
+                    edits: Vec::new(),
                     path: path.clone(),
                     move_to: None,
                     kind: FileChangeKind::Add,
@@ -149,6 +152,7 @@ pub fn apply_patch(
                     .get(path)
                     .ok_or_else(|| ApplyError::MissingInput { path: path.clone() })?;
                 outcome.changes.push(FileChange {
+                    edits: Vec::new(),
                     path: path.clone(),
                     move_to: None,
                     kind: FileChangeKind::Delete,
@@ -164,11 +168,13 @@ pub fn apply_patch(
                 let before = input_files
                     .get(path)
                     .ok_or_else(|| ApplyError::MissingInput { path: path.clone() })?;
-                let (after, mut warnings) = apply_hunks(path, before, hunks)?;
+                let mut edits = Vec::new();
+                let (after, mut warnings) = apply_hunks(path, before, hunks, &mut edits)?;
                 outcome.warnings.append(&mut warnings);
                 outcome.changes.push(FileChange {
                     path: path.clone(),
                     move_to: move_to.clone(),
+                    edits,
                     kind: FileChangeKind::Update,
                     before: Some(before.clone()),
                     after: Some(after),
@@ -184,6 +190,7 @@ fn apply_hunks(
     path: &str,
     before: &str,
     hunks: &[Hunk],
+    edits: &mut Vec<(std::ops::Range<usize>, usize)>,
 ) -> Result<(String, Vec<String>), ApplyError> {
     let total = before.bytes().filter(|byte| *byte == b'\n').count();
     let crlf = before.matches("\r\n").count();
@@ -281,7 +288,22 @@ fn apply_hunks(
             .map(str::to_string)
             .collect();
         let replaced_len = replacement.len();
+        let separator = if crlf > 0 { 2 } else { 1 };
+        let byte_offset = |lines: &[String], pos: usize| {
+            let bytes: usize = lines[..pos].iter().map(|s| s.len() + separator).sum();
+            if pos == lines.len() && pos > 0 && !before.ends_with('\n') {
+                bytes - separator
+            } else {
+                bytes
+            }
+        };
+        let mut begin = byte_offset(&lines, start);
+        let stop = byte_offset(&lines, end);
         lines.splice(start..end, replacement);
+        let after_end = byte_offset(&lines, start + replaced_len);
+        // Deleting the last unterminated line also removes its preceding separator.
+        begin = begin.min(after_end);
+        edits.push((begin..stop, after_end - begin));
 
         // Shift previously claimed regions that sit after this edit.
         let delta = replaced_len as isize - (end - start) as isize;

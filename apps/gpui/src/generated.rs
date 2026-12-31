@@ -188,6 +188,21 @@ pub enum StreamEvent {
         #[serde(default, deserialize_with = "present")]
         r#metadata: Option<ToolExecutionMetadata>,
     },
+    #[serde(rename = "tool_call_skipped")]
+    ToolCallSkipped {
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        r#call_id: String,
+        #[serde(default, deserialize_with = "present")]
+        r#hook: Option<Option<CommandHookInvocation>>,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        r#name: String,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        r#reason: String,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        r#status: ToolSkipStatus,
+        #[serde(default, deserialize_with = "present")]
+        r#tool_use_id: Option<Option<String>>,
+    },
     #[serde(rename = "tool_artifact_stored")]
     ToolArtifactStored {
         #[serde(deserialize_with = "Deserialize::deserialize")]
@@ -355,6 +370,8 @@ pub enum StreamEvent {
     },
     #[serde(rename = "steer_applied")]
     SteerApplied {
+        #[serde(default, deserialize_with = "present")]
+        r#content_blocks: Option<Vec<ContentBlock>>,
         #[serde(deserialize_with = "Deserialize::deserialize")]
         r#id: String,
     },
@@ -398,6 +415,8 @@ pub enum StreamEvent {
     },
     #[serde(rename = "message_applied_current_run")]
     MessageAppliedCurrentRun {
+        #[serde(default, deserialize_with = "present")]
+        r#content_blocks: Option<Vec<ContentBlock>>,
         #[serde(deserialize_with = "Deserialize::deserialize")]
         r#id: String,
     },
@@ -829,6 +848,8 @@ pub struct ToolExecutionMetadata {
     pub r#diff_summary: Option<Vec<String>>,
     #[serde(default, deserialize_with = "present")]
     pub r#error_code: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#observed_files: Option<Vec<FileObservationFact>>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub r#read_only: bool,
     #[serde(deserialize_with = "Deserialize::deserialize")]
@@ -839,6 +860,15 @@ pub struct ToolExecutionMetadata {
     pub r#status: ToolExecutionStatus,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub r#workspace_changed: bool,
+}
+#[derive(Deserialize)]
+pub enum ToolSkipStatus {
+    #[serde(rename = "skipped")]
+    Skipped,
+    #[serde(rename = "rejected")]
+    Rejected,
+    #[serde(rename = "blocked")]
+    Blocked,
 }
 #[derive(Deserialize)]
 pub struct ToolArtifactRef {
@@ -1049,6 +1079,8 @@ pub struct PromptCompactionState {
     pub r#next_attempt_after: Option<Option<String>>,
     #[serde(default, deserialize_with = "present")]
     pub r#prompt_version: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#retained_history_messages: Option<Option<u64>>,
     #[serde(default, deserialize_with = "present")]
     pub r#source_message_count: Option<u64>,
 }
@@ -1580,6 +1612,19 @@ pub struct ToolMutation {
     pub r#operation: ToolMutationOperation,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub r#path: String,
+}
+#[derive(Deserialize)]
+pub struct FileObservationFact {
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub r#byte_end: u64,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub r#byte_start: u64,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub r#path: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub r#total_bytes: u64,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub r#version: String,
 }
 #[derive(Deserialize)]
 pub enum ToolRiskLevel {

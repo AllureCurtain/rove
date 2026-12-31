@@ -155,6 +155,7 @@ impl Tool for ShellTool {
             }),
             destructive: true,
             parallel_safe: false,
+            interactive: false,
             capability_id: Some("execution.shell.run".to_string()),
             capability: None,
         }
@@ -329,6 +330,7 @@ impl Tool for ShellOutputTool {
             }),
             destructive: false,
             parallel_safe: false,
+            interactive: false,
             capability_id: Some("execution.shell.output".to_string()),
             capability: None,
         }
@@ -441,6 +443,7 @@ impl Tool for ShellTerminateTool {
             }),
             destructive: true,
             parallel_safe: false,
+            interactive: false,
             capability_id: Some("execution.shell.terminate".to_string()),
             capability: None,
         }
@@ -495,6 +498,7 @@ impl Tool for ShellPtyTool {
             }),
             destructive: true,
             parallel_safe: false,
+            interactive: false,
             capability_id: Some("execution.shell.pty".to_string()),
             capability: Some(ToolCapability {
                 status: "unsupported".to_string(),

@@ -1239,3 +1239,64 @@ async fn background_shell_has_identity_progressive_cursors_and_typed_pty_absence
         matches!(error, ToolError::PermissionDenied { reason } if reason.contains("typed unsupported"))
     );
 }
+
+#[tokio::test]
+async fn partial_reads_authorize_only_covered_hunks_and_follow_edits() {
+    use rove_tools::file_reads::FileReadState;
+    use serde_json::json;
+    let temp = tempfile::TempDir::new().unwrap();
+    let workspace = Workspace::detect(temp.path()).unwrap();
+    let file = workspace.root.join("lines.txt");
+    let text: String = (0..3000).map(|n| format!("line {n:04}\n")).collect();
+    std::fs::write(&file, &text).unwrap();
+    let reads = std::sync::Arc::new(FileReadState::default());
+    let ctx = tool_context(&workspace, MemoryPaths::from_workspace(&workspace, 8), None)
+        .with_extension(reads);
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(FsReadTool::new(workspace.root.clone())));
+    registry.register(Box::new(EditFileTool::new()));
+    registry.register(Box::new(rove_tools::apply_patch::ApplyPatchTool));
+    for offset in [0, 28_000] {
+        registry
+            .execute(
+                "read_file",
+                json!({"path":"lines.txt","offset":offset,"limit":2000}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+    }
+    let bad = "*** Begin Patch\n*** Update File: lines.txt\n@@\n-line 1500\n+blind\n*** End Patch";
+    assert!(
+        registry
+            .execute("apply_patch", json!({"patch":bad}), &ctx)
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    let good = "*** Begin Patch\n*** Update File: lines.txt\n@@\n-line 0001\n+a much longer line\n@@\n-line 2999\n+tail\n*** End Patch";
+    registry
+        .execute("apply_patch", json!({"patch":good}), &ctx)
+        .await
+        .unwrap();
+    let edit = json!({"path":"lines.txt","old_text":"tail","new_text":"done"});
+    let other = ctx
+        .clone()
+        .with_extension(std::sync::Arc::new(FileReadState::default()));
+    assert!(
+        registry
+            .execute("edit_file", edit.clone(), &other)
+            .await
+            .is_err()
+    );
+    registry.execute("edit_file", edit, &ctx).await.unwrap();
+    let current = std::fs::read_to_string(&file).unwrap();
+    assert!(current.ends_with("done\n"));
+    std::fs::write(&file, format!("external {current}")).unwrap();
+    let stale = json!({"path":"lines.txt","old_text":"done","new_text":"blind"});
+    assert!(registry.execute("edit_file", stale, &ctx).await.is_err());
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("external {current}")
+    );
+}

@@ -4,8 +4,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 /// A conservative invocation allowance shared by related kernels. A batch and
-/// all of its hooks reserve together; reservations are never refunded because
-/// cancellation can leave an external effect uncertain.
+/// all of its hooks reserve together; only confirmed non-dispatches can be refunded.
 #[derive(Debug, Clone, Default)]
 pub struct SharedToolBudget {
     limit: Option<u32>,
@@ -39,6 +38,11 @@ impl SharedToolBudget {
         }
         state.consumed = next.expect("the tool reservation was checked for overflow");
         true
+    }
+
+    pub fn release_unexecuted(&self, count: u32) {
+        let mut state = self.state.lock().expect("the tool budget lock is poisoned");
+        state.consumed = state.consumed.saturating_sub(count);
     }
 
     pub fn consumed(&self) -> u32 {

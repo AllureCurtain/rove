@@ -3741,6 +3741,13 @@ export interface components {
             /** @description Display-safe target description. Never a credential-bearing URL. */
             target: string;
         };
+        FileObservationFact: {
+            byte_end: number;
+            byte_start: number;
+            path: string;
+            total_bytes: number;
+            version: string;
+        };
         /**
          * @description User-visible terminal classification. This is deliberately separate from
          *     process-level `RunStatus` and compatibility `TerminationReason`.
@@ -6371,6 +6378,8 @@ export interface components {
              */
             next_attempt_after?: string | null;
             prompt_version?: string | null;
+            /** @description Size of the live suffix at the instant this prefix was summarized. */
+            retained_history_messages?: number | null;
             source_message_count?: number;
         };
         /**
@@ -6882,6 +6891,16 @@ export interface components {
             /** @enum {string} */
             type: "tool_call_failed";
         } | {
+            /** Format: ulid */
+            call_id: string;
+            hook?: null | components["schemas"]["CommandHookInvocation"];
+            name: string;
+            reason: string;
+            status: components["schemas"]["ToolSkipStatus"];
+            tool_use_id?: string | null;
+            /** @enum {string} */
+            type: "tool_call_skipped";
+        } | {
             artifact: components["schemas"]["ToolArtifactRef"];
             /** Format: ulid */
             call_id: string;
@@ -7008,6 +7027,7 @@ export interface components {
             /** @enum {string} */
             type: "steer_accepted";
         } | {
+            content_blocks?: components["schemas"]["ContentBlock"][];
             id: string;
             /** @enum {string} */
             type: "steer_applied";
@@ -7040,6 +7060,7 @@ export interface components {
             /** @enum {string} */
             type: "message_intervention_requested";
         } | {
+            content_blocks?: components["schemas"]["ContentBlock"][];
             id: string;
             /** @enum {string} */
             type: "message_applied_current_run";
@@ -7077,6 +7098,7 @@ export interface components {
         SubmitApprovalRequest: {
             /** @example approve */
             decision: string;
+            feedback?: string | null;
             rule?: null | components["schemas"]["ApprovalRuleChoice"];
         };
         SubmitInputRequest: {
@@ -7376,6 +7398,7 @@ export interface components {
             affected_paths?: string[];
             diff_summary?: string[];
             error_code?: string | null;
+            observed_files?: components["schemas"]["FileObservationFact"][];
             read_only: boolean;
             risk_level: components["schemas"]["ToolRiskLevel"];
             security_event_type?: string | null;
@@ -7459,6 +7482,11 @@ export interface components {
         ToolResultOutcome: "success" | "partial" | "error" | "rejected" | "cancelled" | "timed_out_known_not_sent" | "indeterminate";
         /** @enum {string} */
         ToolRiskLevel: "low" | "high";
+        /**
+         * @description A request closed before dispatch, with its original provider identity.
+         * @enum {string}
+         */
+        ToolSkipStatus: "skipped" | "rejected" | "blocked";
         /**
          * @description Safe provider provenance.  Wire payloads, signatures, and headers remain
          *     private to the provider adapter.

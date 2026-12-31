@@ -254,6 +254,7 @@ fn pruned_fork_seed(
         history: Vec::new(),
         summary: None,
         checkpoint: Some(PromptCheckpoint {
+            observed_files: Vec::new(),
             summary: None,
             preserved_tail: Vec::new(),
             session: Some(Session::with_id(session_id)),

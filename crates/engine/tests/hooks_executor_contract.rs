@@ -30,6 +30,7 @@ impl Tool for MutatingTool {
             parameters: serde_json::json!({"type": "object"}),
             destructive: true,
             parallel_safe: false,
+            interactive: false,
             capability_id: None,
             capability: None,
         }

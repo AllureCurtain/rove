@@ -178,6 +178,7 @@ fn correlate_outcomes(
         };
         let call_id = match &event {
             rove_foundation::events::StreamEvent::ToolCallCompleted { call_id, .. }
+            | rove_foundation::events::StreamEvent::ToolCallSkipped { call_id, .. }
             | rove_foundation::events::StreamEvent::ToolCallFailed { call_id, .. } => {
                 call_id.to_string()
             }

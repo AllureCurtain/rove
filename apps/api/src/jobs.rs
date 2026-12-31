@@ -398,6 +398,19 @@ pub(crate) async fn submit_approval(
     body: Result<Json<SubmitApprovalRequest>, JsonRejection>,
 ) -> Result<Json<JobStateResponse>, ApiError> {
     let req = json_body(body, "bad_request", INVALID_APPROVAL_BODY_MESSAGE)?;
+    let feedback = req
+        .feedback
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if feedback.is_some_and(|s| {
+        s.len() > 4096 || s.contains('\0') || req.decision != ApprovalDecision::Reject
+    }) {
+        return Err(ApiError::bad_request(
+            "rejection feedback must be at most 4096 bytes and contain no NUL",
+        ));
+    }
+    let feedback = feedback.map(|s| rove_foundation::secrets::registry().redact_text(s));
     let record = find_job(&state, job_id).await?;
     let mut pending_guard = record.pending_approvals.lock().await;
     let pending = pending_guard
@@ -441,14 +454,22 @@ pub(crate) async fn submit_approval(
     drop(pending_guard);
     let index = state_store_for_record(&record).index;
     index
-        .record_approval_decision_async(
+        .record_approval_resolution_async(
             call_id,
             approval_status(req.decision).to_string(),
             "job_api".to_string(),
+            feedback.clone(),
         )
         .await
         .map_err(|err| ApiError::internal(format!("failed to persist approval decision: {err}")))?;
-    if pending.tx.send(req.decision).is_err() {
+    if pending
+        .tx
+        .send(rove_foundation::types::ToolApprovalResolution {
+            decision: req.decision,
+            feedback,
+        })
+        .is_err()
+    {
         if let Err(err) = index
             .record_approval_decision_async(
                 call_id,

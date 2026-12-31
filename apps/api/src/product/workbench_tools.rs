@@ -61,6 +61,7 @@ pub(crate) fn descriptor(
         // scripts mentioned by returned Skills still use destructive shell tools.
         destructive: false,
         parallel_safe,
+        interactive: false,
         capability_id: Some(capability_id.to_string()),
         capability: None,
     }

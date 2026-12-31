@@ -20,7 +20,7 @@ impl Tool for ApplyPatchTool {
     fn schema(&self) -> ToolDescriptor {
         ToolDescriptor {
             name: "apply_patch".into(),
-            description: "Apply a bounded multi-file UTF-8 patch using *** Begin Patch, *** Add File: path (+ lines), *** Update File: path (@@ hunks), optional *** Move to: path, *** Delete File: path, and *** End Patch. Before updating, moving or deleting, read each entire file with explicit read_file offset/limit and supply its current observation_id/version (multiple ranges allowed). New destinations must not exist. All changes are validated before writing; a mid-write failure is explicitly partial or indeterminate, never automatically retried.".into(),
+            description: "Apply a bounded multi-file UTF-8 patch using *** Begin Patch, *** Add File: path (+ lines), *** Update File: path (@@ hunks), optional *** Move to: path, *** Delete File: path, and *** End Patch. Use read_file before modifying existing files and cover each hunk including context. Legacy full-file observations are optional. New destinations must not exist. All changes are validated before writing; a mid-write failure is explicitly partial or indeterminate, never automatically retried.".into(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -36,11 +36,12 @@ impl Tool for ApplyPatchTool {
                         "additionalProperties": false
                     }}
                 },
-                "required": ["patch", "observations"],
+                "required": ["patch"],
                 "additionalProperties": false
             }),
             destructive: true,
             parallel_safe: false,
+            interactive: false,
             capability_id: Some("workspace.fs.apply_patch".into()),
             capability: None,
         }
@@ -50,7 +51,8 @@ impl Tool for ApplyPatchTool {
         let services = coding::writable_services(ctx)?;
         let input: PatchInput =
             serde_json::from_value(args).map_err(|e| patch_preflight::invalid(&e.to_string()))?;
-        let plan = patch_preflight::prepare(services, input).await?;
+        let (plan, mut coverage) =
+            patch_preflight::prepare(services, input, ctx.extension()).await?;
         let filesystem = services.environment.filesystem();
         let mut mutations = Vec::new();
         let mut completed = Vec::new();
@@ -86,6 +88,18 @@ impl Tool for ApplyPatchTool {
                     mutations,
                     &completed,
                 ));
+            }
+            if let Some(after) = &change.after {
+                let ranges = coverage
+                    .remove(&change.path)
+                    .unwrap_or_else(|| std::iter::once(0..after.len()).collect());
+                crate::file_reads::publish(
+                    ctx,
+                    change.move_to.as_ref().unwrap_or(&change.path),
+                    &coding::version_bytes(after.as_bytes()),
+                    after.len(),
+                    ranges,
+                );
             }
             completed.push(change.path.clone());
         }

@@ -47,6 +47,7 @@ impl Tool for ResolveToolArtifactTool {
             }),
             destructive: false,
             parallel_safe: true,
+            interactive: false,
             capability_id: Some("runtime.artifact.read".to_string()),
             capability: None,
         }

@@ -837,12 +837,12 @@ function JobInteractions({
     return null;
   }
 
-  async function decide(tool: ToolCallView, decision: "approve" | "reject", rule?: ApprovalRuleChoice) {
+  async function decide(tool: ToolCallView, decision: "approve" | "reject", rule?: ApprovalRuleChoice, feedback?: string) {
     if (!jobId || !tool.pendingApproval || busy) return;
     setBusy(tool.id);
     onError(null);
     try {
-      const next = await submitApproval(jobId, tool.id, decision, rule);
+      const next = await submitApproval(jobId, tool.id, decision, rule, feedback);
       setJob(next);
       onMutated();
     } catch (caught) {
@@ -912,7 +912,7 @@ function JobInteractions({
             key={pending.call_id}
             tool={tool}
             busy={busy === pending.call_id}
-            onApproval={(selected, decision, rule) => void decide(selected, decision, rule)}
+            onApproval={(selected, decision, rule, feedback) => void decide(selected, decision, rule, feedback)}
           />
         );
       })}

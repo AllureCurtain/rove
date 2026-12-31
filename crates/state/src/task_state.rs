@@ -77,6 +77,7 @@ impl TaskState {
         self.plan = None;
         self.step_ledger = Default::default();
         if let Some(checkpoint) = self.checkpoint.as_mut() {
+            checkpoint.observed_files.clear();
             checkpoint.last_step = 0;
             checkpoint.plan = None;
             checkpoint.step_ledger = Default::default();
@@ -177,6 +178,8 @@ pub struct MessageDeliveryRecord {
 /// full audit history.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PromptCheckpoint {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub observed_files: Vec<rove_core::FileObservationFact>,
     pub summary: Option<String>,
     pub preserved_tail: Vec<Message>,
     /// Canonical session is the durable conversation source for new writers.
@@ -227,6 +230,7 @@ impl PromptCheckpoint {
     /// than guessed, since nothing here knows the memory layout the run used.
     pub(crate) fn carrying_summary(last_step: u32) -> Self {
         Self {
+            observed_files: Vec::new(),
             summary: None,
             preserved_tail: Vec::new(),
             session: None,

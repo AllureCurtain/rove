@@ -214,6 +214,7 @@ impl SubRunSpawner {
         // `task` call cannot be offered to the model and would fail through
         // `DelegateTool`'s absent-spawner error even if emitted.
         let host = SubagentKernelHost {
+            file_reads: Default::default(),
             model: Arc::clone(&self.model),
             tool_schemas: self
                 .registry
@@ -399,6 +400,7 @@ impl Drop for SubRunAccounting {
 /// the parent's `Executor` through a borrowed `ToolTurnContext` built per tool
 /// turn, so approval, boundary, and artifact rules match a top-level run.
 struct SubagentKernelHost {
+    file_reads: Arc<rove_tools::file_reads::FileReadState>,
     model: Arc<dyn ModelClient>,
     tool_schemas: Vec<ModelToolSchema>,
     /// Owned snapshot the borrowed `ToolTurnContext` points into; the context
@@ -428,6 +430,8 @@ struct SubagentKernelHost {
 impl SubagentKernelHost {
     fn tool_turn_context(&self, cancel_token: CancellationToken) -> ToolTurnContext<'_> {
         ToolTurnContext {
+            file_reads: self.file_reads.clone(),
+            steer_rx: None,
             session_id: self.approval.session_id,
             registry: &self.registry,
             workspace: &self.services.workspace,
@@ -548,6 +552,21 @@ impl AgentKernelHost for SubagentKernelHost {
         _cancel_token: CancellationToken,
     ) -> BoxFuture<'a, KernelHook<(), Self::Event, Self::Stop>> {
         Box::pin(async { KernelHook::continue_with(()) })
+    }
+
+    fn skipped_tool_event(call: &rove_core::ToolCallAction, reason: &str) -> Option<StreamEvent> {
+        Some(
+            crate::tool_turn::skip_call(
+                call.clone(),
+                reason.into(),
+                rove_foundation::events::ToolSkipStatus::Blocked,
+            )
+            .0,
+        )
+    }
+
+    fn tool_dispatch(event: &StreamEvent) -> Option<bool> {
+        Some(matches!(event, StreamEvent::ToolCallStarted { .. }))
     }
 
     fn tool_call_cost(&self, action: &KernelToolAction) -> u32 {

@@ -43,6 +43,9 @@ pub enum HistoryItem {
 /// range for subsequent model turns.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CompactedItem {
+    /// Last covered history record in this trace. Legacy markers cover all earlier records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compacted_through_seq: Option<u64>,
     pub summary: String,
     /// Number of history messages the summary replaces.
     pub covered_messages: u32,
@@ -70,10 +73,17 @@ pub fn history_to_messages(items: &[HistoryItem]) -> Vec<Message> {
             // before persisting, so a stored Compacted item only contributes
             // its summary as a user-visible system-style note here.
             HistoryItem::Compacted(compacted) => {
-                messages.push(Message::system(format!(
-                    "[conversation compacted] {}",
-                    compacted.summary
-                )));
+                if compacted.compacted_through_seq.is_some() {
+                    messages.push(Message::user(format!(
+                        "Compact summary: {}",
+                        compacted.summary
+                    )));
+                } else {
+                    messages.push(Message::system(format!(
+                        "[conversation compacted] {}",
+                        compacted.summary
+                    )));
+                }
             }
             HistoryItem::TurnContext(_) => {}
         }
@@ -128,6 +138,7 @@ mod tests {
                 provider: "fake-provider".to_string(),
             }),
             HistoryItem::Compacted(CompactedItem {
+                compacted_through_seq: None,
                 summary: "earlier work summarized".to_string(),
                 covered_messages: 6,
             }),

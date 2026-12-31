@@ -548,6 +548,7 @@ export const STREAM_EVENT_NAMES = [
   "tool_call_approval_needed",
   "tool_call_completed",
   "tool_call_failed",
+  "tool_call_skipped",
   "tool_artifact_stored",
   "tool_artifact_rejected",
   "mcp_server_degraded",

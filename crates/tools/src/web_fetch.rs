@@ -157,6 +157,7 @@ impl Tool for WebFetchTool {
             }),
             destructive: true,
             parallel_safe: false,
+            interactive: false,
             capability_id: Some("network.http.fetch".into()),
             capability: None,
         }

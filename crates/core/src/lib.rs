@@ -38,7 +38,8 @@ pub use tools::{
     ToolRegistryPublisher, ToolRegistryReplacement,
 };
 pub use types::{
-    Action, CallId, ToolCallAction, ToolCapability, ToolDescriptor, ToolExecutionMetadata,
-    ToolExecutionStatus, ToolMutation, ToolMutationOperation, ToolResult, ToolRiskLevel,
+    Action, CallId, FileObservationFact, ToolCallAction, ToolCapability, ToolDescriptor,
+    ToolExecutionMetadata, ToolExecutionStatus, ToolMutation, ToolMutationOperation, ToolResult,
+    ToolRiskLevel,
 };
 pub use validation::validate_tool_args;

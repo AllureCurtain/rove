@@ -33,6 +33,15 @@ pub enum CommandHookPhase {
     PostTool,
 }
 
+/// A request closed before dispatch, with its original provider identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolSkipStatus {
+    Skipped,
+    Rejected,
+    Blocked,
+}
+
 /// All events emitted by the engine's streaming main loop.
 ///
 /// Consumers (CLI, API/SSE, Web) pattern-match on these to render output.
@@ -224,6 +233,19 @@ pub enum StreamEvent {
         metadata: ToolExecutionMetadata,
     },
 
+    /// The executor never received this request.
+    ToolCallSkipped {
+        #[schema(value_type = String, format = "ulid")]
+        call_id: CallId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_use_id: Option<String>,
+        name: String,
+        reason: String,
+        status: ToolSkipStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hook: Option<CommandHookInvocation>,
+    },
+
     /// A tool payload became a durable artifact.
     ///
     /// Carries only the reference. The payload never travels on the event
@@ -404,7 +426,11 @@ pub enum StreamEvent {
     /// distinct from acceptance: a cancellation, token limit, or runtime
     /// failure can still intervene after the safe point and before a model
     /// turn begins.
-    SteerApplied { id: String },
+    SteerApplied {
+        id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        content_blocks: Vec<rove_models::ContentBlock>,
+    },
 
     /// A previously-queued steer was dropped without being applied, typically
     /// because the run reached a terminal state (cancel/error) before the
@@ -433,7 +459,11 @@ pub enum StreamEvent {
     /// The same queued identity won the CAS race for current-run delivery.
     MessageInterventionRequested { id: String },
     /// Harness included the intervention in a successfully-polled model turn.
-    MessageAppliedCurrentRun { id: String },
+    MessageAppliedCurrentRun {
+        id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        content_blocks: Vec<rove_models::ContentBlock>,
+    },
     /// The terminal transition claimed this message for one successor turn.
     MessageClaimedSuccessor { id: String },
     /// Delivery stopped at an ambiguous or failed boundary and needs recovery.
@@ -580,6 +610,7 @@ pub const STREAM_EVENT_KINDS: &[(&str, u32)] = &[
     ("tool_call_approval_needed", 1),
     ("tool_call_completed", 1),
     ("tool_call_failed", 1),
+    ("tool_call_skipped", 1),
     ("tool_artifact_stored", 1),
     ("tool_artifact_rejected", 1),
     ("mcp_server_degraded", 1),
@@ -784,6 +815,21 @@ impl StreamEvent {
                     result,
                 }
             }
+            Self::ToolCallSkipped {
+                call_id,
+                tool_use_id,
+                name,
+                status,
+                hook,
+                ..
+            } => Self::ToolCallSkipped {
+                call_id: *call_id,
+                tool_use_id: tool_use_id.clone(),
+                name: name.clone(),
+                status: *status,
+                reason: "review tool skipped".into(),
+                hook: hook.clone(),
+            },
             Self::ToolCallFailed {
                 call_id, metadata, ..
             } => Self::ToolCallFailed {
@@ -903,6 +949,14 @@ impl StreamEvent {
                 id: id.clone(),
                 reason: "[review control details omitted]".to_string(),
             },
+            Self::SteerApplied { id, .. } => Self::SteerApplied {
+                id: id.clone(),
+                content_blocks: Vec::new(),
+            },
+            Self::MessageAppliedCurrentRun { id, .. } => Self::MessageAppliedCurrentRun {
+                id: id.clone(),
+                content_blocks: Vec::new(),
+            },
             Self::MessageQueued { id, .. } => Self::MessageQueued {
                 id: id.clone(),
                 content: "[review control content omitted]".to_string(),
@@ -967,6 +1021,7 @@ impl StreamEvent {
             Self::ToolCallApprovalNeeded { .. } => "tool_call_approval_needed",
             Self::ToolCallCompleted { .. } => "tool_call_completed",
             Self::ToolCallFailed { .. } => "tool_call_failed",
+            Self::ToolCallSkipped { .. } => "tool_call_skipped",
             Self::ToolArtifactStored { .. } => "tool_artifact_stored",
             Self::ToolArtifactRejected { .. } => "tool_artifact_rejected",
             Self::McpServerDegraded { .. } => "mcp_server_degraded",

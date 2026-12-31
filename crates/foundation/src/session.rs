@@ -93,6 +93,14 @@ impl SessionEntry {
         }
     }
 
+    pub fn user_with_blocks(id: impl Into<String>, text: String, blocks: &[ContentBlock]) -> Self {
+        let mut entry = Self::user(id, text);
+        if let Self::User { content, .. } = &mut entry {
+            content.extend_from_slice(blocks);
+        }
+        entry
+    }
+
     pub fn assistant(id: impl Into<String>, turn: AssistantTurn) -> Self {
         Self::assistant_entry(id, turn, false)
     }
@@ -333,6 +341,9 @@ impl Session {
     /// Tool-call/result rounds are kept atomic even when the message limit
     /// would otherwise cut between the assistant call and its results.
     pub fn suffix(&self, max_entries: usize) -> Self {
+        if max_entries == 0 {
+            return Self::with_id(self.id);
+        }
         if self.entries.len() <= max_entries {
             return self.clone();
         }

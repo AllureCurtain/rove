@@ -21,6 +21,9 @@ pub use rove_protocol::{
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
 pub struct PromptCompactionState {
+    /// Size of the live suffix at the instant this prefix was summarized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained_history_messages: Option<usize>,
     pub mode: PromptCompactionMode,
     pub auto_triggered: bool,
     pub degraded: bool,
@@ -51,6 +54,7 @@ pub struct PromptCompactionState {
 impl Default for PromptCompactionState {
     fn default() -> Self {
         Self {
+            retained_history_messages: None,
             mode: PromptCompactionMode::Deterministic,
             auto_triggered: false,
             degraded: false,
@@ -163,11 +167,25 @@ pub struct ToolApprovalRequest {
     pub reason: String,
 }
 
+pub struct ToolApprovalResolution {
+    pub decision: ApprovalDecision,
+    pub feedback: Option<String>,
+}
+
+impl From<ApprovalDecision> for ToolApprovalResolution {
+    fn from(decision: ApprovalDecision) -> Self {
+        Self {
+            decision,
+            feedback: None,
+        }
+    }
+}
+
 /// A registered approval request whose interface decision can be awaited
 /// after Core publishes the canonical approval event.
 pub struct PendingToolApproval {
     rule_id: Option<String>,
-    response: Pin<Box<dyn Future<Output = ApprovalDecision> + Send + 'static>>,
+    response: Pin<Box<dyn Future<Output = ToolApprovalResolution> + Send + 'static>>,
 }
 
 impl PendingToolApproval {
@@ -175,6 +193,12 @@ impl PendingToolApproval {
     where
         F: Future<Output = ApprovalDecision> + Send + 'static,
     {
+        Self::with_feedback(async move { response.await.into() })
+    }
+
+    pub fn with_feedback(
+        response: impl Future<Output = ToolApprovalResolution> + Send + 'static,
+    ) -> Self {
         Self {
             rule_id: None,
             response: Box::pin(response),
@@ -184,7 +208,7 @@ impl PendingToolApproval {
     pub fn approved_by_rule(rule_id: String) -> Self {
         Self {
             rule_id: Some(rule_id),
-            response: Box::pin(async { ApprovalDecision::Approve }),
+            response: Box::pin(async { ApprovalDecision::Approve.into() }),
         }
     }
 
@@ -193,6 +217,10 @@ impl PendingToolApproval {
     }
 
     pub async fn resolve(self) -> ApprovalDecision {
+        self.response.await.decision
+    }
+
+    pub async fn resolution(self) -> ToolApprovalResolution {
         self.response.await
     }
 }
