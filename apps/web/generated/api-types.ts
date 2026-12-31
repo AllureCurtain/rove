@@ -3588,9 +3588,16 @@ export interface components {
              *     }
              */
             limits: components["schemas"]["ExecutionBudgetLimits"];
+            segment_baseline?: components["schemas"]["ExecutionBudgetUsage"];
         };
         /** @description Counters consumed by an execution policy. */
         ExecutionBudgetUsage: {
+            /** Format: int32 */
+            cache_creation_tokens?: number;
+            /** Format: int64 */
+            cached_tokens?: number;
+            /** Format: int64 */
+            completion_tokens?: number;
             /**
              * Format: int64
              * @default 0
@@ -3631,6 +3638,8 @@ export interface components {
              * @default 0
              */
             planner_turns: number;
+            /** Format: int64 */
+            prompt_tokens?: number;
             /**
              * Format: int32
              * @default 0
@@ -5746,6 +5755,11 @@ export interface components {
          */
         ProductSessionId: string;
         ProductSessionModelConfig: {
+            /**
+             * Format: int32
+             * @description Optional model-round limit independent of plan steps.
+             */
+            max_model_turns?: number | null;
             /** Format: int32 */
             max_steps: number;
             model: string;
@@ -5786,6 +5800,11 @@ export interface components {
             /** Format: int64 */
             context_window?: number | null;
             endpoint?: string | null;
+            /**
+             * Format: int32
+             * @description Optional model-round limit independent of plan steps.
+             */
+            max_model_turns?: number | null;
             /** Format: int32 */
             max_steps: number;
             model: string;
@@ -6167,6 +6186,8 @@ export interface components {
         };
         ProductUsage: {
             /** Format: int32 */
+            cache_creation_tokens?: number;
+            /** Format: int32 */
             cached_tokens: number;
             /** Format: int32 */
             completion_tokens: number;
@@ -6182,6 +6203,8 @@ export interface components {
          *     they render one aggregation two ways, so the server emits it once.
          */
         ProductUsageDay: {
+            /** Format: int64 */
+            cache_creation_tokens?: number;
             /** Format: int64 */
             cached_tokens: number;
             /** Format: int64 */
@@ -6963,6 +6986,7 @@ export interface components {
             summary?: string | null;
             /** @enum {string} */
             type: "prompt_compacted";
+            usage?: null | components["schemas"]["Usage"];
         } | {
             notes: string[];
             /** @enum {string} */
@@ -7524,6 +7548,11 @@ export interface components {
         UpdateProductSessionModelConfigRequest: {
             /** Format: int64 */
             expected_revision?: number | null;
+            /**
+             * Format: int32
+             * @description Optional model-round limit independent of plan steps.
+             */
+            max_model_turns?: number | null;
             /** Format: int32 */
             max_steps?: number;
             model: string;
@@ -7548,6 +7577,8 @@ export interface components {
         };
         /** @description Token usage from a single model call. */
         Usage: {
+            /** Format: int32 */
+            cache_creation_tokens?: number;
             /** Format: int32 */
             cached_tokens?: number;
             /** Format: int32 */

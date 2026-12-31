@@ -70,6 +70,21 @@ pub struct TaskState {
 }
 
 impl TaskState {
+    /// Keep the conversation and provider identity for a new execution turn.
+    pub fn reset_execution_for_follow_up(&mut self) {
+        self.step = 0;
+        self.execution_lifecycle = Default::default();
+        self.plan = None;
+        self.step_ledger = Default::default();
+        if let Some(checkpoint) = self.checkpoint.as_mut() {
+            checkpoint.last_step = 0;
+            checkpoint.plan = None;
+            checkpoint.step_ledger = Default::default();
+            checkpoint.last_event_seq = None;
+            checkpoint.execution_lifecycle = Default::default();
+        }
+    }
+
     pub fn replayable_history(&self, protocol: &str) -> Result<Vec<Message>, SessionError> {
         let Some(checkpoint) = self.checkpoint.as_ref() else {
             return Ok(self.history.clone());

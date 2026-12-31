@@ -2722,6 +2722,26 @@ impl StateIndex {
         Ok(())
     }
 
+    /// Close a run whose canonical artifacts could not be finalized. This
+    /// updates the lookup status without manufacturing a report or event.
+    pub async fn record_run_artifact_failure(&self, run_id: RunId) -> std::io::Result<()> {
+        let index = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut connection = index.connect()?;
+            let transaction = connection.transaction().map_err(io_other)?;
+            let now = now_rfc3339();
+            transaction.execute(
+                "UPDATE runs SET status = 'error', completed_at = ?2, updated_at = ?2 WHERE run_id = ?1",
+                params![run_id.to_string(), now],
+            ).map_err(io_other)?;
+            transaction.execute(
+                "UPDATE jobs SET status = 'error', updated_at = ?2 WHERE run_id = ?1",
+                params![run_id.to_string(), now],
+            ).map_err(io_other)?;
+            transaction.commit().map_err(io_other)
+        }).await.map_err(std::io::Error::other)?
+    }
+
     pub async fn record_report_async(
         &self,
         run_id: RunId,

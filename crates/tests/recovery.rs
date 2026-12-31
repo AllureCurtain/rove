@@ -137,6 +137,7 @@ impl ObservableFake {
             completion_tokens: 0,
             total_tokens,
             cached_tokens: 0,
+            cache_creation_tokens: 0,
         })
     }
 }
@@ -196,7 +197,7 @@ fn engine_with_observation(
     engine_with_budget(
         turns,
         silent_turn_recovery,
-        ExecutionPolicy::from_max_steps_and_plan_flag(8, false),
+        ExecutionPolicy::react_with_model_turns(8),
         None,
     )
 }
@@ -230,7 +231,7 @@ fn engine_with_budget(
 
 /// The default React policy with a total-token ceiling and nothing else changed.
 fn token_budget_policy(total_tokens: u64) -> ExecutionPolicy {
-    let policy = ExecutionPolicy::from_max_steps_and_plan_flag(8, false);
+    let policy = ExecutionPolicy::react_with_model_turns(8);
     ExecutionPolicy {
         budgets: ExecutionBudgetLimits {
             max_total_tokens: Some(total_tokens),
@@ -1327,7 +1328,7 @@ async fn a_run_whose_last_model_turn_was_silent_does_not_recover() {
             FakeTurn::Text("must never be reached".to_string()),
         ],
         SilentTurnRecoveryPolicy::default(),
-        ExecutionPolicy::from_max_steps_and_plan_flag(1, false),
+        ExecutionPolicy::react_with_model_turns(1),
         None,
     );
 

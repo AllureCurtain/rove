@@ -4,8 +4,8 @@ use futures::stream::BoxStream;
 use tokio_util::sync::CancellationToken;
 
 use rove_models::{
-    AssistantTurn, InternalCallId, Message, ModelClient, ModelError, ModelEvent, ModelToolSchema,
-    StopReason, ToolCall as CanonicalToolCall, ToolCallRef, TurnAssembler, Usage,
+    AssistantTurn, InternalCallId, ModelClient, ModelError, ModelEvent, StopReason,
+    ToolCall as CanonicalToolCall, ToolCallRef, TurnAssembler, Usage,
 };
 
 use crate::{Action, AgentEvent, CallId, ToolCallAction, parse_action};
@@ -23,6 +23,8 @@ pub struct ModelTurn {
 #[derive(Debug)]
 pub enum ModelTurnItem {
     Event(AgentEvent),
+    /// Latest cumulative provider usage, available before the turn completes.
+    Usage(Usage),
     Finished(ModelTurn),
     /// Cancellation was observed before the turn completed.
     ///
@@ -31,7 +33,7 @@ pub enum ModelTurnItem {
     /// its in-memory outcome. Whether anything is done with it — and how long a
     /// host waits for a late completion before giving up — is the host's policy.
     Cancelled(CancelledTurn),
-    Failed(ModelError),
+    Failed(ModelError, Usage),
 }
 
 /// What one in-flight model turn had accumulated when cancellation stopped it.
@@ -46,21 +48,20 @@ pub struct CancelledTurn {
 
 pub fn run_model_turn<'a>(
     model: &'a dyn ModelClient,
-    messages: Vec<Message>,
-    tools: Vec<ModelToolSchema>,
+    request: rove_models::ModelTurnRequest,
     cancel_token: CancellationToken,
 ) -> BoxStream<'a, ModelTurnItem> {
     Box::pin(stream! {
         let capabilities = model.capabilities();
-        if let Err(error) = capabilities.validate_tools(&tools) {
-            yield ModelTurnItem::Failed(error);
+        if let Err(error) = capabilities.validate_tools(&request.tools) {
+            yield ModelTurnItem::Failed(error, Usage::default());
             return;
         }
         let mut full_response = String::new();
         let mut assembler = TurnAssembler::new();
         let requires_terminal_event = model.requires_terminal_event();
         let mut saw_terminal_event = false;
-        let mut model_stream = model.stream(&messages, &tools);
+        let mut model_stream = model.stream_request(&request);
         yield ModelTurnItem::Event(AgentEvent::ModelStatus {
             status: "thinking".to_string(),
             message: "Model is thinking".to_string(),
@@ -88,26 +89,27 @@ pub fn run_model_turn<'a>(
                         yield ModelTurnItem::Event(AgentEvent::TextDelta { delta: text.clone() });
                     }
                     if let Err(error) = assembler.push(ModelEvent::TextDelta { text }) {
-                        yield ModelTurnItem::Failed(error);
+                        yield ModelTurnItem::Failed(error, assembler.usage().clone());
                         return;
                     }
                 }
                 Ok(ModelEvent::Usage { usage: current }) => {
                     if let Err(error) = assembler.push(ModelEvent::Usage { usage: current }) {
-                        yield ModelTurnItem::Failed(error);
+                        yield ModelTurnItem::Failed(error, assembler.usage().clone());
                         return;
                     }
+                    yield ModelTurnItem::Usage(assembler.usage().clone());
                 }
                 Ok(ModelEvent::StopReason { reason }) => {
                     if let Err(error) = assembler.push(ModelEvent::StopReason { reason }) {
-                        yield ModelTurnItem::Failed(error);
+                        yield ModelTurnItem::Failed(error, assembler.usage().clone());
                         return;
                     }
                 }
                 Ok(ModelEvent::Done) => {
                     saw_terminal_event = true;
                     if let Err(error) = assembler.push(ModelEvent::Done) {
-                        yield ModelTurnItem::Failed(error);
+                        yield ModelTurnItem::Failed(error, assembler.usage().clone());
                         return;
                     }
                     break;
@@ -123,13 +125,13 @@ pub fn run_model_turn<'a>(
                         });
                     }
                     if let Err(error) = assembler.push(ModelEvent::ThinkingDelta { text }) {
-                        yield ModelTurnItem::Failed(error);
+                        yield ModelTurnItem::Failed(error, assembler.usage().clone());
                         return;
                     }
                 }
                 Ok(ModelEvent::ToolUseDelta { id, args_delta }) => {
                     if let Err(error) = assembler.push(ModelEvent::ToolUseDelta { id, args_delta }) {
-                        yield ModelTurnItem::Failed(error);
+                        yield ModelTurnItem::Failed(error, assembler.usage().clone());
                         return;
                     }
                 }
@@ -138,7 +140,7 @@ pub fn run_model_turn<'a>(
                         id,
                         name: name.clone(),
                     }) {
-                        yield ModelTurnItem::Failed(error);
+                        yield ModelTurnItem::Failed(error, assembler.usage().clone());
                         return;
                     }
                     yield ModelTurnItem::Event(AgentEvent::ModelStatus {
@@ -148,12 +150,12 @@ pub fn run_model_turn<'a>(
                 }
                 Ok(ModelEvent::ToolUseDone { id, name, args }) => {
                     if let Err(error) = assembler.push(ModelEvent::ToolUseDone { id, name, args }) {
-                        yield ModelTurnItem::Failed(error);
+                        yield ModelTurnItem::Failed(error, assembler.usage().clone());
                         return;
                     }
                 }
                 Err(error) => {
-                    yield ModelTurnItem::Failed(error);
+                    yield ModelTurnItem::Failed(error, assembler.usage().clone());
                     return;
                 }
             }
@@ -163,21 +165,22 @@ pub fn run_model_turn<'a>(
             if requires_terminal_event {
                 yield ModelTurnItem::Failed(ModelError::StreamInterrupted(
                     "stream ended before a complete terminal turn".to_string(),
-                ));
+                ), assembler.usage().clone());
                 return;
             }
             // Compatibility for pre-wave embedded ModelClient implementations
             // whose stream contract used EOF as the terminal marker.
             if let Err(error) = assembler.push(ModelEvent::Done) {
-                yield ModelTurnItem::Failed(error);
+                yield ModelTurnItem::Failed(error, assembler.usage().clone());
                 return;
             }
         }
 
+        let usage = assembler.usage().clone();
         let mut assistant_turn = match assembler.finish() {
             Ok(turn) => turn,
             Err(error) => {
-                yield ModelTurnItem::Failed(error);
+                yield ModelTurnItem::Failed(error, usage);
                 return;
             }
         };
@@ -222,7 +225,7 @@ pub fn run_model_turn<'a>(
             .map_err(|error| ModelError::StreamInterrupted(error.to_string()))
             .and_then(|_| capabilities.validate_assistant_turn(&assistant_turn))
         {
-            yield ModelTurnItem::Failed(error);
+            yield ModelTurnItem::Failed(error, usage);
             return;
         }
         yield ModelTurnItem::Event(AgentEvent::ModelMessage {
@@ -547,8 +550,7 @@ mod tests {
     async fn truncated_stream_never_finishes_a_turn() {
         let mut stream = run_model_turn(
             &IncompleteModel,
-            vec![Message::user("hello")],
-            Vec::new(),
+            rove_models::ModelTurnRequest::new(vec![Message::user("hello")], Vec::new()),
             CancellationToken::new(),
         );
         let mut finished = false;
@@ -556,7 +558,7 @@ mod tests {
         while let Some(item) = stream.next().await {
             match item {
                 ModelTurnItem::Finished(_) => finished = true,
-                ModelTurnItem::Failed(_) => failed = true,
+                ModelTurnItem::Failed(..) => failed = true,
                 _ => {}
             }
         }
@@ -568,8 +570,7 @@ mod tests {
     async fn malformed_tool_arguments_fail_before_a_finished_turn() {
         let mut stream = run_model_turn(
             &MalformedToolModel,
-            vec![Message::user("use echo")],
-            Vec::new(),
+            rove_models::ModelTurnRequest::new(vec![Message::user("use echo")], Vec::new()),
             CancellationToken::new(),
         );
         let mut finished = false;
@@ -577,7 +578,7 @@ mod tests {
         while let Some(item) = stream.next().await {
             match item {
                 ModelTurnItem::Finished(_) => finished = true,
-                ModelTurnItem::Failed(_) => failed = true,
+                ModelTurnItem::Failed(..) => failed = true,
                 _ => {}
             }
         }
@@ -593,22 +594,27 @@ mod tests {
         };
         let mut stream = run_model_turn(
             &model,
-            vec![Message::user("hello")],
-            vec![ModelToolSchema {
-                name: "invalid".to_string(),
-                description: String::new(),
-                parameters: serde_json::json!({
-                    "type": "object",
-                    "properties": {},
-                    "oneOf": []
-                }),
-            }],
+            rove_models::ModelTurnRequest::new(
+                vec![Message::user("hello")],
+                vec![ModelToolSchema {
+                    name: "invalid".to_string(),
+                    description: String::new(),
+                    parameters: serde_json::json!({
+                        "type": "object",
+                        "properties": {},
+                        "oneOf": []
+                    }),
+                }],
+            ),
             CancellationToken::new(),
         );
 
         assert!(matches!(
             stream.next().await,
-            Some(ModelTurnItem::Failed(ModelError::InvalidConfiguration(_)))
+            Some(ModelTurnItem::Failed(
+                ModelError::InvalidConfiguration(_),
+                _
+            ))
         ));
         assert_eq!(dispatches.load(Ordering::SeqCst), 0);
     }
@@ -620,6 +626,7 @@ mod tests {
             completion_tokens: 2,
             total_tokens: 5,
             cached_tokens: 1,
+            cache_creation_tokens: 0,
         };
         let cancel = CancellationToken::new();
         let model = HangingModel {
@@ -627,14 +634,17 @@ mod tests {
         };
         let mut stream = run_model_turn(
             &model,
-            vec![Message::user("hello")],
-            Vec::new(),
+            rove_models::ModelTurnRequest::new(vec![Message::user("hello")], Vec::new()),
             cancel.clone(),
         );
 
         assert!(matches!(
             stream.next().await,
             Some(ModelTurnItem::Event(AgentEvent::ModelStatus { .. }))
+        ));
+        assert!(matches!(
+            stream.next().await,
+            Some(ModelTurnItem::Usage(seen)) if seen == usage
         ));
         assert!(matches!(
             stream.next().await,
@@ -666,8 +676,7 @@ mod tests {
         // path must not invent token counts.
         let mut stream = run_model_turn(
             &model,
-            vec![Message::user("hello")],
-            Vec::new(),
+            rove_models::ModelTurnRequest::new(vec![Message::user("hello")], Vec::new()),
             cancel.clone(),
         );
         let _ = stream.next().await;
@@ -688,8 +697,7 @@ mod tests {
     async fn thinking_delta_is_its_own_event_and_never_answer_text() {
         let mut stream = run_model_turn(
             &ThinkingModel,
-            vec![Message::user("hello")],
-            Vec::new(),
+            rove_models::ModelTurnRequest::new(vec![Message::user("hello")], Vec::new()),
             CancellationToken::new(),
         );
 
@@ -722,8 +730,7 @@ mod tests {
     async fn legacy_eof_clients_remain_compatible_until_they_opt_in() {
         let mut stream = run_model_turn(
             &LegacyEofModel,
-            vec![Message::user("hello")],
-            Vec::new(),
+            rove_models::ModelTurnRequest::new(vec![Message::user("hello")], Vec::new()),
             CancellationToken::new(),
         );
         let mut finished = None;

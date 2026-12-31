@@ -1372,7 +1372,7 @@ impl From<&StreamEvent> for RunViewUpdate {
             StreamEvent::StepResult { record } => Self::StepResult {
                 record: record.as_ref().clone(),
             },
-            StreamEvent::PromptCompacted { summary, state } => Self::PromptCompacted {
+            StreamEvent::PromptCompacted { summary, state, .. } => Self::PromptCompacted {
                 summary: summary.clone(),
                 state: state.clone(),
             },
@@ -1476,6 +1476,7 @@ mod tests {
             completion_tokens: 2,
             total_tokens: 3,
             cached_tokens: 0,
+            cache_creation_tokens: 0,
         }
     }
 
@@ -1609,6 +1610,7 @@ mod tests {
                 record: Box::new(step_record()),
             },
             StreamEvent::PromptCompacted {
+                usage: None,
                 summary: Some("summary".to_string()),
                 state: compaction,
             },
@@ -2374,6 +2376,7 @@ mod tests {
                 metadata: Default::default(),
             },
             StreamEvent::PromptCompacted {
+                usage: None,
                 summary: Some("CANARY_COMPACTION_SUMMARY".to_string()),
                 state: compaction,
             },

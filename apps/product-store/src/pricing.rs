@@ -176,6 +176,7 @@ mod tests {
             completion_tokens: 500_000,
             total_tokens: 1_500_000,
             cached_tokens: 200_000,
+            cache_creation_tokens: 0,
         };
         let snapshot = PricingSnapshot::bundled_for_model("claude-sonnet-4-20250514");
         let cost = snapshot.cost_for(&usage).expect("priced");
@@ -198,6 +199,7 @@ mod tests {
             completion_tokens: 1000,
             total_tokens: 2000,
             cached_tokens: 0,
+            cache_creation_tokens: 0,
         };
         let snapshot = PricingSnapshot::bundled_for_model("fake-raw");
         assert_eq!(snapshot.availability, PricingAvailability::LocalZero);
@@ -212,6 +214,7 @@ mod tests {
             completion_tokens: 0,
             total_tokens: 1_000_000,
             cached_tokens: 250_000,
+            cache_creation_tokens: 0,
         };
         let snapshot = PricingSnapshot::bundled_for_model("gpt-4o");
         let cost = snapshot.cost_for(&usage).expect("priced");

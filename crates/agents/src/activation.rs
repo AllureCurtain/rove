@@ -682,6 +682,11 @@ impl AgentRuntime {
             self.config.constraints.max_steps_cap,
         )?;
         validate_saved_bound(
+            "max_model_turns",
+            profile.max_model_turns.effective,
+            self.config.constraints.max_model_turns_cap,
+        )?;
+        validate_saved_bound(
             "max_tool_calls",
             profile.max_tool_calls.effective,
             self.config.constraints.max_tool_calls_cap,

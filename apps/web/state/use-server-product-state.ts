@@ -1004,6 +1004,7 @@ export function useServerProductState() {
           model: next.model.trim(),
           reasoning: next.reasoning,
           max_steps: next.maxSteps,
+          max_model_turns: current.maxModelTurns,
           expected_revision: current.revision,
         });
         if (catalogRef.current.active.sessionId !== sessionId) {

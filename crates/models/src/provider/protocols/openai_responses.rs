@@ -576,6 +576,7 @@ fn parse_responses_usage(usage: &serde_json::Value) -> Usage {
         completion_tokens,
         total_tokens,
         cached_tokens,
+        cache_creation_tokens: 0,
     }
 }
 

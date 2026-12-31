@@ -224,6 +224,7 @@ mod tests {
             completion_tokens: 30,
             total_tokens: 150,
             cached_tokens: 20,
+            cache_creation_tokens: 0,
         });
         state.run_lifecycle = RunLifecycle::Completed;
         state

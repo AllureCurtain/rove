@@ -245,7 +245,7 @@ async fn run_exec_with_source(
         .assemble_run(&message, None, resume_state.as_ref(), false)
         .await?;
     let run_id = RunId::new();
-    let run_handle = runtime.state_store.start_run(
+    let run_handle = runtime.state_store.start_run_with_resume_link(
         resume_state
             .as_ref()
             .filter(|_| !fork)
@@ -257,6 +257,10 @@ async fn run_exec_with_source(
             .map(|state| state.job_id)
             .unwrap_or_default(),
         run_id,
+        resume_state
+            .as_ref()
+            .filter(|_| !fork)
+            .map(|state| state.run_id),
     )?;
 
     tracing::info!(%run_handle.run_id, "Starting exec run");

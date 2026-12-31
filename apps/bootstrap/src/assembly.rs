@@ -115,6 +115,7 @@ pub fn build_engine_with_registry(
         allow_remediation_procedures: options.config.runtime.agent.allow_remediation_procedures,
         constraints: rove_agents::validation::OperatorConstraints {
             max_steps_cap: Some(options.max_steps),
+            max_model_turns_cap: execution_policy.budgets.max_model_turns,
             max_tool_calls_cap: execution_policy.budgets.max_tool_calls,
             max_procedure_selections_cap: Some(
                 options.config.runtime.agent.max_procedure_selections,
@@ -264,9 +265,8 @@ pub fn build_review_engine(
         EngineConfig {
             max_steps: max_steps.clamp(1, 256),
             plan_enabled: false,
-            execution_policy: Some(ExecutionPolicy::from_max_steps_and_plan_flag(
+            execution_policy: Some(ExecutionPolicy::react_with_model_turns(
                 max_steps.clamp(1, 256),
-                false,
             )),
             provider_retry,
             silent_turn_recovery,

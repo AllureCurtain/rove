@@ -150,7 +150,7 @@ After reviewing the package, grant its instruction capability with `rove trust g
 
 Purpose: bound how much work a run and each plan step may do.
 
-Defaults: `max_steps` (default 20) caps planned step attempts. Each plan step additionally gets its own model-turn ceiling, `max_model_turns_per_step` (default 48), so one step can alternate thinking with tool calls and still synthesize a conclusion without draining the whole run.
+A PlanReact run defaults to 20 planned step attempts (`max_steps`). Each step defaults to 48 model turns (`max_model_turns_per_step`). A React run defaults to 80 model turns (`max_model_turns`). Set `execution_defaults.max_model_turns` in an Agent definition to request a separate turn limit within the operator's cap.
 
 Override: the user config (`~/.rove/config.toml` by default) may set any `[runtime.execution]` field, and once the `project_configuration` trust capability is granted a workspace `.rove/config.toml` may do the same — `max_plan_steps`, `max_step_attempts`, `max_model_turns`, `max_model_turns_per_step`, `max_tool_calls`, `max_tool_calls_per_step`, `max_plan_revisions`, `max_model_repairs`, `max_finalization_turns`, `max_wall_time_ms`, `max_total_tokens`, `max_cost_microunits`. The numeric fields also accept `ROVE_EXECUTION_*` environment variables (`ROVE_EXECUTION_MAX_MODEL_TURNS_PER_STEP`, `ROVE_EXECUTION_MAX_MODEL_TURNS`, `ROVE_EXECUTION_MAX_TOOL_CALLS`, `ROVE_EXECUTION_MAX_TOOL_CALLS_PER_STEP`, `ROVE_EXECUTION_MAX_STEP_ATTEMPTS`, `ROVE_EXECUTION_MAX_PLAN_STEPS`, `ROVE_EXECUTION_MAX_PLAN_REVISIONS`, `ROVE_EXECUTION_MAX_MODEL_REPAIRS`, `ROVE_EXECUTION_MAX_FINALIZATION_TURNS`, `ROVE_EXECUTION_MAX_WALL_TIME_MS`, `ROVE_EXECUTION_MAX_TOTAL_TOKENS`, `ROVE_EXECUTION_MAX_COST_MICROUNITS`); `evaluator_mode` and `finalizer_policy` remain config-file-only. Precedence is user config < project config < env.
 
@@ -159,7 +159,9 @@ Override: the user config (`~/.rove/config.toml` by default) may set any `[runti
 max_model_turns_per_step = 24
 ```
 
-Zero is rejected at load; a per-step limit may not exceed its matching global limit.
+Zero is rejected at load. When a global model-turn limit is lower than the implicit per-step default, the runtime lowers that default to match. An explicitly configured per-step ceiling must fit the global limit.
+
+The wall-time limit applies during model streaming, retry delays and tool execution, including inline tasks. Explicitly resuming an interrupted execution continues its cumulative time and counters. A new task in the same conversation starts with a fresh budget.
 
 `max_tool_calls` includes the parent’s `task` calls, each inline child’s tool calls, and matching command hooks. Planned steps share `max_tool_calls_per_step` with their inline children. The runtime reserves the complete batch before dispatch; an unaffordable batch executes no tools. Reservations are retained on cancellation, failed hooks and same-run recovery, so budget usage can exceed the number of tools that actually ran. A completed child does not replenish the parent’s allowance.
 

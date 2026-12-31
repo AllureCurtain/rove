@@ -326,6 +326,8 @@ pub enum StreamEvent {
         r#state: PromptCompactionState,
         #[serde(default, deserialize_with = "present")]
         r#summary: Option<Option<String>>,
+        #[serde(default, deserialize_with = "present")]
+        r#usage: Option<Option<Usage>>,
     },
     #[serde(rename = "memory_flushed")]
     MemoryFlushed {
@@ -697,6 +699,8 @@ pub struct ExecutionBudgetSnapshot {
     pub r#exhausted: Option<Option<ExecutionBudgetExhaustion>>,
     #[serde(default, deserialize_with = "present")]
     pub r#limits: Option<ExecutionBudgetLimits>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#segment_baseline: Option<ExecutionBudgetUsage>,
 }
 #[derive(Deserialize)]
 pub struct ExecutionDegradation {
@@ -737,6 +741,8 @@ pub struct ToolCallRef {
 }
 #[derive(Deserialize)]
 pub struct Usage {
+    #[serde(default, deserialize_with = "present")]
+    pub r#cache_creation_tokens: Option<u64>,
     #[serde(default, deserialize_with = "present")]
     pub r#cached_tokens: Option<u64>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
@@ -1448,6 +1454,12 @@ pub enum ProcedureDeviationReason {
 #[derive(Deserialize)]
 pub struct ExecutionBudgetUsage {
     #[serde(default, deserialize_with = "present")]
+    pub r#cache_creation_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#cached_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#completion_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
     pub r#cost_microunits: Option<u64>,
     #[serde(default, deserialize_with = "present")]
     pub r#evaluator_turns: Option<u64>,
@@ -1463,6 +1475,8 @@ pub struct ExecutionBudgetUsage {
     pub r#plan_steps: Option<u64>,
     #[serde(default, deserialize_with = "present")]
     pub r#planner_turns: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#prompt_tokens: Option<u64>,
     #[serde(default, deserialize_with = "present")]
     pub r#replanner_turns: Option<u64>,
     #[serde(default, deserialize_with = "present")]

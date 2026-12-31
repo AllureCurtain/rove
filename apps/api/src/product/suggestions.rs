@@ -153,6 +153,7 @@ pub(crate) async fn suggest_product_session_followups(
         completion_tokens: usage.completion_tokens,
         total_tokens: usage.total_tokens,
         cached_tokens: usage.cached_tokens,
+        cache_creation_tokens: usage.cache_creation_tokens,
     });
     if response.usage.is_some() {
         tracing::debug!(

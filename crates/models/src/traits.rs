@@ -144,6 +144,28 @@ pub enum ModelEvent {
     Done,
 }
 
+/// Protocol-independent inputs and options for one logical model turn.
+#[derive(Debug, Clone, Default)]
+pub struct ModelTurnRequest {
+    pub messages: Vec<Message>,
+    pub tools: Vec<ModelToolSchema>,
+    pub system_blocks: Vec<crate::ContentBlock>,
+    pub cache_key_anchor: Option<String>,
+    pub max_output_tokens: Option<u32>,
+    pub session_affinity: Option<String>,
+    pub disable_continuation: bool,
+}
+
+impl ModelTurnRequest {
+    pub fn new(messages: Vec<Message>, tools: Vec<ModelToolSchema>) -> Self {
+        Self {
+            messages,
+            tools,
+            ..Self::default()
+        }
+    }
+}
+
 /// Trait for LLM model clients.
 ///
 /// Implementations wrap specific providers (OpenAI, Anthropic, Ollama).
@@ -158,6 +180,13 @@ pub trait ModelClient: Send + Sync {
         messages: &[Message],
         tools: &[ModelToolSchema],
     ) -> BoxStream<'_, Result<ModelEvent, ModelError>>;
+
+    fn stream_request(
+        &self,
+        request: &ModelTurnRequest,
+    ) -> BoxStream<'_, Result<ModelEvent, ModelError>> {
+        self.stream(&request.messages, &request.tools)
+    }
 
     /// The model identifier (for logging/tracing).
     fn model_id(&self) -> &str;

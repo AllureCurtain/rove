@@ -260,6 +260,7 @@ pub(crate) fn normalize_ollama_chat_line(line: &str) -> serde_json::Result<Vec<M
                 .unwrap_or(0) as u32,
             total_tokens: 0,
             cached_tokens: 0,
+            cache_creation_tokens: 0,
         };
         let total_tokens = usage.prompt_tokens + usage.completion_tokens;
         events.push(ModelEvent::Usage {

@@ -87,6 +87,32 @@ pub(crate) fn run_planned_loop<'a>(
             state.execution_lifecycle.budget_usage.clone(),
             false,
         );
+        let cancel_token = cancel_token.child_token();
+        let _cancel_on_exit = cancel_token.clone().drop_guard();
+        let deadline_cancel = CancellationToken::new();
+        let deadline = budget.wall_time_deadline().map(tokio::time::Instant::from_std);
+        if let Some(deadline) = deadline {
+            let run_cancel = cancel_token.clone();
+            let deadline_cancel = deadline_cancel.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = tokio::time::sleep_until(deadline) => {
+                        deadline_cancel.cancel();
+                        run_cancel.cancel();
+                    }
+                    _ = run_cancel.cancelled() => {}
+                }
+            });
+        }
+
+        macro_rules! check_deadline {
+            () => {
+                if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+                    deadline_cancel.cancel();
+                    cancel_token.cancel();
+                }
+            };
+        }
         let mut plan_identity = ledger.plan_identity().unwrap_or_else(PlanIdentity::fresh);
         let capability_summary = ctx.capability_snapshot.planner_summary();
         let planner_context = PlannerContext {
@@ -96,7 +122,14 @@ pub(crate) fn run_planned_loop<'a>(
 
         macro_rules! finish_planned {
             ($finish_reason:expr, $direct_output:expr) => {{
-                let finish_reason = $finish_reason;
+                check_deadline!();
+                let finish_reason = if deadline_cancel.is_cancelled() {
+                    let exhaustion = budget.exhaust_wall_time(ExecutionPhase::Step);
+                    budget.mark_exhausted(exhaustion);
+                    PlanFinishReason::BudgetExhausted
+                } else {
+                    $finish_reason
+                };
                 let direct_output: Option<String> = $direct_output;
                 let revisions = ledger.plan_lifecycle.revisions.clone();
                 let records = ledger.step_records.clone();
@@ -115,19 +148,32 @@ pub(crate) fn run_planned_loop<'a>(
                         direct_output: direct_output.as_deref(),
                     },
                     &mut budget,
+                    &deadline_cancel,
                 )
                 .await;
                 for event in transition.events {
                     yield LoopItem::Event(event);
                 }
                 yield LoopItem::Complete {
-                    reason: transition.reason,
+                    reason: if deadline_cancel.is_cancelled() {
+                        TerminationReason::TimeLimit
+                    } else {
+                        transition.reason
+                    },
                     output: transition.output,
                 };
                 return;
             }};
         }
 
+        check_deadline!();
+        if budget.refresh_wall_time(ExecutionPhase::Run).is_err() {
+            deadline_cancel.cancel();
+            cancel_token.cancel();
+        }
+        if deadline_cancel.is_cancelled() {
+            finish_planned!(PlanFinishReason::BudgetExhausted, None);
+        }
         if state.plan.is_none() {
             if let Err(exhaustion) = budget.reserve_model_turn(ExecutionPhase::Planner) {
                 budget.mark_exhausted(exhaustion);
@@ -137,38 +183,26 @@ pub(crate) fn run_planned_loop<'a>(
                 });
                 finish_planned!(PlanFinishReason::BudgetExhausted, None);
             }
+            let mut usage = Usage::default();
             let draft_result = tokio::select! {
                 biased;
-                _ = cancel_token.cancelled() => {
-                    finish_planned!(PlanFinishReason::Cancelled, None);
-                }
-                result = planner.draft_accounted(
-                    ctx.model,
-                    &state.user_message,
-                    // The executor receives the complete conversation below.
-                    // A new plan is scoped to this turn's goal; replaying prior
-                    // user/tool rounds here causes compatible providers to
-                    // reproduce an older plan instead of planning the current
-                    // follow-up. Replanning still receives its explicit failure
-                    // context through `replan_and_build_revision`.
-                    &[],
-                    planner_context,
-                ) => result,
+                _ = cancel_token.cancelled() => None,
+                // A new plan is scoped to this goal. Replanning supplies its own failure history.
+                result = planner.draft_accounted(ctx.model, &state.user_message, &[], planner_context, &mut usage) => Some(result),
+            };
+            if let Err(exhaustion) = budget.record_tokens(&usage, ExecutionPhase::Planner) {
+                budget.mark_exhausted(exhaustion);
+                yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+                    phase: ExecutionPhase::Planner,
+                    snapshot: Box::new(budget.snapshot()),
+                });
+                finish_planned!(PlanFinishReason::BudgetExhausted, None);
+            }
+            let Some(draft_result) = draft_result else {
+                finish_planned!(PlanFinishReason::Cancelled, None);
             };
             match draft_result {
-                Ok(draft) => {
-                    if let Err(exhaustion) = budget.record_tokens(
-                        &draft.usage,
-                        ExecutionPhase::Planner,
-                    ) {
-                        budget.mark_exhausted(exhaustion);
-                        yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
-                            phase: ExecutionPhase::Planner,
-                            snapshot: Box::new(budget.snapshot()),
-                        });
-                        finish_planned!(PlanFinishReason::BudgetExhausted, None);
-                    }
-                    let drafted = draft.plan;
+                Ok(drafted) => {
                     if let Err(exhaustion) = budget.validate_plan_steps(
                         drafted.steps.len(),
                         ExecutionPhase::Planner,
@@ -227,6 +261,7 @@ pub(crate) fn run_planned_loop<'a>(
                             plan: drafted.clone(),
                             offered_modes,
                         };
+                        check_deadline!();
                         let decision = tokio::select! {
                             biased;
                             _ = cancel_token.cancelled() => {
@@ -237,14 +272,14 @@ pub(crate) fn run_planned_loop<'a>(
                                 });
                                 finish_planned!(PlanFinishReason::Cancelled, None);
                             }
-                            pending = provider.begin_plan_approval(request) => {
-                                match pending {
+                            decision = async {
+                                match provider.begin_plan_approval(request).await {
                                     Ok(pending) => pending.resolve().await,
                                     Err(_) => rove_foundation::types::PlanApprovalDecision::Reject(
                                         None,
                                     ),
                                 }
-                            }
+                            } => decision,
                         };
                         match decision {
                             rove_foundation::types::PlanApprovalDecision::Approve(policy) => {
@@ -367,6 +402,10 @@ pub(crate) fn run_planned_loop<'a>(
             .map(|record| record.summary.clone());
 
         while let Some(active_plan) = state.plan.as_mut() {
+            check_deadline!();
+            if deadline_cancel.is_cancelled() {
+                finish_planned!(PlanFinishReason::BudgetExhausted, final_output.clone());
+            }
 
             // Resume may observe `step_result` after the task-state projection
             // already advanced the compatibility plan cursor. Select the
@@ -432,7 +471,8 @@ pub(crate) fn run_planned_loop<'a>(
                             });
                             finish_planned!(PlanFinishReason::BudgetExhausted, final_output.clone());
                         }
-                        let (replacement, mut revision, usage) = match replan_and_build_revision(
+                        let mut usage = Usage::default();
+                        let transition = replan_and_build_revision(
                             planner,
                             ctx.model,
                             active_plan,
@@ -446,17 +486,8 @@ pub(crate) fn run_planned_loop<'a>(
                             planner_context,
                             &mut state.history,
                             cancel_token.clone(),
-                        )
-                        .await
-                        {
-                            Ok(transition) => transition,
-                            Err(ReplanError::Cancelled) => {
-                                finish_planned!(PlanFinishReason::Cancelled, final_output.clone());
-                            }
-                            Err(ReplanError::Failed(reason)) => {
-                                finish_planned!(PlanFinishReason::Partial, Some(reason));
-                            }
-                        };
+                            &mut usage,
+                        ).await;
                         if let Err(exhaustion) = budget.record_tokens(&usage, ExecutionPhase::Replanner) {
                             budget.mark_exhausted(exhaustion);
                             yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
@@ -465,6 +496,15 @@ pub(crate) fn run_planned_loop<'a>(
                             });
                             finish_planned!(PlanFinishReason::BudgetExhausted, final_output.clone());
                         }
+                        let (replacement, mut revision) = match transition {
+                            Ok(transition) => transition,
+                            Err(ReplanError::Cancelled) => {
+                                finish_planned!(PlanFinishReason::Cancelled, final_output.clone());
+                            }
+                            Err(ReplanError::Failed(reason)) => {
+                                finish_planned!(PlanFinishReason::Partial, Some(reason));
+                            }
+                        };
                         if let Err(exhaustion) = budget.validate_plan_steps(
                             replacement.steps.len(),
                             ExecutionPhase::Replanner,
@@ -548,7 +588,8 @@ pub(crate) fn run_planned_loop<'a>(
                     });
                     finish_planned!(PlanFinishReason::BudgetExhausted, final_output.clone());
                 }
-                let (replacement, mut revision, usage) = match replan_and_build_revision(
+                let mut usage = Usage::default();
+                let transition = replan_and_build_revision(
                     planner,
                     ctx.model,
                     active_plan,
@@ -562,15 +603,8 @@ pub(crate) fn run_planned_loop<'a>(
                     planner_context,
                     &mut state.history,
                     cancel_token.clone(),
-                ).await {
-                    Ok(transition) => transition,
-                    Err(ReplanError::Cancelled) => {
-                        finish_planned!(PlanFinishReason::Cancelled, final_output.clone());
-                    }
-                    Err(ReplanError::Failed(reason)) => {
-                        finish_planned!(PlanFinishReason::Partial, Some(reason));
-                    }
-                };
+                    &mut usage,
+                ).await;
                 if let Err(exhaustion) = budget.record_tokens(&usage, ExecutionPhase::Replanner) {
                     budget.mark_exhausted(exhaustion);
                     yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
@@ -579,6 +613,15 @@ pub(crate) fn run_planned_loop<'a>(
                     });
                     finish_planned!(PlanFinishReason::BudgetExhausted, final_output.clone());
                 }
+                let (replacement, mut revision) = match transition {
+                    Ok(transition) => transition,
+                    Err(ReplanError::Cancelled) => {
+                        finish_planned!(PlanFinishReason::Cancelled, final_output.clone());
+                    }
+                    Err(ReplanError::Failed(reason)) => {
+                        finish_planned!(PlanFinishReason::Partial, Some(reason));
+                    }
+                };
                 if let Err(exhaustion) = budget.validate_plan_steps(
                     replacement.steps.len(),
                     ExecutionPhase::Replanner,
@@ -766,8 +809,11 @@ pub(crate) fn run_planned_loop<'a>(
                 max_total_tokens,
                 budget: budget.snapshot(),
             };
-            let mut runner = run_step(ctx.clone(), runner_input, cancel_token.clone());
+            let mut runner = run_step(
+                ctx.clone(), runner_input, cancel_token.clone(), deadline_cancel.clone(),
+            );
             let runner_result = loop {
+                check_deadline!();
                 match runner.next().await {
                     Some(StepRunnerItem::Event(event)) => yield LoopItem::Event(event),
                     Some(StepRunnerItem::Finished(result)) => break Some(result),
@@ -954,27 +1000,23 @@ async fn evaluate_record_transition(
             budget: &budget_snapshot,
             repair_error: repair_error.as_deref(),
         };
-        match evaluator
-            .evaluate_model(model, context, cancel.clone())
-            .await
-        {
-            Ok(model_evaluation) => {
-                if let Err(exhaustion) =
-                    budget.record_tokens(&model_evaluation.usage, ExecutionPhase::Evaluator)
-                {
-                    budget.mark_exhausted(exhaustion);
-                }
+        let mut usage = Usage::default();
+        let evaluation = evaluator
+            .evaluate_model(model, context, cancel.clone(), &mut usage)
+            .await;
+        if let Err(exhaustion) = budget.record_tokens(&usage, ExecutionPhase::Evaluator) {
+            budget.mark_exhausted(exhaustion);
+        }
+        match evaluation {
+            Ok(decision) => {
                 events.push(StreamEvent::ExecutionBudgetUpdated {
                     phase: ExecutionPhase::Evaluator,
                     snapshot: Box::new(budget.snapshot()),
                 });
-                return EvaluationTransition {
-                    decision: model_evaluation.record,
-                    events,
-                };
+                return EvaluationTransition { decision, events };
             }
             Err(error) => {
-                let can_repair = repair_error.is_none();
+                let can_repair = repair_error.is_none() && !cancel.is_cancelled();
                 if can_repair && budget.reserve_repair(ExecutionPhase::Evaluator).is_ok() {
                     repair_error = Some(error.to_string());
                     continue;
@@ -1021,6 +1063,7 @@ async fn finalize_planned_run(
     finalizer: &Finalizer,
     evidence: FinalizationEvidence<'_>,
     budget: &mut ExecutionBudgetTracker,
+    deadline_cancel: &CancellationToken,
 ) -> PlannedFinalization {
     let LifecycleContext {
         model,
@@ -1055,29 +1098,26 @@ async fn finalize_planned_run(
     }];
 
     let mut result = None;
-    if preferred_mode == FinalizationMode::Model {
+    if preferred_mode == FinalizationMode::Model && !cancel.is_cancelled() {
         match budget.reserve_model_turn(ExecutionPhase::Finalizer) {
             Ok(()) => {
                 let budget_after_reservation = budget.usage().clone();
-                match finalizer
+                let mut usage = Usage::default();
+                let outcome = finalizer
                     .model(
                         model,
                         &context,
                         started.clone(),
                         budget_after_reservation,
                         cancel,
+                        &mut usage,
                     )
-                    .await
-                {
-                    Ok(mut finalized) => {
-                        if let Err(exhaustion) =
-                            budget.record_tokens(&finalized.usage, ExecutionPhase::Finalizer)
-                        {
-                            budget.mark_exhausted(exhaustion);
-                        }
-                        finalized.record.budget_after = budget.usage().clone();
-                        result = Some(finalized);
-                    }
+                    .await;
+                if let Err(exhaustion) = budget.record_tokens(&usage, ExecutionPhase::Finalizer) {
+                    budget.mark_exhausted(exhaustion);
+                }
+                match outcome {
+                    Ok(finalized) => result = Some(finalized),
                     Err(error) => events.push(StreamEvent::ExecutionDegraded {
                         record: degradation(
                             ExecutionPhase::Finalizer,
@@ -1103,7 +1143,19 @@ async fn finalize_planned_run(
         }
     }
 
-    let finalized = result.unwrap_or_else(|| {
+    let timed_out = deadline_cancel.is_cancelled();
+    let finish_reason = if timed_out {
+        let exhaustion = budget.exhaust_wall_time(ExecutionPhase::Finalizer);
+        budget.mark_exhausted(exhaustion);
+        PlanFinishReason::BudgetExhausted
+    } else {
+        finish_reason
+    };
+    let context = FinalizationContext {
+        finish_reason,
+        ..context
+    };
+    let mut finalized = result.unwrap_or_else(|| {
         finalizer.deterministic(
             &context,
             started,
@@ -1111,6 +1163,10 @@ async fn finalize_planned_run(
             budget.usage().clone(),
         )
     });
+    if let Err(exhaustion) = budget.refresh_wall_time(ExecutionPhase::Finalizer) {
+        budget.mark_exhausted(exhaustion);
+    }
+    finalized.record.budget_after = budget.usage().clone();
     events.push(StreamEvent::ExecutionBudgetUpdated {
         phase: ExecutionPhase::Finalizer,
         snapshot: Box::new(budget.snapshot()),
@@ -1214,7 +1270,8 @@ async fn replan_and_build_revision(
     planner_context: PlannerContext<'_>,
     history: &mut Vec<Message>,
     cancel_token: CancellationToken,
-) -> Result<(TaskPlan, PlanRevision, Usage), ReplanError> {
+    usage: &mut Usage,
+) -> Result<(TaskPlan, PlanRevision), ReplanError> {
     history.push(Message::user(planned_step_failure_message(
         trigger_step_title,
         reason,
@@ -1227,12 +1284,11 @@ async fn replan_and_build_revision(
             &active_plan.goal,
             history,
             planner_context,
+            usage,
         ) => {
             result.map_err(|err| ReplanError::Failed(format!("Planner error: {err}")))
         }
     }?;
-    let usage = replacement.usage;
-    let replacement = replacement.plan;
     let parent_remaining_ids: Vec<_> = active_plan
         .steps
         .iter()
@@ -1297,7 +1353,7 @@ async fn replan_and_build_revision(
     revision
         .validate()
         .map_err(|err| ReplanError::Failed(format!("invalid replacement plan revision: {err}")))?;
-    Ok((replacement, revision, usage))
+    Ok((replacement, revision))
 }
 
 enum ReplanError {

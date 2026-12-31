@@ -184,6 +184,7 @@ pub struct OperatorConstraints {
     /// Capabilities the operator forbids. Always wins.
     pub denied_capabilities: BTreeSet<String>,
     pub max_steps_cap: Option<u32>,
+    pub max_model_turns_cap: Option<u32>,
     pub max_tool_calls_cap: Option<u32>,
     pub max_procedure_selections_cap: Option<u32>,
     /// Memory scopes/types the operator permits.
@@ -614,6 +615,10 @@ fn validate_execution_defaults(
     // manifest mistake, not a valid tightening.
     let budgets = [
         ("execution_defaults.max_steps", defaults.max_steps),
+        (
+            "execution_defaults.max_model_turns",
+            defaults.max_model_turns,
+        ),
         ("execution_defaults.max_tool_calls", defaults.max_tool_calls),
     ];
     for (field, value) in budgets {
@@ -629,6 +634,11 @@ fn validate_execution_defaults(
     // Asking for more than the operator cap is not an error — it is clamped
     // (§8.7) — but the author should know the request had no effect.
     let over_cap = [
+        (
+            "execution_defaults.max_model_turns",
+            defaults.max_model_turns,
+            constraints.max_model_turns_cap,
+        ),
         (
             "execution_defaults.max_steps",
             defaults.max_steps,
@@ -1220,6 +1230,17 @@ default_instructions_path = "instructions.md"
         assert!(
             validate_definition(&zero, &selector(), &OperatorConstraints::unconstrained())
                 .has_code("zero_budget")
+        );
+
+        let mut zero_turns = valid_manifest();
+        zero_turns.execution_defaults.max_model_turns = Some(0);
+        assert!(
+            validate_definition(
+                &zero_turns,
+                &selector(),
+                &OperatorConstraints::unconstrained()
+            )
+            .has_code("zero_budget")
         );
 
         let mut unknown = valid_manifest();

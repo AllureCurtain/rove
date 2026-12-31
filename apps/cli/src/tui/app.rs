@@ -64,6 +64,7 @@ pub struct TuiApp {
     pub state: TuiState,
     session_id: SessionId,
     active_resume_state: Option<TaskState>,
+    resume_execution: bool,
     resume_claim: Option<ResumeJobClaim>,
     pressed_keys: PressedKeys,
     pending_run_id: Option<RunId>,
@@ -86,6 +87,7 @@ impl TuiApp {
         Self {
             state,
             session_id,
+            resume_execution: active_resume_state.is_some(),
             active_resume_state,
             resume_claim: None,
             pressed_keys: PressedKeys::default(),
@@ -601,6 +603,9 @@ where
     E: Stream<Item = io::Result<Event>> + Unpin,
 {
     let mut app = TuiApp::new(active_resume_state);
+    if let Some(state) = app.active_resume_state.as_ref() {
+        app.resume_execution = can_resume_execution(runtime, state.run_id).await;
+    }
     app.state.interaction_key_mode = interaction_key_mode;
     app.state.workspace_root = runtime.workspace.root.display().to_string();
     app.state.workspace_kind = format!("{:?}", runtime.workspace.kind).to_ascii_lowercase();
@@ -928,11 +933,22 @@ async fn select_resume_session(
         app.pending_startup_events.clear();
         app.pending_run_id = None;
     }
+    app.resume_execution = can_resume_execution(runtime, resume_state.run_id).await;
     app.set_active_resume_state(resume_state);
     if changed_session {
         restore_selected_history(runtime, app).await;
     }
     Ok(())
+}
+
+async fn can_resume_execution(runtime: &CliRuntime, run_id: RunId) -> bool {
+    runtime
+        .state_store
+        .load_report(run_id)
+        .await
+        .map_or(true, |report| {
+            report.termination_reason != TerminationReason::Final
+        })
 }
 
 async fn restore_selected_history(runtime: &CliRuntime, app: &mut TuiApp) {
@@ -1787,7 +1803,17 @@ where
     let (session_id, job_id, generated_run_id) = app.next_run_identity();
     let run_id = requested_run_id.unwrap_or(generated_run_id);
     let resume_claim = app.resume_claim.take();
-    let run = match runtime.state_store.start_run(session_id, job_id, run_id) {
+    let predecessor = app
+        .active_resume_state
+        .as_ref()
+        .filter(|state| app.resume_execution && state.run_id != run_id)
+        .map(|state| state.run_id);
+    let run = match runtime.state_store.start_run_with_resume_link(
+        session_id,
+        job_id,
+        run_id,
+        predecessor,
+    ) {
         Ok(run) => run,
         Err(error) => {
             if let Some(claim) = resume_claim {
@@ -1808,17 +1834,21 @@ where
             return Err(error.into());
         }
     };
-    let resume_state = app.active_resume_state.clone().map(|state| {
-        if state.run_id == run_id {
-            state
-        } else {
-            project_tui_follow_up_state(state)
+    let resume_execution = std::mem::take(&mut app.resume_execution);
+    let resume_state = app.active_resume_state.clone().map(|mut state| {
+        if !resume_execution && state.run_id != run_id {
+            state.reset_execution_for_follow_up();
         }
+        state
     });
     let request = run.request(message.clone(), Vec::new(), resume_state.clone());
     let trace_writer = run.trace_writer.clone();
     let cancel = CancellationToken::new();
-    let mut engine_stream = engine.run_with_cancel(request, Some(trace_writer), cancel.clone());
+    let mut engine_stream = if resume_execution {
+        engine.resume_with_cancel(request, Some(trace_writer), cancel.clone())
+    } else {
+        engine.run_with_cancel(request, Some(trace_writer), cancel.clone())
+    };
     let runtime_identity = Some(engine_stream.runtime_identity().clone());
     let agent_profile = engine_stream.agent_profile().cloned();
     let run_control = engine_stream.control().clone();
@@ -1913,22 +1943,6 @@ where
         reason: outcome.reason,
         exit_requested: ui_result.exit_requested,
     })
-}
-
-fn project_tui_follow_up_state(mut state: TaskState) -> TaskState {
-    // A follow-up keeps the durable conversation but starts a fresh execution
-    // turn. Replaying a terminal plan/ledger would make the Engine immediately
-    // re-emit the previous completion without asking the model.
-    state.step = 0;
-    state.plan = None;
-    state.step_ledger = Default::default();
-    if let Some(checkpoint) = state.checkpoint.as_mut() {
-        checkpoint.last_step = 0;
-        checkpoint.plan = None;
-        checkpoint.step_ledger = Default::default();
-        checkpoint.last_event_seq = None;
-    }
-    state
 }
 
 fn is_message_lifecycle_event(event: &StreamEvent) -> bool {
@@ -2411,9 +2425,9 @@ mod tests {
     use super::{
         ActiveUiControl, InteractionController, PressedKeys, ShutdownInput, ShutdownSignal, TuiApp,
         TuiEngineRun, active_ui_loop, apply_idle_effects, claim_next_tui_successor,
-        discard_queued_interactions, is_terminal_index_status, project_tui_follow_up_state,
-        redrive_stranded_tui_successor, run_loop, run_prompt, run_prompt_with_engine,
-        select_resume_session, test_control, test_message_service,
+        discard_queued_interactions, is_terminal_index_status, redrive_stranded_tui_successor,
+        run_loop, run_prompt, run_prompt_with_engine, select_resume_session, test_control,
+        test_message_service,
     };
 
     const REAL_TUI_TURN_TIMEOUT: Duration = Duration::from_secs(300);
@@ -2795,6 +2809,14 @@ mod tests {
             current_step: 1,
         };
         let history = vec![Message::user("first"), Message::assistant("done")];
+        let execution_lifecycle = rove_foundation::execution::ExecutionLifecycleState {
+            budget_usage: rove_foundation::execution::ExecutionBudgetUsage {
+                model_turns: 6,
+                wall_time_ms: 300,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         let state = TaskState {
             schema_version: 1,
             session_id: SessionId::new(),
@@ -2819,7 +2841,7 @@ mod tests {
                 runtime_identity: None,
                 agent_profile: None,
                 step_ledger: Default::default(),
-                execution_lifecycle: Default::default(),
+                execution_lifecycle: execution_lifecycle.checkpoint(),
                 message_deliveries: Vec::new(),
                 history_pruned: false,
             }),
@@ -2827,19 +2849,22 @@ mod tests {
             runtime_identity: None,
             agent_profile: None,
             step_ledger: Default::default(),
-            execution_lifecycle: Default::default(),
+            execution_lifecycle,
         };
 
-        let projected = project_tui_follow_up_state(state);
+        let mut projected = state;
+        projected.reset_execution_for_follow_up();
 
         assert_eq!(projected.step, 0);
         assert!(projected.plan.is_none());
+        assert!(projected.execution_lifecycle.is_empty());
         assert_eq!(projected.history, history);
         assert_eq!(projected.summary.as_deref(), Some("completed summary"));
         let checkpoint = projected.checkpoint.unwrap();
         assert_eq!(checkpoint.last_step, 0);
         assert!(checkpoint.plan.is_none());
         assert!(checkpoint.last_event_seq.is_none());
+        assert_eq!(checkpoint.execution_lifecycle, Default::default());
         assert_eq!(checkpoint.preserved_tail, history);
         assert_eq!(checkpoint.summary.as_deref(), Some("checkpoint summary"));
     }
@@ -3743,7 +3768,7 @@ mod tests {
             }),
             tool_registry(&workspace),
             ContextManager::new("You are a test agent.".to_string()),
-            EngineConfig::new(1, false),
+            EngineConfig::new(1, false).with_max_model_turns(1),
             workspace.clone(),
             ApprovalPolicy::Never,
         );

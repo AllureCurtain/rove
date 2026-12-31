@@ -277,7 +277,11 @@ fn redacted_history(messages: &[rove_models::Message]) -> Vec<rove_models::Messa
 /// are not resumable state, and an in-flight tool whose outcome never reached
 /// the trace must stay indeterminate rather than be assumed complete.
 fn apply_event(state: &mut TaskState, event: &StreamEvent) -> bool {
-    match event {
+    let observed_usage = state
+        .execution_lifecycle
+        .budget_usage
+        .observe_model_usage(event);
+    let changed = match event {
         StreamEvent::ExecutionStrategySelected { policy } => {
             let next = Some(policy.clone());
             replace_if_changed(&mut state.execution_lifecycle.policy, next)
@@ -418,6 +422,7 @@ fn apply_event(state: &mut TaskState, event: &StreamEvent) -> bool {
         StreamEvent::PromptCompacted {
             summary,
             state: compacted,
+            ..
         } => {
             let mut advanced = match summary.clone() {
                 Some(summary) => replace_if_changed(&mut state.summary, Some(summary)),
@@ -450,7 +455,8 @@ fn apply_event(state: &mut TaskState, event: &StreamEvent) -> bool {
         // into resume state would invite a re-dispatch of finished work.
         StreamEvent::ToolArtifactStored { .. } | StreamEvent::ToolArtifactRejected { .. } => false,
         _ => false,
-    }
+    };
+    changed || observed_usage
 }
 
 /// Finalization is single-authority and monotonic: a `completed` record
@@ -831,6 +837,7 @@ mod tests {
                 StreamEvent::ExecutionBudgetUpdated {
                     phase: ExecutionPhase::Step,
                     snapshot: Box::new(ExecutionBudgetSnapshot {
+                        segment_baseline: None,
                         limits: Default::default(),
                         consumed: ExecutionBudgetUsage {
                             model_turns: 4,
@@ -843,6 +850,7 @@ mod tests {
                 StreamEvent::ExecutionBudgetUpdated {
                     phase: ExecutionPhase::Finalizer,
                     snapshot: Box::new(ExecutionBudgetSnapshot {
+                        segment_baseline: None,
                         limits: Default::default(),
                         consumed: ExecutionBudgetUsage {
                             model_turns: 5,
@@ -1074,6 +1082,7 @@ mod tests {
         write_trace(
             tmp.path(),
             &[StreamEvent::PromptCompacted {
+                usage: None,
                 summary: Some("Goal: keep the window".to_string()),
                 state: PromptCompactionState {
                     mode: PromptCompactionMode::Degraded,

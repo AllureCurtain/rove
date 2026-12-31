@@ -46,10 +46,7 @@ impl WireProtocol for AnthropicMessagesProtocol {
     fn build_request(&self, input: &WireRequestInput<'_>) -> Result<WireRequest, ModelError> {
         let messages = project_provider_messages(input.messages);
         let (system_prompt, conversation) = extract_system(&messages);
-        let messages = conversation
-            .iter()
-            .map(format_anthropic_message)
-            .collect::<Vec<_>>();
+        let messages = format_conversation(conversation);
         let mut body = serde_json::json!({
             "model": input.model,
             "max_tokens": input.options.max_tokens_or(DEFAULT_MAX_TOKENS),
@@ -121,6 +118,46 @@ fn format_anthropic_tool(tool: &ModelToolSchema) -> serde_json::Value {
         "description": tool.description,
         "input_schema": tool.parameters,
     })
+}
+
+fn format_conversation(conversation: &[Message]) -> Vec<serde_json::Value> {
+    let mut formatted = Vec::new();
+    let mut messages = conversation.iter().peekable();
+    while let Some(message) = messages.next() {
+        if message.role != Role::Tool {
+            formatted.push(format_anthropic_message(message));
+            continue;
+        }
+        let mut blocks = Vec::new();
+        let mut text = Vec::new();
+        for result in std::iter::once(message).chain(std::iter::from_fn(|| {
+            messages.next_if(|message| message.role == Role::Tool)
+        })) {
+            let mut wire = format_anthropic_message(result);
+            let result = wire["content"]
+                .as_array_mut()
+                .expect("tool content is an array")
+                .remove(0);
+            if result["type"] == "tool_result" {
+                blocks.push(result);
+            } else {
+                text.push(result);
+            }
+        }
+        blocks.append(&mut text);
+        while let Some(user) =
+            messages.next_if(|message| matches!(message.role, Role::User | Role::System))
+        {
+            let mut wire = format_anthropic_message(user);
+            if let Some(content) = wire["content"].as_array_mut() {
+                blocks.append(content);
+            } else if !user.content.is_empty() {
+                blocks.push(serde_json::json!({ "type": "text", "text": user.content }));
+            }
+        }
+        formatted.push(serde_json::json!({ "role": "user", "content": blocks }));
+    }
+    formatted
 }
 
 fn format_anthropic_message(message: &Message) -> serde_json::Value {
@@ -263,6 +300,7 @@ fn classify_anthropic_error(status: StatusCode, headers: &HeaderMap, body: &str)
 struct AnthropicMessagesDecoder {
     blocks: BTreeMap<u64, AnthropicPartialToolUse>,
     usage: Usage,
+    uncached_input_tokens: u32,
 }
 
 #[derive(Debug, Default)]
@@ -270,6 +308,36 @@ struct AnthropicPartialToolUse {
     id: String,
     name: String,
     input_json: String,
+}
+
+impl AnthropicMessagesDecoder {
+    fn update_usage(&mut self, usage: &serde_json::Value) {
+        fn update(value: &mut u32, usage: &serde_json::Value, field: &str) {
+            if let Some(count) = usage[field].as_u64() {
+                *value = u32::try_from(count).unwrap_or(u32::MAX);
+            }
+        }
+        update(&mut self.uncached_input_tokens, usage, "input_tokens");
+        update(
+            &mut self.usage.cached_tokens,
+            usage,
+            "cache_read_input_tokens",
+        );
+        update(
+            &mut self.usage.cache_creation_tokens,
+            usage,
+            "cache_creation_input_tokens",
+        );
+        update(&mut self.usage.completion_tokens, usage, "output_tokens");
+        self.usage.prompt_tokens = self
+            .uncached_input_tokens
+            .saturating_add(self.usage.cached_tokens)
+            .saturating_add(self.usage.cache_creation_tokens);
+        self.usage.total_tokens = self
+            .usage
+            .prompt_tokens
+            .saturating_add(self.usage.completion_tokens);
+    }
 }
 
 impl StreamDecoder for AnthropicMessagesDecoder {
@@ -378,10 +446,10 @@ fn normalize_anthropic_value(
         }
         Some("message_start") => {
             if let Some(usage) = json.get("message").and_then(|message| message.get("usage")) {
-                state.usage.prompt_tokens = usage
-                    .get("input_tokens")
-                    .and_then(|value| value.as_u64())
-                    .unwrap_or(0) as u32;
+                state.update_usage(usage);
+                events.push(ModelEvent::Usage {
+                    usage: state.usage.clone(),
+                });
             }
         }
         Some("message_delta") => {
@@ -395,20 +463,13 @@ fn normalize_anthropic_value(
                 });
             }
             if let Some(usage) = json.get("usage") {
-                state.usage.completion_tokens = usage
-                    .get("output_tokens")
-                    .and_then(|value| value.as_u64())
-                    .unwrap_or(0) as u32;
-                state.usage.total_tokens =
-                    state.usage.prompt_tokens + state.usage.completion_tokens;
+                state.update_usage(usage);
+                events.push(ModelEvent::Usage {
+                    usage: state.usage.clone(),
+                });
             }
         }
-        Some("message_stop") => {
-            events.push(ModelEvent::Usage {
-                usage: state.usage.clone(),
-            });
-            events.push(ModelEvent::Done);
-        }
+        Some("message_stop") => events.push(ModelEvent::Done),
         _ => {}
     }
 
@@ -486,8 +547,8 @@ mod tests {
         let body_messages = request.body["messages"].as_array().unwrap();
         assert_eq!(
             body_messages.len(),
-            5,
-            "prior user turn, tool-call turn, tool result, nudge, current user turn: {body_messages:?}"
+            3,
+            "prior user turn, tool-call turn, and results followed by text: {body_messages:?}"
         );
         for message in body_messages {
             assert!(
@@ -513,18 +574,14 @@ mod tests {
             "an empty-text tool-call turn must survive as a tool_use block"
         );
         assert!(
-            body_messages.iter().any(|message| message["content"]
-                .as_str()
-                .is_some_and(|text| text.contains("no visible response"))),
-            "the recovery nudge must still reach the provider"
-        );
-        assert!(
-            body_messages
-                .windows(2)
-                .any(|pair| pair[0]["role"].as_str() == Some("user")
-                    && pair[1]["role"].as_str() == Some("user")),
-            "the projection does not restore role alternation, because this adapter already \
-             maps tool results and mid-conversation system messages to `user` on every run"
+            body_messages.iter().any(|message| message["role"] == "user"
+                && message["content"].as_array().is_some_and(|blocks| blocks
+                    .first()
+                    .is_some_and(|block| block["type"] == "tool_result")
+                    && blocks.iter().any(|block| block["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("no visible response"))))),
+            "the recovery nudge must follow the tool result in the same user turn"
         );
         assert!(
             !body_messages
@@ -647,7 +704,13 @@ mod tests {
             "claude-test".to_string(),
         );
         legacy.apply_options(&options);
-        let legacy_body = legacy.build_request_body(&messages, &tools);
+        let mut legacy_body = legacy.build_request_body(&messages, &tools);
+        let old_messages = legacy_body["messages"].as_array_mut().unwrap();
+        let text = old_messages.pop().unwrap();
+        old_messages[2]["content"]
+            .as_array_mut()
+            .unwrap()
+            .push(text["content"][0].clone());
         let request = AnthropicMessagesProtocol::new()
             .build_request(&WireRequestInput {
                 model: "claude-test",
@@ -684,7 +747,17 @@ mod tests {
             migrated_events.extend(migrated_decoder.push(frame).unwrap());
         }
 
-        assert_eq!(migrated_events, legacy_events);
+        assert_eq!(
+            migrated_events.first(),
+            Some(&ModelEvent::Usage {
+                usage: Usage {
+                    prompt_tokens: 10,
+                    total_tokens: 10,
+                    ..Usage::default()
+                },
+            })
+        );
+        assert_eq!(migrated_events[1..], legacy_events);
         assert!(
             migrated_events
                 .iter()
@@ -701,6 +774,49 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, ModelEvent::Done))
         );
+    }
+
+    #[test]
+    fn parallel_results_share_one_user_message_before_text() {
+        let mut history = messages();
+        history[2].tool_calls.push(ToolCallRef {
+            id: "toolu_2".into(),
+            name: "read_file".into(),
+            args: serde_json::json!({"path": "README.md"}),
+        });
+        history.push(Message::tool("readme", Some("toolu_2".into())));
+        history.push(Message::user("continue"));
+        let wire = format_conversation(&history[1..]);
+        assert_eq!(wire.len(), 3);
+        assert_eq!(
+            wire[2],
+            serde_json::json!({"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": "contents"},
+                {"type": "tool_result", "tool_use_id": "toolu_2", "content": "readme"},
+                {"type": "text", "text": "legacy output"},
+                {"type": "text", "text": "continue"}
+            ]})
+        );
+    }
+
+    #[test]
+    fn reports_all_input_tokens_and_merges_cumulative_usage_frames() {
+        let mut decoder = AnthropicMessagesProtocol::new().decoder();
+        let initial = decoder.push(r#"{"type":"message_start","message":{"usage":{"input_tokens":11,"cache_read_input_tokens":17,"cache_creation_input_tokens":23,"output_tokens":1}}}"#).unwrap();
+        let final_usage = decoder
+            .push(r#"{"type":"message_delta","usage":{"output_tokens":7}}"#)
+            .unwrap();
+        for (events, completion) in [(initial, 1), (final_usage, 7)] {
+            assert!(events.contains(&ModelEvent::Usage {
+                usage: Usage {
+                    prompt_tokens: 51,
+                    completion_tokens: completion,
+                    total_tokens: 51 + completion,
+                    cached_tokens: 17,
+                    cache_creation_tokens: 23,
+                }
+            }));
+        }
     }
 
     #[test]

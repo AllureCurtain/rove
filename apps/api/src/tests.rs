@@ -1135,6 +1135,7 @@ async fn dropped_job_start_waiter_does_not_cancel_a_blocked_product_claim() {
         .update_session_model_config(
             &product_session.id,
             UpdateProductSessionModelConfigRequest {
+                max_model_turns: None,
                 profile_id: Some(test_profile_id),
                 model: "fake".to_string(),
                 reasoning: ProductReasoningPreference::Default,

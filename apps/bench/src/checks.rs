@@ -1,12 +1,16 @@
 use std::path::Path;
 use std::process::Command as SysCommand;
 
-use super::schema::{BenchmarkArtifacts, BenchmarkCheck, CheckResult};
+use rove_foundation::events::StreamEvent;
+
+use super::schema::{BenchmarkCheck, CheckResult};
 
 pub async fn run_check(
     check: &BenchmarkCheck,
     workspace_root: &Path,
-    artifacts: &BenchmarkArtifacts,
+    run_dir: &Path,
+    report: Option<&serde_json::Value>,
+    trace: Option<&[StreamEvent]>,
 ) -> CheckResult {
     match check {
         BenchmarkCheck::FileExists { path, description } => {
@@ -54,28 +58,20 @@ pub async fn run_check(
         BenchmarkCheck::TraceHasEvent {
             event_type,
             description,
-        } => match tokio::fs::read_to_string(&artifacts.trace_jsonl).await {
-            Ok(content) => {
-                let needle = format!("\"type\":\"{event_type}\"");
-                let found = content.lines().any(|line| line.contains(&needle));
-                CheckResult {
-                    kind: "trace_has_event".to_string(),
-                    description: description.clone(),
-                    passed: found,
-                    detail: if found {
-                        format!("trace contains {event_type} event")
-                    } else {
-                        format!("trace does not contain {event_type} event")
-                    },
-                }
-            }
-            Err(e) => CheckResult {
+        } => {
+            let found = trace
+                .is_some_and(|events| events.iter().any(|event| event.event_name() == event_type));
+            CheckResult {
                 kind: "trace_has_event".to_string(),
                 description: description.clone(),
-                passed: false,
-                detail: format!("failed to read trace: {e}"),
-            },
-        },
+                passed: found,
+                detail: if found {
+                    format!("trace contains {event_type} event")
+                } else {
+                    format!("trace does not contain {event_type} event")
+                },
+            }
+        }
         BenchmarkCheck::CommandOracle {
             command,
             workdir,
@@ -141,64 +137,56 @@ pub async fn run_check(
             equals,
             min,
             description,
-        } => match tokio::fs::read_to_string(&artifacts.report_json).await {
-            Ok(content) => match serde_json::from_str::<serde_json::Value>(&content) {
-                Ok(report) => {
-                    let value = report.get(field);
-                    let (passed, detail) = match (value, equals, min) {
-                        (Some(v), Some(expected), _) => {
-                            let actual = match v {
-                                serde_json::Value::String(s) => s.clone(),
-                                other => other.to_string().trim_matches('"').to_string(),
-                            };
-                            let ok = actual.eq_ignore_ascii_case(expected)
-                                || actual == *expected
-                                || v.to_string().contains(expected);
-                            (
-                                ok,
-                                if ok {
-                                    format!("report.{field} matches {expected}")
-                                } else {
-                                    format!("report.{field}={actual:?}, expected {expected:?}")
-                                },
-                            )
-                        }
-                        (Some(v), None, Some(min_v)) => {
-                            let actual = v.as_u64().or_else(|| v.as_i64().map(|n| n as u64));
-                            match actual {
-                                Some(n) if n >= *min_v => {
-                                    (true, format!("report.{field}={n} >= {min_v}"))
-                                }
-                                Some(n) => (false, format!("report.{field}={n} < {min_v}")),
-                                None => (false, format!("report.{field} is not numeric: {v}")),
-                            }
-                        }
-                        (Some(_), None, None) => (true, format!("report.{field} exists")),
-                        (None, _, _) => (false, format!("report.{field} missing")),
-                    };
-                    CheckResult {
-                        kind: "report_field".to_string(),
-                        description: description.clone(),
-                        passed,
-                        detail,
+        } => match report {
+            Some(report) => {
+                let value = report.get(field);
+                let (passed, detail) = match (value, equals, min) {
+                    (Some(v), Some(expected), _) => {
+                        let actual = match v {
+                            serde_json::Value::String(s) => s.clone(),
+                            other => other.to_string().trim_matches('"').to_string(),
+                        };
+                        let ok = actual.eq_ignore_ascii_case(expected)
+                            || actual == *expected
+                            || v.to_string().contains(expected);
+                        (
+                            ok,
+                            if ok {
+                                format!("report.{field} matches {expected}")
+                            } else {
+                                format!("report.{field}={actual:?}, expected {expected:?}")
+                            },
+                        )
                     }
-                }
-                Err(e) => CheckResult {
+                    (Some(v), None, Some(min_v)) => {
+                        let actual = v.as_u64().or_else(|| v.as_i64().map(|n| n as u64));
+                        match actual {
+                            Some(n) if n >= *min_v => {
+                                (true, format!("report.{field}={n} >= {min_v}"))
+                            }
+                            Some(n) => (false, format!("report.{field}={n} < {min_v}")),
+                            None => (false, format!("report.{field} is not numeric: {v}")),
+                        }
+                    }
+                    (Some(_), None, None) => (true, format!("report.{field} exists")),
+                    (None, _, _) => (false, format!("report.{field} missing")),
+                };
+                CheckResult {
                     kind: "report_field".to_string(),
                     description: description.clone(),
-                    passed: false,
-                    detail: format!("failed to parse report.json: {e}"),
-                },
-            },
-            Err(e) => CheckResult {
+                    passed,
+                    detail,
+                }
+            }
+            None => CheckResult {
                 kind: "report_field".to_string(),
                 description: description.clone(),
                 passed: false,
-                detail: format!("failed to read report.json: {e}"),
+                detail: "runtime report is missing".to_string(),
             },
         },
         BenchmarkCheck::ArtifactExists { name, description } => {
-            let path = artifacts.run_dir.join(name);
+            let path = run_dir.join(name);
             let exists = tokio::fs::try_exists(&path).await.unwrap_or(false);
             CheckResult {
                 kind: "artifact_exists".to_string(),

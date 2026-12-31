@@ -142,8 +142,17 @@ impl ModelClient for RoutingModelClient {
         messages: &[Message],
         tools: &[ModelToolSchema],
     ) -> BoxStream<'_, Result<ModelEvent, ModelError>> {
-        let messages = messages.to_vec();
-        let tools = tools.to_vec();
+        self.stream_request(&crate::ModelTurnRequest::new(
+            messages.to_vec(),
+            tools.to_vec(),
+        ))
+    }
+
+    fn stream_request(
+        &self,
+        request: &crate::ModelTurnRequest,
+    ) -> BoxStream<'_, Result<ModelEvent, ModelError>> {
+        let request = request.clone();
         Box::pin(stream! {
             let mut last_error = None;
             let probe_timeout = self.probe_timeout;
@@ -171,7 +180,7 @@ impl ModelClient for RoutingModelClient {
                         max_attempts = retry_policy.max_attempts,
                         "model routing candidate probe started"
                     );
-                    let mut events = client.stream(&messages, &tools);
+                    let mut events = client.stream_request(&request);
                     let mut buffered = Vec::new();
                     let attempt_result = loop {
                         match timeout(probe_timeout, events.next()).await {

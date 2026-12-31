@@ -690,6 +690,9 @@ impl ProductRepository {
         if request.max_steps == 0 || request.max_steps > MAX_PRODUCT_MAX_STEPS {
             return Err(invalid("session max_steps is outside the supported range"));
         }
+        if request.max_model_turns == Some(0) {
+            return Err(invalid("session max_model_turns must be greater than zero"));
+        }
         if request
             .expected_revision
             .is_some_and(|revision| revision > i64::MAX as u64)
@@ -738,6 +741,7 @@ impl ProductRepository {
                 model: &model,
                 reasoning: request.reasoning,
                 max_steps: request.max_steps,
+                max_model_turns: request.max_model_turns,
                 revision,
                 updated_at: &now,
             },
@@ -763,7 +767,7 @@ impl ProductRepository {
                        context_window,
                        pricing_source, pricing_version, pricing_currency,
                        pricing_availability, per_mtok_prompt, per_mtok_completion,
-                       per_mtok_cache_read
+                       per_mtok_cache_read, max_model_turns
                 FROM product_session_run_models
                 WHERE product_session_id = ?1
                 ORDER BY ordinal ASC
@@ -794,6 +798,7 @@ impl ProductRepository {
                     per_mtok_prompt: row.get(17)?,
                     per_mtok_completion: row.get(18)?,
                     per_mtok_cache_read: row.get(19)?,
+                    max_model_turns: row.get(20)?,
                 })
             })
             .map_err(storage_error)?;
@@ -1542,6 +1547,7 @@ impl ProductRepository {
                 model: &parent_model_config.model,
                 reasoning: parent_model_config.reasoning,
                 max_steps: parent_model_config.max_steps,
+                max_model_turns: parent_model_config.max_model_turns,
                 revision: 1,
                 updated_at: &now,
             },
@@ -1969,6 +1975,7 @@ impl ProductRepository {
                 model: &model,
                 reasoning: ProductReasoningPreference::Default,
                 max_steps,
+                max_model_turns: None,
                 revision: 1,
                 updated_at: &now,
             },
@@ -6046,6 +6053,7 @@ struct RawSessionModelConfig {
     model: String,
     reasoning: String,
     max_steps: i64,
+    max_model_turns: Option<u32>,
     revision: i64,
     updated_at: String,
 }
@@ -6069,6 +6077,7 @@ impl RawSessionModelConfig {
                 .transpose()?,
             model: self.model,
             reasoning: ProductReasoningPreference::from_str(&self.reasoning)?,
+            max_model_turns: self.max_model_turns,
             max_steps: u32::try_from(self.max_steps)
                 .map_err(|_| binding_corrupt("persisted session max_steps is invalid"))?,
             revision: u64::try_from(self.revision)
@@ -6087,6 +6096,7 @@ struct RawSessionRunModel {
     model: String,
     reasoning: String,
     max_steps: i64,
+    max_model_turns: Option<u32>,
     provider_type: Option<String>,
     wire_protocol: Option<String>,
     endpoint: Option<String>,
@@ -6130,6 +6140,7 @@ impl RawSessionRunModel {
                 .transpose()?,
             model: self.model,
             reasoning: ProductReasoningPreference::from_str(&self.reasoning)?,
+            max_model_turns: self.max_model_turns,
             max_steps: u32::try_from(self.max_steps)
                 .map_err(|_| binding_corrupt("run model max_steps is invalid"))?,
             provider_type: self.provider_type,
@@ -6283,6 +6294,7 @@ fn raw_session_model_config_from_row(
         max_steps: row.get(4)?,
         revision: row.get(5)?,
         updated_at: row.get(6)?,
+        max_model_turns: row.get(7)?,
     })
 }
 
@@ -6377,12 +6389,13 @@ fn insert_product_session(
             params![session_id.to_string(), workspace_id.to_string(), title, now,],
         )
         .map_err(storage_error)?;
-    let (profile_id, model, reasoning, max_steps) = match inherited_model {
+    let (profile_id, model, reasoning, max_steps, max_model_turns) = match inherited_model {
         Some(config) => (
             config.profile_id.as_ref().map(ToString::to_string),
             config.model.clone(),
             config.reasoning,
             config.max_steps,
+            config.max_model_turns,
         ),
         None => {
             let (profile_id, model, max_steps) = default_session_model_values(transaction)?;
@@ -6391,6 +6404,7 @@ fn insert_product_session(
                 model,
                 ProductReasoningPreference::Default,
                 max_steps,
+                None,
             )
         }
     };
@@ -6402,6 +6416,7 @@ fn insert_product_session(
             model: &model,
             reasoning,
             max_steps,
+            max_model_turns,
             revision: 1,
             updated_at: &now,
         },
@@ -6651,6 +6666,7 @@ fn ensure_session_model_config(
             model: &model,
             reasoning: ProductReasoningPreference::Default,
             max_steps,
+            max_model_turns: None,
             revision: 1,
             updated_at: &updated_at,
         },
@@ -6663,6 +6679,7 @@ struct SessionModelConfigWrite<'a> {
     model: &'a str,
     reasoning: ProductReasoningPreference,
     max_steps: u32,
+    max_model_turns: Option<u32>,
     revision: u64,
     updated_at: &'a str,
 }
@@ -6679,8 +6696,8 @@ fn insert_session_model_config(
             r#"
             INSERT INTO product_session_model_configs(
                 product_session_id, profile_id, model, reasoning, max_steps,
-                revision, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                revision, updated_at, max_model_turns
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
             "#,
             params![
                 write.session_id.to_string(),
@@ -6691,6 +6708,7 @@ fn insert_session_model_config(
                 i64::try_from(write.revision)
                     .map_err(|_| binding_corrupt("session model revision is invalid"))?,
                 write.updated_at,
+                write.max_model_turns,
             ],
         )
         .map_err(storage_error)?;
@@ -6706,15 +6724,16 @@ fn insert_or_update_session_model_config(
             r#"
             INSERT INTO product_session_model_configs(
                 product_session_id, profile_id, model, reasoning, max_steps,
-                revision, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                revision, updated_at, max_model_turns
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
             ON CONFLICT(product_session_id) DO UPDATE SET
                 profile_id = excluded.profile_id,
                 model = excluded.model,
                 reasoning = excluded.reasoning,
                 max_steps = excluded.max_steps,
                 revision = excluded.revision,
-                updated_at = excluded.updated_at
+                updated_at = excluded.updated_at,
+                max_model_turns = COALESCE(excluded.max_model_turns, product_session_model_configs.max_model_turns)
             "#,
             params![
                 write.session_id.to_string(),
@@ -6725,6 +6744,7 @@ fn insert_or_update_session_model_config(
                 i64::try_from(write.revision)
                     .map_err(|_| binding_corrupt("session model revision is invalid"))?,
                 write.updated_at,
+                write.max_model_turns,
             ],
         )
         .map_err(storage_error)?;
@@ -6739,7 +6759,7 @@ fn get_session_model_config_in_transaction(
         .query_row(
             r#"
             SELECT product_session_id, profile_id, model, reasoning, max_steps,
-                   revision, updated_at
+                   revision, updated_at, max_model_turns
             FROM product_session_model_configs
             WHERE product_session_id = ?1
             "#,
@@ -7233,8 +7253,8 @@ fn insert_session_run_model_snapshot(
                 context_window,
                 pricing_source, pricing_version, pricing_currency,
                 pricing_availability, per_mtok_prompt, per_mtok_completion,
-                per_mtok_cache_read
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+                per_mtok_cache_read, max_model_turns
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
             "#,
             params![
                 session_id.to_string(),
@@ -7259,6 +7279,7 @@ fn insert_session_run_model_snapshot(
                 pricing.per_mtok_prompt,
                 pricing.per_mtok_completion,
                 pricing.per_mtok_cache_read,
+                config.max_model_turns,
             ],
         )
         .map_err(storage_error)?;
@@ -7273,7 +7294,7 @@ fn insert_session_run_model_snapshot(
                        context_window,
                        pricing_source, pricing_version, pricing_currency,
                        pricing_availability, per_mtok_prompt, per_mtok_completion,
-                       per_mtok_cache_read
+                       per_mtok_cache_read, max_model_turns
                 FROM product_session_run_models
                 WHERE runtime_run_id = ?1
                 "#,
@@ -7300,6 +7321,7 @@ fn insert_session_run_model_snapshot(
                         per_mtok_prompt: row.get(17)?,
                         per_mtok_completion: row.get(18)?,
                         per_mtok_cache_read: row.get(19)?,
+                        max_model_turns: row.get(20)?,
                     })
                 },
             )
@@ -7312,6 +7334,7 @@ fn insert_session_run_model_snapshot(
             && existing.model == config.model
             && existing.reasoning == config.reasoning
             && existing.max_steps == config.max_steps
+            && existing.max_model_turns == config.max_model_turns
             && existing.provider_type == snapshot.map(|value| value.provider_type.clone())
             && existing.wire_protocol == snapshot.map(|value| value.wire_protocol.clone())
             && existing.endpoint == snapshot.map(|value| value.endpoint.clone())

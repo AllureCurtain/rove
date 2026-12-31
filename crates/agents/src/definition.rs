@@ -187,6 +187,8 @@ pub struct ExecutionDefaults {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_steps: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_model_turns: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tool_calls: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_procedure_selections: Option<u32>,

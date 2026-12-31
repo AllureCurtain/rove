@@ -129,6 +129,10 @@ pub struct ResolvedBound {
 }
 
 impl ResolvedBound {
+    fn is_unset(&self) -> bool {
+        *self == Self::default()
+    }
+
     /// Resolve one bound: the request, clamped by the cap.
     ///
     /// An absent request defers to the cap rather than to an invented default,
@@ -175,6 +179,8 @@ pub struct AgentRuntimeProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strategy: Option<String>,
     pub max_steps: ResolvedBound,
+    #[serde(default, skip_serializing_if = "ResolvedBound::is_unset")]
+    pub max_model_turns: ResolvedBound,
     pub max_tool_calls: ResolvedBound,
     pub max_procedure_selections: ResolvedBound,
     /// The capability set the run may dispatch. Already intersected and denied.
@@ -242,6 +248,7 @@ impl AgentRuntimeProfile {
     pub fn clamped_bounds(&self) -> Vec<&'static str> {
         [
             ("max_steps", &self.max_steps),
+            ("max_model_turns", &self.max_model_turns),
             ("max_tool_calls", &self.max_tool_calls),
             ("max_procedure_selections", &self.max_procedure_selections),
         ]
@@ -390,6 +397,7 @@ pub fn build_runtime_profile(
     let ExecutionDefaults {
         strategy,
         max_steps,
+        max_model_turns,
         max_tool_calls,
         max_procedure_selections,
     } = definition.execution_defaults.clone();
@@ -404,6 +412,7 @@ pub fn build_runtime_profile(
         package_hash: package.package_hash.clone(),
         strategy,
         max_steps: ResolvedBound::resolve(max_steps, constraints.max_steps_cap),
+        max_model_turns: ResolvedBound::resolve(max_model_turns, constraints.max_model_turns_cap),
         max_tool_calls: ResolvedBound::resolve(max_tool_calls, constraints.max_tool_calls_cap),
         max_procedure_selections: ResolvedBound::resolve(
             max_procedure_selections.or(Some(definition.procedure_policy.max_selected)),
@@ -514,6 +523,9 @@ fn compute_profile_hash(profile: &AgentRuntimeProfile) -> String {
         profile.max_tool_calls.effective,
         profile.max_procedure_selections.effective
     ));
+    if !profile.max_model_turns.is_unset() {
+        components.push(format!("model-turn-bound:{:?}", profile.max_model_turns));
+    }
     components.push(format!(
         "capabilities:{}",
         profile
@@ -619,6 +631,7 @@ pub fn legacy_profile(
         package_hash: composite_hash("agent-package", &["legacy"]),
         strategy: None,
         max_steps: ResolvedBound::resolve(None, constraints.max_steps_cap),
+        max_model_turns: ResolvedBound::resolve(None, constraints.max_model_turns_cap),
         max_tool_calls: ResolvedBound::resolve(None, constraints.max_tool_calls_cap),
         max_procedure_selections: ResolvedBound::resolve(
             Some(0),
@@ -785,6 +798,23 @@ display_name = "Ops"
             vec!["max_steps", "max_tool_calls"],
             "both reductions must be operator-visible"
         );
+    }
+
+    #[test]
+    fn model_turns_have_their_own_operator_cap() {
+        let (_temp, package) = package_with(
+            "[execution_defaults]\nmax_steps = 10\nmax_model_turns = 100\n",
+            &[],
+        );
+        let constraints = OperatorConstraints {
+            max_steps_cap: Some(20),
+            max_model_turns_cap: Some(60),
+            ..OperatorConstraints::unconstrained()
+        };
+        let profile = build(&package, &constraints, &facts(&[])).unwrap();
+        assert_eq!(profile.max_steps.effective, Some(10));
+        assert_eq!(profile.max_model_turns.effective, Some(60));
+        assert_eq!(profile.clamped_bounds(), vec!["max_model_turns"]);
     }
 
     #[test]

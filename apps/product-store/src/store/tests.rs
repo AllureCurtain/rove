@@ -259,6 +259,7 @@ async fn session_model_config_is_seeded_cas_safe_and_forked_with_a_new_revision(
         .update_session_model_config(
             &session.id,
             UpdateProductSessionModelConfigRequest {
+                max_model_turns: Some(64),
                 profile_id: None,
                 model: "fake-raw".to_string(),
                 reasoning: ProductReasoningPreference::Default,
@@ -272,10 +273,21 @@ async fn session_model_config_is_seeded_cas_safe_and_forked_with_a_new_revision(
     assert_eq!(updated.max_steps, 16);
     assert_eq!(updated.revision, 2);
 
+    assert_eq!(updated.max_model_turns, Some(64));
+    let legacy_request =
+        serde_json::from_str(r#"{"model":"fake","max_steps":10,"expected_revision":2}"#).unwrap();
+    let legacy_update = store
+        .update_session_model_config(&session.id, legacy_request)
+        .await
+        .unwrap();
+    assert_eq!(legacy_update.max_model_turns, Some(64));
+    assert_eq!(legacy_update.max_steps, 10);
+
     let stale = store
         .update_session_model_config(
             &session.id,
             UpdateProductSessionModelConfigRequest {
+                max_model_turns: None,
                 profile_id: None,
                 model: "fake".to_string(),
                 reasoning: ProductReasoningPreference::Default,
@@ -296,6 +308,7 @@ async fn session_model_config_is_seeded_cas_safe_and_forked_with_a_new_revision(
         .update_session_model_config(
             &parent.id,
             UpdateProductSessionModelConfigRequest {
+                max_model_turns: Some(42),
                 profile_id: None,
                 model: "fake-raw".to_string(),
                 reasoning: ProductReasoningPreference::Default,
@@ -320,6 +333,7 @@ async fn session_model_config_is_seeded_cas_safe_and_forked_with_a_new_revision(
     let child_config = store.get_session_model_config(&child.id).await.unwrap();
     assert_eq!(child_config.model, parent_config.model);
     assert_eq!(child_config.max_steps, parent_config.max_steps);
+    assert_eq!(child_config.max_model_turns, Some(42));
     assert_eq!(child_config.reasoning, parent_config.reasoning);
     assert_eq!(child_config.revision, 1);
 }
@@ -334,6 +348,7 @@ async fn run_model_snapshot_is_captured_at_claim_time() {
         .update_session_model_config(
             &session.id,
             UpdateProductSessionModelConfigRequest {
+                max_model_turns: None,
                 profile_id: None,
                 model: "fake-raw".to_string(),
                 reasoning: ProductReasoningPreference::Default,
@@ -376,6 +391,7 @@ async fn programmatic_fake_snapshot_is_the_only_profileless_snapshot_identity() 
         .update_session_model_config(
             &session.id,
             UpdateProductSessionModelConfigRequest {
+                max_model_turns: None,
                 profile_id: None,
                 model: "fake".to_string(),
                 reasoning: ProductReasoningPreference::Default,
@@ -452,6 +468,7 @@ async fn run_model_snapshot_persists_secret_free_provider_identity() {
         .update_session_model_config(
             &session.id,
             UpdateProductSessionModelConfigRequest {
+                max_model_turns: None,
                 profile_id: Some(profile.id.clone()),
                 model: "llama3".to_string(),
                 reasoning: ProductReasoningPreference::Default,
@@ -535,6 +552,7 @@ async fn deleting_a_provider_profile_unbinds_session_model_configs() {
         .update_session_model_config(
             &session.id,
             UpdateProductSessionModelConfigRequest {
+                max_model_turns: None,
                 profile_id: Some(profile.id.clone()),
                 model: "fake".to_string(),
                 reasoning: ProductReasoningPreference::Default,
@@ -598,6 +616,7 @@ async fn catalog_profile_unbind_keeps_identity_and_run_history() {
         .update_session_model_config(
             &session.id,
             UpdateProductSessionModelConfigRequest {
+                max_model_turns: None,
                 profile_id: Some(profile.id.clone()),
                 model: "fake".to_string(),
                 reasoning: ProductReasoningPreference::Default,

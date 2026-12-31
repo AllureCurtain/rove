@@ -39,6 +39,8 @@ pub struct V2Metrics {
     pub completion_tokens: u64,
     #[serde(default)]
     pub cached_tokens: u64,
+    #[serde(default)]
+    pub cache_creation_tokens: u64,
     pub total_tokens: u64,
     pub wall_time_ms: u64,
     pub quality_passed: bool,
@@ -46,6 +48,8 @@ pub struct V2Metrics {
     pub hard_gate_failures: u64,
     pub cost_microunits: u64,
     pub resumed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete_segment_chain: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -35,6 +35,44 @@ const RUST_CONTRACT_VERSION_MARKER: &str = "STREAM_EVENT_CONTRACT_VERSION: u32 =
 /// Marker of the Web bundle's declared contract version.
 const WEB_CONTRACT_VERSION_MARKER: &str = "STREAM_EVENT_CONTRACT_VERSION = ";
 
+#[test]
+fn compaction_usage_is_additive_on_the_trace_and_web_contract() {
+    use rove_foundation::events::StreamEvent;
+    let legacy = StreamEvent::PromptCompacted {
+        summary: None,
+        state: Default::default(),
+        usage: None,
+    };
+    let bytes = serde_json::to_string(&legacy).unwrap();
+    assert!(!bytes.contains("usage"));
+    let mut decoded: StreamEvent = serde_json::from_str(&bytes).unwrap();
+    assert_eq!(serde_json::to_string(&decoded).unwrap(), bytes);
+    let StreamEvent::PromptCompacted { usage, .. } = &mut decoded else {
+        unreachable!()
+    };
+    *usage = Some(rove_models::Usage {
+        prompt_tokens: 7,
+        cached_tokens: 3,
+        cache_creation_tokens: 2,
+        total_tokens: 7,
+        ..Default::default()
+    });
+    assert_eq!(
+        serde_json::to_value(decoded).unwrap()["usage"]["cache_creation_tokens"],
+        2
+    );
+    let generated = std::fs::read_to_string(workspace_path(GENERATED_API_TYPES_TS)).unwrap();
+    assert!(generated.contains("cache_creation_tokens?: number;"));
+    let compacted = generated
+        .split_once("type: \"prompt_compacted\";")
+        .unwrap()
+        .1
+        .split_once('}')
+        .unwrap()
+        .0;
+    assert!(compacted.contains("usage?: null | components[\"schemas\"][\"Usage\"]"));
+}
+
 fn read_events_rs() -> String {
     std::fs::read_to_string(workspace_path(EVENTS_RS))
         .unwrap_or_else(|err| panic!("failed to read {EVENTS_RS}: {err}"))

@@ -316,6 +316,12 @@ For restart recovery, run `restart-prepare`, kill and restart the API process, t
 
 `AgentDefinition.execution_defaults.strategy` accepts `react` and `plan_react`; the activated profile overrides the Engine compatibility planning default while retaining operator budgets and tool authorization. `TMPDIR=/private/tmp cargo test -p rove-integration-tests --test it agent_react_strategy` verifies one model request/no `PlanCreated` for a simple `react` answer and two requests/one plan for the corresponding `plan_react` fixture. No heuristic task classifier or additional execution loop is needed.
 
+## Engine foundation regression
+
+On macOS, run the architecture guard with `TMPDIR=/private/tmp cargo test -p rove-integration-tests --test it workspace_architecture::`. The architecture module is registered in the `it` target, together with `event_contract`, `history_resume`, `recovery` and `bench`. The `agent_react_strategy` fixture checks that a 20-step operator cap leaves a default React run with 80 turns.
+
+Run the `delegated_budget_contract` target in `rove-engine` for trace-write fault injection on direct writes, child tools and hooks. The `wall_time` integration tests exercise pending model streams, retry sleeps, tools and children, including an already exhausted resume. Run the `rove-models` tests for the Anthropic tool batch and cache accounting fixtures, and the `rove-bench` tests for three linked segments, duplicate events and missing evidence. The V1 and V2 integration cases exercise cancellation followed by checkpoint restoration with Fake.
+
 ## Command hook regression
 
 Project command hooks are exercised by `cargo test -p rove-engine command_hooks --lib`, `cargo test -p rove-app-bootstrap command_hooks --lib`, and `cargo test -p rove-integration-tests --test it command_hooks`. The native process fixture requires the platform shell sandbox (Seatbelt on macOS, bubblewrap on Linux); it does not bypass a sandbox that cannot start. Use canonical `TMPDIR=/private/tmp` on macOS. Commands, approval refusal, pre/post ordering, failure, timeout, cancellation, configuration trust, per-kernel tool budget reservation, native batch identity, trace/checkpoint recovery and delegated Agent permissions are covered without provider credentials. Parent/child aggregate budgets are reserved before dispatch; `cargo test -p rove-engine concurrent_children_share_the_parent_remaining_tool_budget --lib` covers concurrent child sharing.

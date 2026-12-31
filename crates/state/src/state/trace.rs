@@ -1,15 +1,16 @@
 //! Canonical append-only lifecycle traces and run directories.
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
 use super::index::StateIndex;
 use crate::types::RunId;
+use rove_core::CallId;
 use rove_foundation::events::{StreamEvent, TraceEntry};
 
 /// Self-describing envelope for one `trace.jsonl` line.
@@ -50,9 +51,62 @@ pub struct TraceWriter {
     index: Option<StateIndex>,
     next_seq: Arc<AtomicU64>,
     failed: Arc<AtomicBool>,
+    acknowledged_dispatch: Arc<Mutex<Option<CallId>>>,
+}
+
+/// Acknowledges a trace event only after append, flush and index persistence.
+/// Pull-based dispatch streams must remain suspended until this succeeds.
+#[derive(Clone, Copy)]
+pub struct TraceFence<'a>(&'a TraceWriter);
+
+impl TraceFence<'_> {
+    pub fn append(self, event: &StreamEvent) -> std::io::Result<()> {
+        if self.0.has_failed() {
+            return Err(std::io::Error::other("run trace previously failed"));
+        }
+        self.0.append(event)?;
+        if let Some(call_id) = dispatch_call_id(event) {
+            *self
+                .0
+                .acknowledged_dispatch
+                .lock()
+                .expect("trace acknowledgement lock") = Some(call_id);
+        }
+        Ok(())
+    }
+
+    /// Verify that the supervisor durably recorded this dispatch before it
+    /// resumed the engine stream. Each dispatch acknowledgement is single-use.
+    pub fn verify_dispatch(self, call_id: CallId) -> std::io::Result<()> {
+        let acknowledged = self
+            .0
+            .acknowledged_dispatch
+            .lock()
+            .expect("trace acknowledgement lock")
+            .take();
+        if !self.0.has_failed() && acknowledged == Some(call_id) {
+            return Ok(());
+        }
+        self.0.record_result(Err(std::io::Error::other(
+            "tool dispatch was not acknowledged by the run trace",
+        )))
+    }
+}
+
+/// Dispatch events can be nested inside delegated run envelopes.
+pub fn dispatch_call_id(event: &StreamEvent) -> Option<CallId> {
+    match event {
+        StreamEvent::ToolCallStarted { call_id, .. } => Some(*call_id),
+        StreamEvent::SubagentEvent { event, .. } => dispatch_call_id(event),
+        _ => None,
+    }
 }
 
 impl TraceWriter {
+    pub fn fence(&self) -> TraceFence<'_> {
+        TraceFence(self)
+    }
+
     /// Create a new trace writer for the given run directory.
     pub fn new(run_dir: &Path) -> std::io::Result<Self> {
         fs::create_dir_all(run_dir)?;
@@ -63,7 +117,24 @@ impl TraceWriter {
             index: None,
             next_seq: Arc::new(AtomicU64::new(1)),
             failed: Arc::new(AtomicBool::new(false)),
+            acknowledged_dispatch: Arc::new(Mutex::new(None)),
         })
+    }
+
+    /// Open a self-describing file trace for an Engine without a StateStore.
+    pub fn open_run(
+        run_dir: &Path,
+        session_id: crate::types::SessionId,
+        job_id: crate::types::JobId,
+        run_id: RunId,
+    ) -> std::io::Result<Self> {
+        let mut writer = Self::new(run_dir)?;
+        let last_seq = super::initial_history::read_trace_high_water_seq(writer.path())?;
+        if !writer.path().try_exists()? || writer.path().metadata()?.len() == 0 {
+            writer.append_run_meta(session_id, job_id, run_id)?;
+        }
+        writer.next_seq = Arc::new(AtomicU64::new(last_seq.saturating_add(1)));
+        Ok(writer)
     }
 
     pub fn for_run(run_dir: &Path, run_id: RunId, index: StateIndex) -> std::io::Result<Self> {
@@ -134,6 +205,23 @@ impl TraceWriter {
     /// rather than appending to its predecessor's. This marker is what keeps
     /// the chain replayable from the files alone. It takes a sequence number
     /// like any other line, so the hand-off is itself ordered.
+    pub fn has_opening_resume_link(&self) -> std::io::Result<bool> {
+        let mut reader = BufReader::new(fs::File::open(&self.path)?);
+        let mut first_line = String::new();
+        reader.read_line(&mut first_line)?;
+        Ok(matches!(
+            serde_json::from_str::<TraceLine>(&first_line),
+            Ok(TraceLine {
+                seq: RUN_META_SEQ,
+                event: TraceEntry::Meta(rove_foundation::events::RunMeta::RunIdentity {
+                    resume_link: Some(_),
+                    ..
+                }),
+                ..
+            })
+        ))
+    }
+
     pub fn append_resume_link(&self, from_run: RunId, through_seq: u64) -> std::io::Result<()> {
         let seq = self.next_seq.fetch_add(1, Ordering::SeqCst);
         let line = TraceLine {
@@ -169,6 +257,16 @@ impl TraceWriter {
         job_id: crate::types::JobId,
         run_id: RunId,
     ) -> std::io::Result<()> {
+        self.append_opening_meta(session_id, job_id, run_id, None)
+    }
+
+    pub(super) fn append_opening_meta(
+        &self,
+        session_id: crate::types::SessionId,
+        job_id: crate::types::JobId,
+        run_id: RunId,
+        resume_link: Option<rove_foundation::events::TraceLink>,
+    ) -> std::io::Result<()> {
         let started_at = now_rfc3339();
         let line = TraceLine {
             ts: started_at.clone(),
@@ -178,6 +276,7 @@ impl TraceWriter {
                 job_id,
                 run_id,
                 started_at,
+                resume_link,
             }),
         };
         self.append_line(&line)?;
@@ -214,6 +313,7 @@ impl TraceWriter {
         // search.
         let json = rove_foundation::secrets::registry().redact_json_text(&json);
         writeln!(file, "{}", json)?;
+        file.flush()?;
         file.sync_data()?;
         #[cfg(unix)]
         if line.seq == RUN_META_SEQ

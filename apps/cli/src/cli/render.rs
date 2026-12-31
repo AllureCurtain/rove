@@ -920,6 +920,7 @@ mod tests {
                 options: None,
             },
             StreamEvent::PromptCompacted {
+                usage: None,
                 summary: Some("short summary".to_string()),
                 state: PromptCompactionState {
                     mode: PromptCompactionMode::Deterministic,

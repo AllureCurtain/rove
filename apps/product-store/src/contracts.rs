@@ -12,7 +12,7 @@ use std::str::FromStr;
 use async_trait::async_trait;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
-use utoipa::ToSchema;
+use utoipa::{PartialSchema, ToSchema};
 
 use rove_foundation::events::{STREAM_EVENT_CONTRACT_VERSION, StreamEvent};
 use rove_foundation::types::{JobId, RunId, RunStatus, SessionId};
@@ -1414,6 +1414,9 @@ pub struct ProductSessionModelConfig {
     pub model: String,
     pub reasoning: ProductReasoningPreference,
     pub max_steps: u32,
+    /// Optional model-round limit independent of plan steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_model_turns: Option<u32>,
     pub revision: u64,
     pub updated_at: String,
 }
@@ -1428,6 +1431,9 @@ pub struct UpdateProductSessionModelConfigRequest {
     pub reasoning: ProductReasoningPreference,
     #[serde(default = "default_product_max_steps")]
     pub max_steps: u32,
+    /// Optional model-round limit independent of plan steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_model_turns: Option<u32>,
     #[serde(default)]
     pub expected_revision: Option<u64>,
 }
@@ -1552,6 +1558,9 @@ pub struct ProductSessionRunModelView {
     pub model: String,
     pub reasoning: ProductReasoningPreference,
     pub max_steps: u32,
+    /// Optional model-round limit independent of plan steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_model_turns: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1613,12 +1622,19 @@ impl ProductPricingAvailability {
     }
 }
 
+fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
+    value == &T::default()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, Default, PartialEq, Eq)]
 pub struct ProductUsage {
     pub prompt_tokens: u32,
     pub completion_tokens: u32,
     pub total_tokens: u32,
     pub cached_tokens: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[schema(schema_with = u32::schema)]
+    pub cache_creation_tokens: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq)]
@@ -1708,6 +1724,9 @@ pub struct ProductUsageDay {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub cached_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[schema(schema_with = u64::schema)]
+    pub cache_creation_tokens: u64,
     pub total_tokens: u64,
 }
 

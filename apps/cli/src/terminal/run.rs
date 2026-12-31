@@ -57,6 +57,7 @@ where
         run_id,
         run_dir,
         trace_writer,
+        ..
     } = run;
     let mut recorder = RunArtifactRecorder::new(
         session_id,

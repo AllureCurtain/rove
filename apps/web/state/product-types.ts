@@ -103,6 +103,7 @@ export interface SessionModelConfig {
   model: string;
   reasoning: ProductReasoningPreference;
   maxSteps: number;
+  maxModelTurns?: number;
   revision: number;
   updatedAt: string;
 }
@@ -191,6 +192,7 @@ export function fromProductSessionModelConfig(
     model: config.model,
     reasoning: config.reasoning,
     maxSteps: config.max_steps,
+    maxModelTurns: config.max_model_turns ?? undefined,
     revision: config.revision,
     updatedAt: config.updated_at,
   };

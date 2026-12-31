@@ -1,10 +1,10 @@
-# Rove 核心引擎重构讨论稿
+# Rove 核心引擎重构设计
 
 2026-12-31 · Rove `f56f973` · 对照参考：Claude Code `41c26fc` · Pi (`earendil-works/pi` `58ac65df`) · PI-Desktop (`agent-runtime` + Rust `host-core`) · OpenAI Codex (`codex-rs`)
 
 **已达成的方向**：普通任务直接进入共享 ReAct 循环。用户可以主动进入规划模式，模型也可以在方案存在重要取舍时提议先规划。批准后由模型根据工具返回和用户反馈自主推进。运行时负责权限、预算、缓存稳定性、停滞收敛、取消、持久化和恢复。
 
-本文档已完成 **6 轮专题源码对照 + 二次独立架构复审与多方案（Claude Code / Pi / PI-Desktop / Codex-rs）融合完善**，作为核心引擎重构的完整设计方案底稿。先看[主循环](#主循环)、[多架构取舍与 Rove 原生设计](#多架构取舍与-rove-原生设计)与[决策进展](#决策进展)；当前仍未修改实现代码，待审阅定稿后按[迁移与回退](#迁移与回退)分阶段实施。
+本文档已完成 **6 轮专题源码对照 + 二次独立架构复审与多方案（Claude Code / Pi / PI-Desktop / Codex-rs）融合完善**，作为核心引擎重构的完整设计方案底稿。先看[主循环](#主循环)、[多架构取舍与 Rove 原生设计](#多架构取舍与-rove-原生设计)与[决策进展](#决策进展)。定稿已归档于 `93e5b18`。底层修复见 [Phase 1 实施记录](#phase-1-实施记录)，后续改动按[迁移与回退](#迁移与回退)推进。
 
 ## 主循环
 
@@ -390,13 +390,21 @@ flowchart TD
 | **有 `ToolCallStarted` 但缺失终态事件** | 安全纯只读工具可标未完成交模型重决；有副作用工具（或旧版无栅栏 trace 无法证明未派发时）严格保守标为 `interrupted` 并注入 `UnknownEffect` 提示，暂停自动执行列出待核对路径，等用户确认后再继续。 |
 | 完成全量压缩或发生记忆撤回后中断 | 按 `compacted_through_seq` 还原「摘要回注块 + 保留近期事务尾部 + 后续消息」，并重新套用 `ActiveMemoryGuard` 擦除投影，保证恢复前后前缀一致且被删记忆零回流。 |
 
+### Phase 1 实施记录
+
+- React 默认 80 个模型回合，PlanReact 保留默认 20 次计划步骤尝试。运行时复用 `[runtime.execution]` 中的 `max_model_turns`，产品配置和 Agent 定义可单独提供轮次上限。旧 V1 评测脚本显式填写的 `max_steps` 继续作为其 React 轮次上限。
+- 恢复执行以已有累计用量为基线，使用持久化策略并接受当前运营者更严的上限。墙钟计入每个执行段经过的时间，超时取消在途模型、重试退避和工具执行。
+- 主工具、内联子任务和命令 Hook 的派发由 `TraceFence` 确认。API supervisor 完成 trace 与索引写入后才能恢复对内层流的轮询。序号 0 的运行身份可记录恢复源及其截止序号，读端也兼容旧的独立链接记录。
+- 主回合、子任务、压缩和计划相关调用共用 Core 模型入口。Anthropic 合并并行工具结果，输入总量包含缓存读写。请求缓存键和网关亲和字段已预留，接线按迁移表安排在下一阶段。
+- 压缩用量可随 `prompt_compacted` 写入 trace。单段报告只计本段用量。V1/V2 按恢复链另行生成累计结果，遇到缺段标记 `incomplete_segment_chain` 并保留原始证据。
+
 ## 迁移与回退
 
 默认装配当前以 `plan_react` 为基础（[assembly.rs](../../apps/bootstrap/src/assembly.rs#L94)），Agent 配置（[facade.rs](../../crates/engine/src/engine/facade.rs#L1513)）与 Bench 样例（[schema.rs](../../apps/bench/src/v2/schema.rs#L122)）也可显式指定。迁移按 **5 个可独立验收的渐进阶段** 推进：
 
 | 顺序 | 改动范围 | 进入下一阶段的准入门槛 |
 | --- | --- | --- |
-| **1. 底层修复与预算/协议地基** | 全链路解耦 `max_steps`（20）与 `max_model_turns`（80）；修复 `refresh_wall_time` 恢复归零与直接路径墙钟失效；下沉 `TraceFence` 修复 `append_trace` 吞错；下传 `ModelTurnRequest`，统一跨协议 `Usage` 口径（补 `cache_creation_tokens`）并合并 Anthropic 连续 `Role::Tool` 消息；修复评测跨段恢复汇总丢段。 | `workspace_architecture` 守卫全绿；Anthropic 并行工具批次与缓存 Token 记账准确；崩溃恢复与评测跨段累计指标完全一致。 |
+| **1. 底层修复与预算/协议地基（已实施）** | 全链路解耦 `max_steps`（20）与 `max_model_turns`（80）；修复 `refresh_wall_time` 恢复归零与直接路径墙钟失效；下沉 `TraceFence` 修复 `append_trace` 吞错；下传 `ModelTurnRequest`，统一跨协议 `Usage` 口径（补 `cache_creation_tokens`）并合并 Anthropic 连续 `Role::Tool` 消息；修复评测跨段恢复汇总丢段。 | `workspace_architecture` 守卫全绿；Anthropic 并行工具批次与缓存 Token 记账准确；崩溃恢复与评测跨段累计指标完全一致。 |
 | **2. 只追加上下文、缓存校准与分级工具底座** | 重构 `ContextManager` 为四层 append-only 结构；接入 Anthropic `cache_control`、OpenAI 固定 `prompt_cache_key` 与自建网关亲和；上线非对称 CJK Token 校准与三级压缩（冷/热微压缩、`compacted_through_seq` + 近期事务尾部保留、Fork 禁调工具降级）；上线 `ToolDescriptor.interactive`、`ToolCallSkipped`、工具审批 `feedback`、嵌套 `AGENTS.md` 读写分流、双模 `FileReadState`（`edit_file` + Hunk `apply_patch` + `observed_files` 元数据）与 `run_shell` 产物留存。 | 5 轮混合操作+进出目录缓存前缀零漂移；越过软上限仅触发一次压缩且重启后近期事务尾部不丢失；无哈希参数 `edit_file` / `apply_patch`、连续编辑偏移平移、并发脏写拦截与带原因拒绝审批全部通过。 |
 | **3. 统一循环预算、子任务同质化与四道收敛防线** | 接通跨父子实时结算的 `SharedRunBudget`（含双轨时间 `active_execution_ms` / `user_wait_ms`、压缩用量入账、未派发配额退还）；升级内联子任务复用重试、控窗与父级模式门禁；接通 `after_tool_turn` 停滞监测、预算收尾提醒、`after_final` 严格优先级链（含 `MaxTokens` 截断守卫、空尾恢复、显式 `stop` Hook、原子关通道）与 `RunEvidenceLedger` 诚实交付。 | 纯问答 1 轮完成；`MaxTokens` 残缺工具零误执行；空尾、停滞、Stop Hook 防死锁、收尾期追加要求与异常终态事实交付全部离线 `Fake` 可验证。 |
 | **4. 接通共享循环内 Plan Mode** | 接入具名 `capability_id` 的托管方案/清单工具（常驻普通 Agent Schema，Review 剔除）；对所有交互会话（含 `Auto`/`Never`）统一挂载 `PlanApprovalProvider`；落实 `plan_mode_active` 父子执行硬门禁、切换单次提示降噪、三动作审阅（带批注批准 / 继续规划 / 结束讨论）、无人值守降级与跨重启审阅恢复；贯通 API / Web / Desktop / TUI / GPUI。 | `Ask`/`Auto`/`Never` 下均可正常进出 `/plan` 并审阅；批注送达、旧审批 ID 失效、规划期父子禁写、工具 Schema 缓存前缀零变动及跨重启恢复全部通过。 |

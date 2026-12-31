@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::{ProductErrorCode, ProductStoreError};
 
-const CURRENT_SCHEMA_VERSION: i64 = 31;
+const CURRENT_SCHEMA_VERSION: i64 = 32;
 const MAX_BUSY_TIMEOUT_MS: u64 = 120_000;
 
 const MIGRATION_001: &str = r#"
@@ -1104,6 +1104,7 @@ fn apply_migrations(
     apply_migration_029(connection)?;
     apply_migration_030(connection)?;
     apply_migration_031(connection)?;
+    apply_migration_032(connection)?;
     Ok(())
 }
 
@@ -2441,6 +2442,29 @@ fn apply_migration_031(connection: &mut Connection) -> Result<(), ProductStoreEr
         .map_err(|_| database_error(true))?;
     transaction.commit().map_err(|_| database_error(true))?;
     Ok(())
+}
+
+fn apply_migration_032(connection: &mut Connection) -> Result<(), ProductStoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| database_error(true))?;
+    if !migration_is_applied(&transaction, 32)? {
+        transaction
+            .execute_batch(
+                "ALTER TABLE product_session_model_configs ADD COLUMN max_model_turns INTEGER
+                    CHECK(max_model_turns BETWEEN 1 AND 4294967295);
+                 ALTER TABLE product_session_run_models ADD COLUMN max_model_turns INTEGER
+                    CHECK(max_model_turns BETWEEN 1 AND 4294967295);",
+            )
+            .map_err(|_| database_error(true))?;
+        transaction
+            .execute(
+                "INSERT INTO product_schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",
+                params![32, "model_turn_limits", super::repository::now_rfc3339()],
+            )
+            .map_err(|_| database_error(true))?;
+    }
+    transaction.commit().map_err(|_| database_error(true))
 }
 
 #[cfg(test)]

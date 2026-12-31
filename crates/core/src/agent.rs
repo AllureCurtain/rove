@@ -247,8 +247,7 @@ impl AgentKernelHost for EmbeddedKernelHost<'_> {
         Box::pin(stream! {
             let mut turn = crate::model_turn::run_model_turn(
                 self.model,
-                messages,
-                self.tools.model_schemas(),
+                rove_models::ModelTurnRequest::new(messages, self.tools.model_schemas()),
                 cancel_token,
             );
             while let Some(item) = turn.next().await {
@@ -256,20 +255,21 @@ impl AgentKernelHost for EmbeddedKernelHost<'_> {
                     crate::model_turn::ModelTurnItem::Event(event) => {
                         yield KernelModelTurnItem::Event(event);
                     }
+                    crate::model_turn::ModelTurnItem::Usage(_) => {}
                     crate::model_turn::ModelTurnItem::Finished(turn) => {
                         yield KernelModelTurnItem::Finished(turn);
                         return;
                     }
-                    crate::model_turn::ModelTurnItem::Cancelled(_) => {
+                    crate::model_turn::ModelTurnItem::Cancelled(cancelled) => {
                         // The embedded loop has no durable history to salvage
                         // into, and the salvage window is a durable-engine
                         // policy, so a cancelled embedded turn ends exactly as
                         // it did before the runtime grew the abort contract.
-                        yield KernelModelTurnItem::Cancelled;
+                        yield KernelModelTurnItem::Cancelled(cancelled.usage);
                         return;
                     }
-                    crate::model_turn::ModelTurnItem::Failed(error) => {
-                        yield KernelModelTurnItem::Failed(error);
+                    crate::model_turn::ModelTurnItem::Failed(error, usage) => {
+                        yield KernelModelTurnItem::Failed(error, usage);
                         return;
                     }
                 }

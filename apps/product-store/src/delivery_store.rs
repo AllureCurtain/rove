@@ -3912,6 +3912,7 @@ mod tests {
             .update_session_model_config(
                 &session.id,
                 crate::UpdateProductSessionModelConfigRequest {
+                    max_model_turns: None,
                     profile_id: None,
                     model: "chosen-model".into(),
                     reasoning: crate::ProductReasoningPreference::High,
@@ -5195,7 +5196,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn schema_30_database_upgrades_to_delivery_schema_31_without_losing_catalog() {
+    async fn schema_30_database_upgrades_without_losing_delivery_or_catalog() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("product.sqlite");
         let product = crate::store::open_product_store(path.clone(), 5_000).unwrap();
@@ -5212,7 +5213,9 @@ mod tests {
                  DROP TABLE product_delivery_previews;
                  DROP TABLE product_delivery_worktrees;
                  DROP TABLE product_delivery_plans;
-                 DELETE FROM product_schema_migrations WHERE version = 31;",
+                 ALTER TABLE product_session_model_configs DROP COLUMN max_model_turns;
+                 ALTER TABLE product_session_run_models DROP COLUMN max_model_turns;
+                 DELETE FROM product_schema_migrations WHERE version IN (31, 32);",
             )
             .unwrap();
         // Use the ordinary catalog as preservation evidence across the upgrade.
@@ -5243,7 +5246,7 @@ mod tests {
                     |row| row.get::<_, i64>(0)
                 )
                 .unwrap(),
-            31
+            32
         );
         assert_eq!(
             connection

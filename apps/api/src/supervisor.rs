@@ -267,6 +267,13 @@ pub(crate) async fn run_job_supervisor(
         && trace_persisted
         && runtime_terminal_is_durable(&state_store, &record, &public_terminal).await;
     if !runtime_durable {
+        if let Err(error) = state_store
+            .index
+            .record_run_artifact_failure(record.run_id)
+            .await
+        {
+            tracing::warn!(%error, run_id = %record.run_id, "failed to record runtime artifact failure");
+        }
         tracing::warn!(
             job_id = %record.job_id,
             run_id = %record.run_id,
@@ -521,8 +528,12 @@ pub(crate) async fn consume_job_stream(
         record.content_blocks.clone(),
         record.resume_state.clone(),
     );
-    let mut stream =
-        std::pin::pin!(engine.run_with_cancel(request, None, record.cancel_token.clone(),));
+    let mut stream = std::pin::pin!(engine.run_with_supervised_trace(
+        request,
+        record.cancel_token.clone(),
+        run.trace_writer.clone(),
+        record.product_session_id.is_none() && record.resumed_from_run_id.is_some(),
+    ));
     recorder.set_runtime_identity(stream.runtime_identity().clone());
     if engine.run_mode() != RunMode::Review {
         // Review task state must not retain a workspace-owned Agent package
@@ -547,7 +558,7 @@ pub(crate) async fn consume_job_stream(
     let mut saw_run_started = false;
     let mut startup_events = Some(startup_events);
     let review_mode = engine.run_mode() == RunMode::Review;
-    while let Some(event) = stream.next().await {
+    'runtime: while let Some(event) = stream.next().await {
         if matches!(&event, StreamEvent::RunCompleted { .. }) {
             if terminal.replace(event).is_some() {
                 protocol_invalid = true;
@@ -574,14 +585,19 @@ pub(crate) async fn consume_job_stream(
         // Reflect control lifecycle events back into ProductStore before the
         // canonical event is persisted and published.
         reflect_control_event(record, &event).await;
-        trace_complete &= persist_record_and_publish_runtime_event(
+        if !persist_record_and_publish_runtime_event(
             &run.trace_writer,
             record,
             event,
             recorder,
             state_store,
         )
-        .await;
+        .await
+        {
+            trace_complete = false;
+            record.cancel_token.cancel();
+            break 'runtime;
+        }
         if is_run_started {
             // Only expose the trace to concurrent API-originated control
             // events after its mandatory first event has been persisted.
@@ -595,14 +611,19 @@ pub(crate) async fn consume_job_stream(
                 } else {
                     queued_event
                 };
-                trace_complete &= persist_record_and_publish_runtime_event(
+                if !persist_record_and_publish_runtime_event(
                     &run.trace_writer,
                     record,
                     queued_event,
                     recorder,
                     state_store,
                 )
-                .await;
+                .await
+                {
+                    trace_complete = false;
+                    record.cancel_token.cancel();
+                    break 'runtime;
+                }
             }
             for startup_event in startup_events.take().unwrap_or_default() {
                 let startup_event = if review_mode {
@@ -615,14 +636,19 @@ pub(crate) async fn consume_job_stream(
                 // ProductStore transition coupled to the same canonical event
                 // path as ordinary stream events.
                 reflect_control_event(record, &startup_event).await;
-                trace_complete &= persist_record_and_publish_runtime_event(
+                if !persist_record_and_publish_runtime_event(
                     &run.trace_writer,
                     record,
                     startup_event,
                     recorder,
                     state_store,
                 )
-                .await;
+                .await
+                {
+                    trace_complete = false;
+                    record.cancel_token.cancel();
+                    break 'runtime;
+                }
             }
         }
     }
@@ -630,6 +656,15 @@ pub(crate) async fn consume_job_stream(
     {
         let _control_lifecycle = record.control_lifecycle_lock.lock().await;
         *record.control.lock().await = None;
+    }
+    if !trace_complete {
+        return Some((
+            StreamEvent::RunCompleted {
+                reason: TerminationReason::Error,
+                output: Some("Runtime trace persistence failed".to_string()),
+            },
+            false,
+        ));
     }
     if protocol_invalid || !saw_run_started {
         None
@@ -1262,7 +1297,7 @@ pub(crate) fn append_trace_event_unlocked(
     record: &JobRecord,
     event: &StreamEvent,
 ) -> bool {
-    if let Err(error) = trace_writer.append(event) {
+    if let Err(error) = trace_writer.fence().append(event) {
         tracing::warn!(job_id = %record.job_id, run_id = %record.run_id, "failed to append runtime trace event: {error}");
         return false;
     }
@@ -1301,6 +1336,16 @@ pub(crate) async fn persist_terminal_and_finalize(
     engine: &Engine,
     run: &RunHandle,
 ) -> bool {
+    if trace_writer.has_failed() {
+        // A healthy terminal append cannot repair a lost earlier fact. Keep
+        // a diagnostic in the trace when possible, and withhold finalization.
+        let _sequence = record.control_event_trace_lock.lock().await;
+        let failure = supervisor_failure_event("Runtime trace persistence failed");
+        if let Err(error) = trace_writer.append(&failure) {
+            tracing::warn!(%error, run_id = %record.run_id, "failed to append trace failure diagnostic");
+        }
+        return false;
+    }
     let persisted = append_trace_event(trace_writer, record, &terminal).await;
     recorder.record_event(&terminal, state_store).await;
     let artifacts_persisted = !trace_writer.has_failed()

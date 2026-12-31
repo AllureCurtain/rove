@@ -384,6 +384,7 @@ mod tests {
                 ..PromptCompactionState::default()
             },
             summary: summary.map(str::to_string),
+            usage: Default::default(),
             failure_code: None,
         }
     }
@@ -459,6 +460,7 @@ mod tests {
                     breaker_open,
                     state,
                     summary: Some("Compact summary".to_string()),
+                    usage: Default::default(),
                     failure_code: None,
                 },
                 fixed_now(),
@@ -512,6 +514,7 @@ mod tests {
                     breaker_open: true,
                     state,
                     summary: Some("Compact summary".to_string()),
+                    usage: Default::default(),
                     failure_code: None,
                 },
                 fixed_now(),
@@ -534,6 +537,7 @@ mod tests {
                 breaker_open: true,
                 state,
                 summary: Some("Compact summary".to_string()),
+                usage: Default::default(),
                 failure_code: None,
             },
             fixed_now(),

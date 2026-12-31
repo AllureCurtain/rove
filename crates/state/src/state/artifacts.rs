@@ -13,7 +13,7 @@ use rove_core::{CallId, ToolArtifactRef, ToolExecutionMetadata, ToolMutation};
 use rove_foundation::Workspace;
 use rove_foundation::events::StreamEvent;
 use rove_foundation::execution::{
-    ExecutionLifecycleState, PlanIdentity, StepLedgerState, StepRecordStatus,
+    ExecutionBudgetUsage, ExecutionLifecycleState, PlanIdentity, StepLedgerState, StepRecordStatus,
     planned_step_failure_message,
 };
 use rove_foundation::prompt_metadata::{PromptBuildMetadata, estimate_messages_tokens};
@@ -21,7 +21,7 @@ use rove_foundation::runtime_identity::RuntimeIdentity;
 use rove_foundation::session::{CHECKPOINT_SESSION_TAIL_ENTRIES, Session, SessionEntry};
 use rove_models::{
     AssistantTurn, ContentBlock, InternalCallId, Message, Role, ToolCall,
-    ToolResult as CanonicalToolResult, ToolResultStatus, Usage, WireCallReference,
+    ToolResult as CanonicalToolResult, ToolResultStatus, WireCallReference,
 };
 
 use super::report::{ReportArtifactEntry, ReportArtifactRejection, RunReport, write_report};
@@ -52,7 +52,7 @@ pub struct RunArtifactRecorder {
     agent_profile: Option<AgentRuntimeProfile>,
     step_ledger: StepLedgerState,
     execution_lifecycle: ExecutionLifecycleState,
-    total_usage: Usage,
+    segment_usage: ExecutionBudgetUsage,
     final_reason: TerminationReason,
     final_output: Option<String>,
     pending_tool_use_ids: HashMap<CallId, Option<String>>,
@@ -141,15 +141,19 @@ impl RunArtifactRecorder {
                 tracing::debug!(%error, "legacy session could not append current user message");
             }
         }
+        // A new job can inherit the conversation and its compaction history.
+        // Execution counters and plans are scoped to the logical job.
+        let resumed_execution =
+            resume_state.filter(|state| state.session_id == session_id && state.job_id == job_id);
         Self {
             session_id,
             job_id,
             run_id,
             goal,
-            initial_step: resume_state.map(|state| state.step).unwrap_or(0),
+            initial_step: resumed_execution.map(|state| state.step).unwrap_or(0),
             history,
             summary: resume_state.and_then(|state| state.summary.clone()),
-            plan: resume_state.and_then(|state| state.plan.clone()),
+            plan: resumed_execution.and_then(|state| state.plan.clone()),
             steps: 0,
             tool_calls: 0,
             tool_failures: 0,
@@ -161,13 +165,13 @@ impl RunArtifactRecorder {
             runtime_identity: runtime_identity
                 .or_else(|| resume_state.and_then(|state| state.runtime_identity.clone())),
             agent_profile: resume_state.and_then(|state| state.agent_profile.clone()),
-            step_ledger: resume_state
+            step_ledger: resumed_execution
                 .map(|state| state.step_ledger.clone())
                 .unwrap_or_default(),
-            execution_lifecycle: resume_state
+            execution_lifecycle: resumed_execution
                 .map(|state| state.execution_lifecycle.clone())
                 .unwrap_or_default(),
-            total_usage: Usage::default(),
+            segment_usage: ExecutionBudgetUsage::default(),
             final_reason: TerminationReason::Error,
             final_output: None,
             pending_tool_use_ids: HashMap::new(),
@@ -207,6 +211,11 @@ impl RunArtifactRecorder {
 
     pub async fn record_event(&mut self, event: &StreamEvent, state_store: &StateStore) {
         self.refresh_last_event_seq(state_store).await;
+        self.segment_usage.observe_model_usage(event);
+        let observed_usage = self
+            .execution_lifecycle
+            .budget_usage
+            .observe_model_usage(event);
         match event {
             StreamEvent::RunStarted { .. } => {
                 self.write_snapshot(state_store).await;
@@ -216,6 +225,13 @@ impl RunArtifactRecorder {
                 self.write_snapshot(state_store).await;
             }
             StreamEvent::ExecutionBudgetUpdated { snapshot, .. } => {
+                self.segment_usage.reconcile_segment(
+                    &snapshot.consumed,
+                    snapshot
+                        .segment_baseline
+                        .as_ref()
+                        .unwrap_or(&ExecutionBudgetUsage::default()),
+                );
                 self.execution_lifecycle.budget_usage = snapshot.consumed.clone();
                 self.execution_lifecycle.budget_exhaustion = snapshot.exhausted.clone();
                 self.write_snapshot(state_store).await;
@@ -257,7 +273,7 @@ impl RunArtifactRecorder {
             }
             StreamEvent::LlmMessage {
                 full,
-                usage,
+                usage: _,
                 tool_calls,
                 assistant_turn,
                 aborted,
@@ -285,10 +301,6 @@ impl RunArtifactRecorder {
                     tracing::warn!(%error, "failed to append canonical assistant turn");
                 }
                 self.sync_history_from_session();
-                self.total_usage.prompt_tokens += usage.prompt_tokens;
-                self.total_usage.completion_tokens += usage.completion_tokens;
-                self.total_usage.total_tokens += usage.total_tokens;
-                self.total_usage.cached_tokens += usage.cached_tokens;
                 self.write_snapshot(state_store).await;
             }
             StreamEvent::PromptBuilt { metadata } => {
@@ -658,7 +670,7 @@ impl RunArtifactRecorder {
                 self.execution_lifecycle.finalization = Some(record.as_ref().clone());
                 self.write_snapshot(state_store).await;
             }
-            StreamEvent::PromptCompacted { summary, state } => {
+            StreamEvent::PromptCompacted { summary, state, .. } => {
                 if let Some(summary) = summary.clone() {
                     self.summary = Some(summary);
                 }
@@ -683,6 +695,7 @@ impl RunArtifactRecorder {
                 }
                 self.write_snapshot(state_store).await;
             }
+            _ if observed_usage => self.write_snapshot(state_store).await,
             _ => {}
         }
     }
@@ -787,7 +800,7 @@ impl RunArtifactRecorder {
             self.final_reason.clone(),
         );
         report.steps = self.steps;
-        report.total_usage = self.total_usage.clone();
+        report.total_usage = self.segment_usage.token_usage();
         report.tool_calls = self.tool_calls;
         report.tool_failures = self.tool_failures;
         report.tool_mutations = self.tool_mutations.clone();
@@ -1125,6 +1138,81 @@ mod tests {
         let report: crate::state::report::RunReport = serde_json::from_str(&report_json).unwrap();
 
         assert_eq!(report.runtime_identity.as_ref(), Some(&identity));
+    }
+
+    #[tokio::test]
+    async fn resumed_report_only_charges_segment_tokens_and_unsnapshotted_tail() {
+        use rove_foundation::execution::{
+            ExecutionBudgetSnapshot, ExecutionBudgetUsage, ExecutionPhase,
+        };
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = StateStore::new(tmp.path());
+        let run = store
+            .start_run(SessionId::new(), JobId::new(), RunId::new())
+            .unwrap();
+        let mut recorder = RunArtifactRecorder::new(
+            run.session_id,
+            run.job_id,
+            run.run_id,
+            "inspect".into(),
+            None,
+            None,
+        );
+        let baseline = ExecutionBudgetUsage {
+            prompt_tokens: 32,
+            cached_tokens: 7,
+            cache_creation_tokens: 6,
+            total_tokens: 32,
+            ..Default::default()
+        };
+        let consumed = ExecutionBudgetUsage {
+            prompt_tokens: 50,
+            cached_tokens: 10,
+            cache_creation_tokens: 10,
+            total_tokens: 50,
+            ..Default::default()
+        };
+        let event = StreamEvent::ExecutionBudgetUpdated {
+            phase: ExecutionPhase::Planner,
+            snapshot: Box::new(ExecutionBudgetSnapshot {
+                segment_baseline: Some(baseline),
+                consumed,
+                ..Default::default()
+            }),
+        };
+        recorder.record_event(&event, &store).await;
+        recorder.record_event(&event, &store).await;
+        recorder
+            .record_event(
+                &StreamEvent::PromptCompacted {
+                    summary: None,
+                    state: Default::default(),
+                    usage: Some(rove_models::Usage {
+                        prompt_tokens: 2,
+                        total_tokens: 2,
+                        ..Default::default()
+                    }),
+                },
+                &store,
+            )
+            .await;
+        let workspace = Workspace::detect(tmp.path()).unwrap();
+        recorder
+            .finalize(&store, &workspace, "fake", &run.run_dir)
+            .await
+            .unwrap();
+        let report = store.load_report(run.run_id).await.unwrap();
+        assert_eq!(
+            report.total_usage,
+            rove_models::Usage {
+                prompt_tokens: 20,
+                total_tokens: 20,
+                cached_tokens: 3,
+                cache_creation_tokens: 4,
+                ..Default::default()
+            }
+        );
+        assert_eq!(report.execution_lifecycle.budget_usage.total_tokens, 52);
     }
 
     #[tokio::test]

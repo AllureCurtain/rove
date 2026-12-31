@@ -484,6 +484,23 @@ pub(crate) async fn product_session_execution_config(
         ));
     }
     config.apply_project_trust_resolution(trust);
+    if let Some(requested) = model_config.max_model_turns {
+        let execution = &mut config.runtime.execution;
+        let effective = execution
+            .max_model_turns
+            .map_or(requested, |cap| cap.min(requested));
+        execution.max_model_turns = Some(effective);
+        let default_per_step = rove_foundation::execution::DEFAULT_MAX_MODEL_TURNS_PER_STEP;
+        execution.max_model_turns_per_step = Some(
+            execution
+                .max_model_turns_per_step
+                .unwrap_or(default_per_step)
+                .min(effective),
+        );
+        execution.max_finalization_turns = execution
+            .max_finalization_turns
+            .map(|limit| limit.min(effective));
+    }
     let (catalog_profile_id, effective_model) = match model_config.profile_id.as_ref() {
         Some(profile_id) => {
             let provider_identity = store.get_provider_profile(profile_id).await?;

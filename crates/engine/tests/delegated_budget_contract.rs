@@ -567,3 +567,102 @@ async fn delegated_budget_completed_step_survives_drop_before_final_accounting()
     );
     assert_eq!(usage(&events).tool_calls, 2);
 }
+
+#[tokio::test]
+async fn trace_io_failure_stops_a_direct_write() {
+    use rove_state::state::store::StateStore;
+
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::detect(temp.path()).unwrap();
+    let store = StateStore::new(&workspace.state_dir);
+    let handle = store
+        .start_run(SessionId::new(), JobId::new(), RunId::new())
+        .unwrap();
+    let engine = fixture(&workspace, false, 3, None, vec![write("forbidden.txt")]);
+    let mut stream = engine.run(
+        handle.request("write a file".into(), vec![], None),
+        Some(handle.trace_writer.clone()),
+    );
+    assert!(matches!(
+        stream.next().await,
+        Some(StreamEvent::RunStarted { .. })
+    ));
+    let trace = handle.trace_writer.path();
+    std::fs::remove_file(trace).unwrap();
+    std::fs::create_dir(trace).unwrap();
+    let events: Vec<_> = stream.collect().await;
+    assert!(handle.trace_writer.has_failed());
+    assert!(!workspace.root.join("forbidden.txt").exists());
+    assert!(matches!(
+        events.last(),
+        Some(StreamEvent::RunCompleted {
+            reason: TerminationReason::Error,
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn supervised_dispatch_requires_acknowledgement_for_child_writes_and_hooks() {
+    use rove_state::state::store::StateStore;
+    use tokio_util::sync::CancellationToken;
+
+    for with_hook in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = Workspace::detect(temp.path()).unwrap();
+        let store = StateStore::new(&workspace.state_dir);
+        let handle = store
+            .start_run(SessionId::new(), JobId::new(), RunId::new())
+            .unwrap();
+        let mut engine = fixture(
+            &workspace,
+            false,
+            4,
+            None,
+            vec![delegate(), write("child.txt")],
+        );
+        if with_hook {
+            engine = engine.with_hooks(
+                HookRegistry::default()
+                    .with_commands(CommandHookConfig {
+                        pre_tool: vec![CommandHook {
+                            tools: vec!["write_file".into()],
+                            command: "echo forbidden > hook.txt".into(),
+                            timeout_ms: Some(1000),
+                        }],
+                        post_tool: vec![],
+                    })
+                    .unwrap(),
+            );
+        }
+        let cancel = CancellationToken::new();
+        let mut stream = engine.run_with_supervised_trace(
+            handle.request("write a file".into(), vec![], None),
+            cancel.clone(),
+            handle.trace_writer.clone(),
+            false,
+        );
+        loop {
+            let event = stream.next().await.expect("child reaches dispatch");
+            if let StreamEvent::SubagentEvent { event, .. } = &event
+                && let StreamEvent::ToolCallStarted { hook, .. } = event.as_ref()
+                && hook.is_some() == with_hook
+            {
+                break;
+            }
+            handle.trace_writer.fence().append(&event).unwrap();
+        }
+        assert!(matches!(
+            stream.next().await,
+            Some(StreamEvent::RunCompleted {
+                reason: TerminationReason::Error,
+                ..
+            })
+        ));
+        assert!(stream.next().await.is_none());
+        assert!(cancel.is_cancelled());
+        assert!(handle.trace_writer.has_failed());
+        assert!(!workspace.root.join("child.txt").exists());
+        assert!(!workspace.root.join("hook.txt").exists());
+    }
+}

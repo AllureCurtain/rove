@@ -31,7 +31,7 @@ use rove_core::ToolRegistry;
 use rove_foundation::capability::CapabilitySnapshot;
 use rove_foundation::environment::{ExecutionEnvironment, local_environment};
 use rove_foundation::events::StreamEvent;
-use rove_foundation::execution::{ExecutionPolicy, ExecutionStrategy};
+use rove_foundation::execution::{DEFAULT_MAX_MODEL_TURNS, ExecutionPolicy, ExecutionStrategy};
 use rove_foundation::root::Workspace;
 use rove_foundation::runtime_identity::{
     RunModelSnapshot, RuntimeIdentity, RuntimeIdentityInput, RuntimeIdentityStatus,
@@ -154,6 +154,13 @@ impl EngineConfig {
             provider_retry: ProviderRetryPolicy::default(),
             silent_turn_recovery: SilentTurnRecoveryPolicy::default(),
         }
+    }
+
+    /// Build a React configuration with an explicit model-turn limit.
+    pub fn with_max_model_turns(self, limit: u32) -> Self {
+        let mut policy = self.to_execution_policy();
+        policy.budgets.max_model_turns = Some(limit);
+        self.with_execution_policy(policy)
     }
 
     /// Attach a fully resolved policy, which then takes precedence over the
@@ -650,12 +657,16 @@ impl Engine {
             // Everything else here is one of the benign answers: an empty prefix
             // is "nothing to compact" in so many words, and the switch and the
             // breaker do not gate a manual request at all.
-            Err(_) => {
-                return Ok(ManualCompactionOutcome::unchanged(
+            Err(decline) => {
+                let mut outcome = ManualCompactionOutcome::unchanged(
                     persisted,
                     runtime.breaker_tripped(),
                     previous,
-                ));
+                );
+                if let CompactionDecline::Cancelled(usage) = decline {
+                    outcome.usage = usage;
+                }
+                return Ok(outcome);
             }
         };
 
@@ -671,6 +682,7 @@ impl Engine {
             state: update.state,
             summary: update.summary,
             failure_code: update.failure_code,
+            usage: update.usage,
         })
     }
 
@@ -776,6 +788,39 @@ impl Engine {
         trace_writer: Option<TraceWriter>,
         cancel: CancellationToken,
     ) -> RunStream<'_> {
+        self.run_inner(req, trace_writer, cancel, false, false)
+    }
+
+    /// Continue an interrupted execution across a run-directory boundary.
+    pub fn resume_with_cancel(
+        &self,
+        req: RunRequest,
+        trace_writer: Option<TraceWriter>,
+        cancel: CancellationToken,
+    ) -> RunStream<'_> {
+        self.run_inner(req, trace_writer, cancel, false, true)
+    }
+
+    /// Run under a supervisor that persists each yielded event before polling
+    /// again. The supervisor must cancel and drop the stream on a failed append.
+    pub fn run_with_supervised_trace(
+        &self,
+        req: RunRequest,
+        cancel: CancellationToken,
+        trace_writer: TraceWriter,
+        resume_execution: bool,
+    ) -> RunStream<'_> {
+        self.run_inner(req, Some(trace_writer), cancel, true, resume_execution)
+    }
+
+    fn run_inner(
+        &self,
+        req: RunRequest,
+        trace_writer: Option<TraceWriter>,
+        cancel: CancellationToken,
+        supervised_trace: bool,
+        resume_execution: bool,
+    ) -> RunStream<'_> {
         let session_id = req.session_id;
         let job_id = req.job_id;
         let run_id = req.run_id;
@@ -783,6 +828,7 @@ impl Engine {
         let content_blocks = req.content_blocks;
         let resume_state = req.resume_state;
         let stream_cancel = cancel.clone();
+        let has_session_evidence = trace_writer.is_some() && !supervised_trace;
         // Review tools may return source text to the in-process model, but a
         // caller-provided TraceWriter is a durable boundary. Keep the same
         // redaction guarantee for direct Engine consumers (CLI/embedders) as
@@ -799,28 +845,21 @@ impl Engine {
             .extension::<McpRuntimeState>()
             .map(|state| state.take_facts())
             .unwrap_or_default();
-        let pinned_agent_profile = resume_state.as_ref().and_then(|state| {
-            // A successor run created from an interrupted snapshot must keep
-            // the exact profile that was admitted before the interruption.
-            // A completed product turn is a new user turn, so it may select a
-            // fresh procedure set. Explicit same-run requests remain pinned
-            // even when their lifecycle record already contains finalization.
-            let same_run = state.run_id == run_id;
-            let unfinished = state
-                .execution_lifecycle
-                .finalization
-                .as_ref()
-                .is_none_or(|finalization| finalization.completed_at.is_none());
-            (same_run || unfinished)
-                .then(|| {
-                    state
-                        .checkpoint
-                        .as_ref()
-                        .and_then(|checkpoint| checkpoint.agent_profile.as_ref())
-                        .or(state.agent_profile.as_ref())
-                })
-                .flatten()
+        let resumes_execution = resume_state.as_ref().is_some_and(|state| {
+            state.session_id == session_id
+                && state.job_id == job_id
+                && (state.run_id == run_id || resume_execution)
         });
+        let pinned_agent_profile = resume_state
+            .as_ref()
+            .filter(|_| resumes_execution)
+            .and_then(|state| {
+                state
+                    .checkpoint
+                    .as_ref()
+                    .and_then(|checkpoint| checkpoint.agent_profile.as_ref())
+                    .or(state.agent_profile.as_ref())
+            });
         let run_capabilities = run_registry
             .descriptors()
             .into_iter()
@@ -831,10 +870,51 @@ impl Engine {
             pinned_agent_profile,
             run_capabilities,
         );
-        let run_policy = resolved_agent
+        let mut run_policy = resolved_agent
             .as_ref()
             .map(|agent| execution_policy_for_agent(&self.execution_policy, &agent.profile))
             .unwrap_or_else(|_| self.execution_policy.clone());
+        if let Some(saved) = resume_state.as_ref().filter(|_| resumes_execution)
+            && let Some(mut policy) = saved.execution_lifecycle.policy.clone().or_else(|| {
+                saved
+                    .runtime_identity
+                    .as_ref()
+                    .map(RuntimeIdentity::to_execution_policy)
+            })
+        {
+            // A restart continues the original policy under any newly tightened
+            // operator limits. A new conversation turn resolves its own policy.
+            let operator = &self.execution_policy.budgets;
+            let limits = &mut policy.budgets;
+            macro_rules! clamp_budget {
+                ($($field:ident),+ $(,)?) => {$(
+                    if let Some(limit) = operator.$field {
+                        limits.$field = Some(limits.$field.map_or(limit, |old| old.min(limit)));
+                    }
+                )+};
+            }
+            clamp_budget!(
+                max_plan_steps,
+                max_step_attempts,
+                max_model_turns,
+                max_model_turns_per_step,
+                max_tool_calls,
+                max_tool_calls_per_step,
+                max_plan_revisions,
+                max_model_repairs,
+                max_finalization_turns,
+                max_wall_time_ms,
+                max_total_tokens,
+                max_cost_microunits,
+            );
+            clamp_model_sub_limits(limits);
+            if let (Some(global), Some(local)) =
+                (limits.max_tool_calls, &mut limits.max_tool_calls_per_step)
+            {
+                *local = (*local).min(global);
+            }
+            run_policy = policy;
+        }
         let run_descriptors = resolved_agent
             .as_ref()
             .map(|agent| descriptors_for_agent(&run_registry, &agent.profile))
@@ -902,6 +982,21 @@ impl Engine {
             runtime_identity: runtime_identity.clone(),
             agent_profile: stream_agent_profile,
             inner: Box::pin(stream! {
+                let trace_writer = match trace_writer {
+                    Some(writer) => writer,
+                    None => {
+                        let run_dir = self.workspace.state_dir.join("runs").join(run_id.to_string());
+                        match TraceWriter::open_run(&run_dir, session_id, job_id, run_id) {
+                            Ok(writer) => writer,
+                            Err(error) => {
+                                tracing::error!(%run_id, %error, "could not open runtime trace");
+                                stream_cancel.cancel();
+                                yield trace_failure_event();
+                                return;
+                            }
+                        }
+                    }
+                };
                 let mut run_summary = RunSummary::new(user_message.clone());
                 let mut workspace_checkpoint: Option<CheckpointLease> = None;
 
@@ -912,6 +1007,18 @@ impl Engine {
                 let mut history_projector =
                     crate::engine::history_projection::HistoryProjector::new();
 
+                macro_rules! persist_event {
+                    ($event:expr) => {{
+                        if !supervised_trace
+                            && let Err(error) = append_trace(&mut history_projector, &trace_writer, $event, review_mode)
+                        {
+                            tracing::error!(%run_id, %error, "runtime trace persistence failed");
+                            stream_cancel.cancel();
+                            yield trace_failure_event();
+                            return;
+                        }
+                    }};
+                }
                 macro_rules! complete_run {
                     ($reason:expr, $output:expr) => {{
                         let reason = $reason;
@@ -932,14 +1039,14 @@ impl Engine {
                                 "run completed before the steer reached a safe point".to_string(),
                             );
                             run_summary.record_event(&dropped);
-                            append_trace(&mut history_projector, &trace_writer, &dropped, review_mode);
+                            persist_event!(&dropped);
                             yield dropped;
                         }
                         drop(pending_steers);
                         message_event_rx.close();
                         while let Ok(message_event) = message_event_rx.try_recv() {
                             run_summary.record_event(&message_event);
-                            append_trace(&mut history_projector, &trace_writer, &message_event, review_mode);
+                            persist_event!(&message_event);
                             yield message_event;
                         }
                         for accepted in steer_lifecycle.take_unapplied().await {
@@ -949,7 +1056,7 @@ impl Engine {
                                 "run completed before the accepted steer reached a model turn".to_string(),
                             );
                             run_summary.record_event(&dropped);
-                            append_trace(&mut history_projector, &trace_writer, &dropped, review_mode);
+                            persist_event!(&dropped);
                             yield dropped;
                         }
                         if self.workspace_checkpoints.is_none() || workspace_checkpoint.is_some() {
@@ -977,11 +1084,11 @@ impl Engine {
                                 status: if result.is_ok() { "workspace_checkpoint_ready" } else { "workspace_checkpoint_unavailable" }.to_string(),
                                 message: result.err().unwrap_or_else(|| "Durable workspace checkpoint saved".to_string()),
                             };
-                            append_trace(&mut history_projector, &trace_writer, &event, review_mode);
+                            persist_event!(&event);
                             yield event;
                         }
                         let event = StreamEvent::RunCompleted { reason, output };
-                        append_trace(&mut history_projector, &trace_writer, &event, review_mode);
+                        persist_event!(&event);
                         yield event;
                         return;
                     }};
@@ -989,8 +1096,19 @@ impl Engine {
                 macro_rules! yield_traced {
                     ($event:expr) => {{
                         let event = $event;
-                        append_trace(&mut history_projector, &trace_writer, &event, review_mode);
+                        persist_event!(&event);
+                        let dispatch = supervised_trace.then(|| {
+                            rove_state::state::trace::dispatch_call_id(&event)
+                        }).flatten();
                         yield event;
+                        if let Some(call_id) = dispatch
+                            && let Err(error) = trace_writer.fence().verify_dispatch(call_id)
+                        {
+                            tracing::error!(%run_id, %error, "runtime trace did not acknowledge tool dispatch");
+                            stream_cancel.cancel();
+                            yield trace_failure_event();
+                            return;
+                        }
                     }};
                 }
 
@@ -1000,7 +1118,7 @@ impl Engine {
                     user_message: user_message.clone(),
                     content_blocks: content_blocks.clone(),
                 };
-                append_trace(&mut history_projector, &trace_writer, &start_event, review_mode);
+                persist_event!(&start_event);
                 yield start_event;
 
                 if let Some(store) = self.workspace_checkpoints.clone() {
@@ -1219,13 +1337,12 @@ impl Engine {
                 // so a resumed run writes its own trace instead of appending to
                 // its predecessor's; without this marker the two files would
                 // look like unrelated runs and the chain could not be walked.
-                if let (Some(tw), Some(source_run)) = (
-                    trace_writer.as_ref(),
-                    resume_state
+                if !supervised_trace
+                    && let Some(source_run) = resume_state
                         .as_ref()
                         .map(|state| state.run_id)
-                        .filter(|source_run| *source_run != run_id),
-                ) {
+                        .filter(|source_run| *source_run != run_id)
+                {
                     let source_trace = self
                         .workspace
                         .state_dir
@@ -1235,11 +1352,17 @@ impl Engine {
                     let through_seq =
                         rove_state::state::initial_history::read_trace_high_water_seq(&source_trace)
                             .unwrap_or(0);
-                    if let Err(error) = tw.append_resume_link(source_run, through_seq) {
-                        tracing::warn!(
-                            %source_run,
-                            "could not record the resume link: {error}",
-                        );
+                    if let Err(error) = trace_writer.has_opening_resume_link().and_then(|linked| {
+                        if linked {
+                            Ok(())
+                        } else {
+                            trace_writer.append_resume_link(source_run, through_seq)
+                        }
+                    }) {
+                        tracing::error!(%run_id, %source_run, %error, "could not record the resume link");
+                        stream_cancel.cancel();
+                        yield trace_failure_event();
+                        return;
                     }
                 }
                 let compact_summary = resume_checkpoint
@@ -1293,9 +1416,13 @@ impl Engine {
                     .map(|checkpoint| checkpoint.last_step)
                     .or_else(|| resume_state.as_ref().map(|state| state.step))
                     .unwrap_or(0);
-                let plan = resume_checkpoint
-                    .and_then(|checkpoint| checkpoint.plan.clone())
-                    .or_else(|| resume_state.as_ref().and_then(|state| state.plan.clone()));
+                let plan = if resumes_execution {
+                    resume_checkpoint
+                        .and_then(|checkpoint| checkpoint.plan.clone())
+                        .or_else(|| resume_state.as_ref().and_then(|state| state.plan.clone()))
+                } else {
+                    None
+                };
 
                 // Execution budgets are per-run accounting. A genuine resume of
                 // the same run must restore consumed usage so a restart cannot
@@ -1303,10 +1430,7 @@ impl Engine {
                 // continues a session starts from zero. Inheriting usage across
                 // turns would progressively starve a long session until no work
                 // could run at all.
-                let resumes_same_run = resume_state
-                    .as_ref()
-                    .is_some_and(|state| state.run_id == run_id);
-                let execution_lifecycle = if resumes_same_run {
+                let execution_lifecycle = if resumes_execution {
                     resume_state
                         .as_ref()
                         .map(|state| state.execution_lifecycle.clone())
@@ -1316,7 +1440,7 @@ impl Engine {
                 };
                 // The React migration below reads `step` as a model-turn count.
                 // It applies only to the run that actually consumed those turns.
-                let budget_step = if resumes_same_run { step } else { 0 };
+                let budget_step = if resumes_execution { step } else { 0 };
 
                 let execution_policy = run_policy.clone();
                 let run_planner = Planner::new(run_planner_prompt.clone());
@@ -1354,13 +1478,12 @@ impl Engine {
                     workspace: &self.workspace,
                     environment: self.environment.clone(),
                     memory_paths: &self.memory_paths,
-                    session_evidence: trace_writer.as_ref().map(|_| {
+                    session_evidence: has_session_evidence.then(|| {
                         rove_state::state::session_evidence::SessionEvidenceSource::new(
                             self.workspace.clone(), self.memory_paths.durable_dir.clone(), session_id, run_id,
                         )
                     }),
                     session_id,
-                    max_steps: self.config.max_steps,
                     execution_policy: execution_policy.clone(),
                     provider_retry: self.config.provider_retry.clone(),
                     silent_turn_recovery: self.config.silent_turn_recovery,
@@ -1413,6 +1536,7 @@ impl Engine {
                             plan,
                             step_ledger: resume_state
                                 .as_ref()
+                                .filter(|_| resumes_execution)
                                 .map(|state| state.step_ledger.clone())
                                 .unwrap_or_default(),
                             execution_lifecycle: execution_lifecycle.clone(),
@@ -1522,20 +1646,36 @@ fn execution_policy_for_agent(
             _ => policy.strategy,
         };
     }
-    if let Some(limit) = profile.max_steps.effective {
-        match policy.strategy {
-            ExecutionStrategy::React => {
-                clamp_optional(&mut policy.budgets.max_model_turns, limit);
-            }
-            ExecutionStrategy::PlanReact => {
-                clamp_optional(&mut policy.budgets.max_step_attempts, limit);
-            }
-        }
+    if policy.strategy == ExecutionStrategy::PlanReact
+        && let Some(limit) = profile.max_steps.effective
+    {
+        clamp_optional(&mut policy.budgets.max_step_attempts, limit);
     }
+    if let Some(limit) = profile.max_model_turns.effective {
+        clamp_optional(&mut policy.budgets.max_model_turns, limit);
+    }
+    if policy.strategy == ExecutionStrategy::React {
+        policy
+            .budgets
+            .max_model_turns
+            .get_or_insert(DEFAULT_MAX_MODEL_TURNS);
+    }
+    clamp_model_sub_limits(&mut policy.budgets);
     if let Some(limit) = profile.max_tool_calls.effective {
         clamp_optional(&mut policy.budgets.max_tool_calls, limit);
     }
     policy
+}
+
+fn clamp_model_sub_limits(limits: &mut rove_foundation::execution::ExecutionBudgetLimits) {
+    if let Some(global) = limits.max_model_turns {
+        if let Some(per_step) = &mut limits.max_model_turns_per_step {
+            *per_step = (*per_step).min(global);
+        }
+        if let Some(finalization) = &mut limits.max_finalization_turns {
+            *finalization = (*finalization).min(global);
+        }
+    }
 }
 
 fn clamp_optional(bound: &mut Option<u32>, limit: u32) {
@@ -1577,23 +1717,28 @@ fn composed_prompt(base: &str, slot: Option<&str>, role: &str) -> String {
 /// history items are derived from them.
 fn append_trace(
     history_projector: &mut crate::engine::history_projection::HistoryProjector,
-    trace_writer: &Option<TraceWriter>,
+    trace_writer: &TraceWriter,
     event: &StreamEvent,
     review_mode: bool,
-) {
-    let Some(tw) = trace_writer else {
-        return;
-    };
+) -> std::io::Result<()> {
     let persisted = if review_mode {
         event.redacted_for_review_persistence()
     } else {
         event.clone()
     };
-    let _ = tw.append(&persisted);
+    trace_writer.fence().append(&persisted)?;
     if !review_mode {
         for item in history_projector.project(event) {
-            let _ = tw.append_history(&item);
+            trace_writer.append_history(&item)?;
         }
+    }
+    Ok(())
+}
+
+fn trace_failure_event() -> StreamEvent {
+    StreamEvent::RunCompleted {
+        reason: TerminationReason::Error,
+        output: Some("Runtime trace persistence failed".to_string()),
     }
 }
 
@@ -1643,7 +1788,7 @@ mod tests {
             Box::new(rove_models::FakeModelClient::new("done".into())),
             registry,
             crate::context::ContextManager::new("test".into()),
-            super::EngineConfig::new(1, false),
+            super::EngineConfig::new(1, false).with_max_model_turns(1),
             workspace.clone(),
             rove_foundation::types::ApprovalPolicy::Auto,
         )
@@ -1690,7 +1835,7 @@ mod tests {
             &profile,
         );
         assert_eq!(react.strategy, ExecutionStrategy::React);
-        assert_eq!(react.budgets.max_model_turns, Some(1));
+        assert_eq!(react.budgets.max_model_turns, Some(80));
         assert_eq!(react.budgets.max_step_attempts, None);
     }
 }

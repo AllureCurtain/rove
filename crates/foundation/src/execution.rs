@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 use thiserror::Error;
+use utoipa::PartialSchema;
 
 use crate::agents_leaves::{ProcedureReference, RiskLevel, SideEffect};
 use crate::capability::CapabilityMutationClass;
@@ -11,6 +12,9 @@ use rove_models::Usage;
 /// Version of the typed execution policy introduced by the lifecycle
 /// foundation. It is an in-memory policy version until persistence is added.
 pub const EXECUTION_POLICY_VERSION: u32 = 1;
+
+/// Default logical model-turn budget for the unified React loop.
+pub const DEFAULT_MAX_MODEL_TURNS: u32 = 80;
 
 /// Per-step model-turn ceiling applied when no explicit limit is configured.
 ///
@@ -126,15 +130,11 @@ pub struct ExecutionBudgetLimits {
 }
 
 impl ExecutionBudgetLimits {
-    /// Project the sugar `max_steps` counter into strategy-specific budget units.
-    ///
-    /// React uses model turns; PlanReact uses planned step attempts and keeps the
-    /// independent per-step model-turn ceiling. The single counter is never
-    /// assigned to multiple units at once.
+    /// Planned attempts and direct model turns have independent defaults.
     pub fn from_max_steps(max_steps: u32, strategy: ExecutionStrategy) -> Self {
         let mut limits = Self::default();
         match strategy {
-            ExecutionStrategy::React => limits.max_model_turns = Some(max_steps),
+            ExecutionStrategy::React => limits.max_model_turns = Some(DEFAULT_MAX_MODEL_TURNS),
             ExecutionStrategy::PlanReact => {
                 limits.max_step_attempts = Some(max_steps);
                 limits.max_model_turns_per_step = Some(DEFAULT_MAX_MODEL_TURNS_PER_STEP);
@@ -206,7 +206,104 @@ pub struct ExecutionBudgetUsage {
     pub finalization_turns: u32,
     pub wall_time_ms: u64,
     pub total_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    #[schema(schema_with = u64::schema)]
+    pub prompt_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    #[schema(schema_with = u64::schema)]
+    pub completion_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    #[schema(schema_with = u64::schema)]
+    pub cached_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[schema(schema_with = u32::schema)]
+    pub cache_creation_tokens: u32,
     pub cost_microunits: u64,
+}
+
+impl ExecutionBudgetUsage {
+    /// Reconcile events observed so far with the segment's share of a cumulative snapshot.
+    pub fn reconcile_segment(&mut self, current: &Self, baseline: &Self) {
+        macro_rules! reconcile {
+                    ($($field:ident),+ $(,)?) => {$(
+                        self.$field = self.$field.max(current.$field.saturating_sub(baseline.$field));
+                    )+};
+                }
+        reconcile!(
+            step_attempts,
+            model_turns,
+            tool_calls,
+            plan_revisions,
+            model_repairs,
+            planner_turns,
+            evaluator_turns,
+            replanner_turns,
+            finalization_turns,
+            wall_time_ms,
+            cost_microunits,
+            prompt_tokens,
+            completion_tokens,
+            total_tokens,
+            cached_tokens,
+            cache_creation_tokens
+        );
+        self.plan_steps = current.plan_steps;
+    }
+
+    pub fn token_usage(&self) -> rove_models::Usage {
+        rove_models::Usage {
+            prompt_tokens: u32::try_from(self.prompt_tokens).unwrap_or(u32::MAX),
+            completion_tokens: u32::try_from(self.completion_tokens).unwrap_or(u32::MAX),
+            total_tokens: u32::try_from(self.total_tokens).unwrap_or(u32::MAX),
+            cached_tokens: u32::try_from(self.cached_tokens).unwrap_or(u32::MAX),
+            cache_creation_tokens: self.cache_creation_tokens,
+        }
+    }
+
+    pub fn accumulate_tokens(&mut self, usage: &rove_models::Usage) {
+        self.prompt_tokens = self
+            .prompt_tokens
+            .saturating_add(u64::from(usage.prompt_tokens));
+        self.completion_tokens = self
+            .completion_tokens
+            .saturating_add(u64::from(usage.completion_tokens));
+        self.total_tokens = self
+            .total_tokens
+            .saturating_add(u64::from(usage.total_tokens));
+        self.cached_tokens = self
+            .cached_tokens
+            .saturating_add(u64::from(usage.cached_tokens));
+        self.cache_creation_tokens = self
+            .cache_creation_tokens
+            .saturating_add(usage.cache_creation_tokens);
+    }
+
+    /// Account usage carried by a canonical event between cumulative snapshots.
+    pub fn observe_model_usage(&mut self, event: &crate::events::StreamEvent) -> bool {
+        use crate::events::StreamEvent;
+        match event {
+            StreamEvent::LlmMessage { usage, .. } => {
+                self.model_turns = self.model_turns.saturating_add(1);
+                self.accumulate_tokens(usage);
+            }
+            StreamEvent::PromptCompacted {
+                usage: Some(usage), ..
+            } => {
+                self.accumulate_tokens(usage);
+            }
+            StreamEvent::SubagentEvent { event, .. } => return self.observe_model_usage(event),
+            _ => return false,
+        }
+        true
+    }
+}
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
 }
 
 /// A resolved, inspectable execution policy.
@@ -223,6 +320,13 @@ pub struct ExecutionPolicy {
 }
 
 impl ExecutionPolicy {
+    /// Explicit turn ceiling for direct callers, including legacy Review limits.
+    pub fn react_with_model_turns(max_model_turns: u32) -> Self {
+        let mut policy = Self::from_max_steps_and_plan_flag(0, false);
+        policy.budgets.max_model_turns = Some(max_model_turns);
+        policy
+    }
+
     /// Build a resolved policy from the sugar `max_steps` / `plan_enabled` fields.
     ///
     /// Callers that still expose those fields write into `ExecutionPolicy` here;
@@ -286,6 +390,12 @@ pub struct ExecutionBudgetExhaustion {
     pub safe_summary: String,
 }
 
+// Schema defaults would make generated clients require counters and
+// baselines omitted from legacy snapshots.
+fn segment_baseline_schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+    utoipa::openapi::Ref::from_schema_name("ExecutionBudgetUsage").into()
+}
+
 /// Public resolved budget snapshot used by events, checkpoints, state, API,
 /// reports, and UIs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -293,6 +403,9 @@ pub struct ExecutionBudgetExhaustion {
 pub struct ExecutionBudgetSnapshot {
     pub limits: ExecutionBudgetLimits,
     pub consumed: ExecutionBudgetUsage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(schema_with = segment_baseline_schema)]
+    pub segment_baseline: Option<ExecutionBudgetUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exhausted: Option<ExecutionBudgetExhaustion>,
     /// Cost is enforceable only when priced usage has been supplied. Generic
@@ -307,6 +420,7 @@ pub struct ExecutionBudgetTracker {
     limits: ExecutionBudgetLimits,
     usage: ExecutionBudgetUsage,
     started: Instant,
+    segment_baseline: ExecutionBudgetUsage,
     exhausted: Option<ExecutionBudgetExhaustion>,
     cost_enforced: bool,
 }
@@ -319,6 +433,7 @@ impl ExecutionBudgetTracker {
     ) -> Self {
         Self {
             limits,
+            segment_baseline: usage.clone(),
             usage,
             started: Instant::now(),
             exhausted: None,
@@ -338,23 +453,62 @@ impl ExecutionBudgetTracker {
         ExecutionBudgetSnapshot {
             limits: self.limits.clone(),
             consumed: self.usage.clone(),
+            segment_baseline: (self.segment_baseline != ExecutionBudgetUsage::default())
+                .then(|| self.segment_baseline.clone()),
             exhausted: self.exhausted.clone(),
             cost_enforced: self.cost_enforced,
         }
+    }
+
+    pub fn wall_time_deadline(&self) -> Option<Instant> {
+        let remaining = self
+            .limits
+            .max_wall_time_ms?
+            .saturating_sub(self.segment_baseline.wall_time_ms);
+        self.started
+            .checked_add(std::time::Duration::from_millis(remaining))
     }
 
     pub fn refresh_wall_time(
         &mut self,
         phase: ExecutionPhase,
     ) -> Result<(), ExecutionBudgetExhaustion> {
-        self.usage.wall_time_ms =
-            u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.check_limit(
-            ExecutionBudgetDimension::WallTime,
+        let segment_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.usage.wall_time_ms = self.usage.wall_time_ms.max(
+            self.segment_baseline
+                .wall_time_ms
+                .saturating_add(segment_ms),
+        );
+        if self
+            .limits
+            .max_wall_time_ms
+            .is_some_and(|limit| self.usage.wall_time_ms >= limit)
+        {
+            return Err(self.exhaust_wall_time(phase));
+        }
+        Ok(())
+    }
+
+    /// Record an elapsed runtime deadline, including when a simulated clock
+    /// drove the deadline ahead of the segment's monotonic wall clock.
+    pub fn exhaust_wall_time(&mut self, phase: ExecutionPhase) -> ExecutionBudgetExhaustion {
+        let limit = self
+            .limits
+            .max_wall_time_ms
+            .expect("a deadline requires a wall-clock limit");
+        let elapsed = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.usage.wall_time_ms = self
+            .segment_baseline
+            .wall_time_ms
+            .saturating_add(elapsed)
+            .max(limit);
+        ExecutionBudgetExhaustion {
+            dimension: ExecutionBudgetDimension::WallTime,
             phase,
-            self.limits.max_wall_time_ms,
-            self.usage.wall_time_ms,
-        )
+            limit,
+            consumed: self.usage.wall_time_ms,
+            safe_summary: "The configured wall-clock budget is exhausted.".to_string(),
+        }
     }
 
     pub fn validate_plan_steps(
@@ -534,10 +688,7 @@ impl ExecutionBudgetTracker {
         usage: &rove_models::Usage,
         phase: ExecutionPhase,
     ) -> Result<(), ExecutionBudgetExhaustion> {
-        self.usage.total_tokens = self
-            .usage
-            .total_tokens
-            .saturating_add(u64::from(usage.total_tokens));
+        self.usage.accumulate_tokens(usage);
         self.check_limit(
             ExecutionBudgetDimension::TotalTokens,
             phase,
@@ -1417,10 +1568,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn old_usage_and_budget_snapshots_round_trip_without_added_zero_fields() {
+        let usage =
+            r#"{"prompt_tokens":12,"completion_tokens":2,"total_tokens":14,"cached_tokens":4}"#;
+        let decoded: Usage = serde_json::from_str(usage).unwrap();
+        assert_eq!(decoded.cache_creation_tokens, 0);
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), usage);
+        let snapshot = serde_json::to_string(&ExecutionBudgetSnapshot::default()).unwrap();
+        for field in [
+            "segment_baseline",
+            "prompt_tokens",
+            "completion_tokens",
+            "cached_tokens",
+            "cache_creation_tokens",
+        ] {
+            assert!(!snapshot.contains(field));
+        }
+        let decoded: ExecutionBudgetSnapshot = serde_json::from_str(&snapshot).unwrap();
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), snapshot);
+    }
+
+    #[test]
     fn max_steps_sugar_keeps_react_and_plan_units_distinct() {
         let react = ExecutionPolicy::from_max_steps_and_plan_flag(5, false);
         assert_eq!(react.strategy, ExecutionStrategy::React);
-        assert_eq!(react.budgets.max_model_turns, Some(5));
+        assert_eq!(react.budgets.max_model_turns, Some(80));
         assert_eq!(react.budgets.max_step_attempts, None);
 
         let planned = ExecutionPolicy::from_max_steps_and_plan_flag(5, true);

@@ -28,6 +28,7 @@ pub struct RunHandle {
     pub run_id: RunId,
     pub run_dir: PathBuf,
     pub trace_writer: TraceWriter,
+    pub resumed_from_run_id: Option<RunId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +87,27 @@ impl StateStore {
         job_id: JobId,
         run_id: RunId,
     ) -> std::io::Result<RunHandle> {
+        self.start_run_with_resume_link(session_id, job_id, run_id, None)
+    }
+
+    /// Create a run whose resume provenance lives in the opening trace header.
+    /// The header leaves the public event cursor contiguous.
+    pub fn start_run_with_resume_link(
+        &self,
+        session_id: SessionId,
+        job_id: JobId,
+        run_id: RunId,
+        predecessor: Option<RunId>,
+    ) -> std::io::Result<RunHandle> {
+        let resume_link = predecessor.map(|from_run| {
+            let trace = self.run_store.run_dir(&from_run).join("trace.jsonl");
+            let through_seq =
+                super::initial_history::read_trace_high_water_seq(&trace).unwrap_or(0);
+            rove_foundation::events::TraceLink::ResumedFrom {
+                from_run,
+                through_seq,
+            }
+        });
         let run_dir = self.run_store.run_dir(&run_id);
         let trace_writer = self.run_store.create_trace(&run_id)?;
         self.index
@@ -98,7 +120,7 @@ impl StateStore {
             .map(|metadata| metadata.len() == 0)
             .unwrap_or(true);
         if trace_is_empty {
-            trace_writer.append_run_meta(session_id, job_id, run_id)?;
+            trace_writer.append_opening_meta(session_id, job_id, run_id, resume_link)?;
         }
         Ok(RunHandle {
             session_id,
@@ -106,6 +128,7 @@ impl StateStore {
             run_id,
             run_dir,
             trace_writer,
+            resumed_from_run_id: predecessor,
         })
     }
 
@@ -470,6 +493,7 @@ impl StateStore {
                         job_id,
                         run_id: meta_run_id,
                         started_at,
+                        ..
                     },
                 ) if *meta_run_id == run_id => Some((*session_id, *job_id, started_at.clone())),
                 _ => None,
@@ -874,6 +898,7 @@ mod tests {
                 job_id: JobId::new(),
                 run_id,
                 started_at: "2026-08-25T00:00:00+00:00".to_string(),
+                resume_link: None,
             }),
         };
         let event = TraceLine {
