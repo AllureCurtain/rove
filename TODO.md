@@ -1,6 +1,16 @@
 # TODO
 
-Updated: 2026-12-28
+Updated: 2026-12-31
+
+## Design discussion
+
+- [x] [Core Agent runtime redesign](docs/plans/agent-engine-optimization.md) — Completed 6-round source-verified design, independent second-pass architecture audit (10 source/protocol gaps closed), and multi-architecture synthesis across Claude Code, Pi, PI-Desktop, and Codex-rs (ready for final user sign-off before Phase 1 implementation).
+  - [x] Round 1: Shared two-tier loop, Plan Mode hosted-draft/capability/provider boundaries, tool-approval rejection feedback & mid-turn input boundaries.
+  - [x] Round 2: [Context management, CJK calibration, retained-tail compaction & multi-provider Prompt Cache](docs/plans/agent-engine-optimization.md#上下文管理压缩与-prompt-cache).
+  - [x] Round 3: [Class-bounded tool concurrency, `ToolCallSkipped` pairing, nested `AGENTS.md` read fast-path & dual-mode `FileReadState` (`edit_file` + `apply_patch`)](docs/plans/agent-engine-optimization.md#工具调用与文件编辑).
+  - [x] Round 4: [Convergence, `MaxTokens` truncated-tool guard & completion checks](docs/plans/agent-engine-optimization.md#结束与交付).
+  - [x] Round 5: [`max_steps` vs `max_model_turns` full-chain decoupling, crate-clean `SharedRunBudget` & subagent delegation](docs/plans/agent-engine-optimization.md#预算与子任务).
+  - [x] Round 6: [`TraceFence` write barrier, `compacted_through_seq` & `observed_files` recovery, additive contracts & 5-phase migration](docs/plans/agent-engine-optimization.md#中断与恢复).
 
 ## Remaining verification
 
