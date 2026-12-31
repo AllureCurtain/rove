@@ -392,6 +392,7 @@ mod tests {
         let messages = crate::protocol::recovery_shaped_conversation();
         let request = OllamaChatProtocol::new()
             .build_request(&WireRequestInput {
+                turn: None,
                 model: "llama-test",
                 messages: &messages,
                 tools: &[],
@@ -516,6 +517,7 @@ mod tests {
         let legacy_body = legacy.build_request_body(&messages, &tools);
         let request = OllamaChatProtocol::new()
             .build_request(&WireRequestInput {
+                turn: None,
                 model: "llama-test",
                 messages: &messages,
                 tools: &tools,

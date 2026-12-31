@@ -699,6 +699,7 @@ mod tests {
         }));
         let protocol_options = Box::leak(Box::new(serde_json::json!({})));
         WireRequestInput {
+            turn: None,
             model: "test-model",
             messages,
             tools,

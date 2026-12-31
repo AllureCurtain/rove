@@ -518,6 +518,7 @@ impl AgentKernelHost for StepKernelHost<'_> {
             std::mem::take(&mut self.pending_steer_ids),
             self.ctx.steer_lifecycle.clone(),
             ModelTurnOptions {
+                cache_key_anchor: self.ctx.compaction.cache_key_anchor.clone(),
                 run_mode: self.ctx.run_mode,
                 retry_policy: self.ctx.provider_retry.clone(),
                 deadline_cancel: self.deadline_cancel.clone(),

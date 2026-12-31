@@ -16,7 +16,7 @@ use crate::{
 
 use super::classify_http_failure;
 
-const DEFAULT_MAX_TOKENS: u32 = 4096;
+const DEFAULT_MAX_TOKENS: u32 = 16_384;
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 pub struct AnthropicMessagesProtocol {
@@ -45,7 +45,26 @@ impl WireProtocol for AnthropicMessagesProtocol {
 
     fn build_request(&self, input: &WireRequestInput<'_>) -> Result<WireRequest, ModelError> {
         let messages = project_provider_messages(input.messages);
+        let cache = input
+            .protocol_options
+            .get("prompt_cache_enabled")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(
+                input
+                    .turn
+                    .is_some_and(|request| request.cache_key_anchor.is_some()),
+            );
+        let system_count = messages
+            .iter()
+            .take_while(|message| message.role == Role::System)
+            .count();
         let (system_prompt, conversation) = extract_system(&messages);
+        let conversation = if cache {
+            &messages[system_count..]
+        } else {
+            conversation
+        };
+        let system = &messages[..system_count];
         let messages = format_conversation(conversation);
         let mut body = serde_json::json!({
             "model": input.model,
@@ -64,6 +83,60 @@ impl WireProtocol for AnthropicMessagesProtocol {
                 serde_json::Value::Array(input.tools.iter().map(format_anthropic_tool).collect());
         }
 
+        if cache {
+            let ttl = match input.protocol_options.get("prompt_cache_ttl") {
+                None => "5m",
+                Some(value) => value
+                    .as_str()
+                    .filter(|ttl| matches!(*ttl, "5m" | "1h"))
+                    .ok_or_else(|| {
+                        ModelError::InvalidConfiguration("prompt_cache_ttl must be 5m or 1h".into())
+                    })?,
+            };
+            let marker = serde_json::json!({"type": "ephemeral", "ttl": ttl});
+            let texts: Vec<_> = match input.turn {
+                Some(turn) if !turn.system_blocks.is_empty() => turn
+                    .system_blocks
+                    .iter()
+                    .filter_map(crate::ContentBlock::text_value)
+                    .collect(),
+                _ => system
+                    .iter()
+                    .map(|message| message.content.as_str())
+                    .collect(),
+            };
+            let mut blocks: Vec<_> = texts
+                .into_iter()
+                .filter(|text| !text.trim().is_empty())
+                .map(|text| serde_json::json!({"type": "text", "text": text}))
+                .collect();
+            if let Some(last) = blocks.last_mut() {
+                last["cache_control"] = marker.clone();
+                body["system"] = blocks.into();
+            } else {
+                body.as_object_mut()
+                    .expect("request object")
+                    .remove("system");
+            }
+            if let Some(last) = body
+                .get_mut("tools")
+                .and_then(|tools| tools.as_array_mut()?.last_mut())
+            {
+                last["cache_control"] = marker.clone();
+            }
+            if let Some(previous) = body["messages"]
+                .as_array_mut()
+                .and_then(|items| items.iter_mut().rev().nth(1))
+            {
+                let content = &mut previous["content"];
+                if let Some(text) = content.as_str().filter(|text| !text.is_empty()) {
+                    *content = serde_json::json!([{"type":"text", "text":text}]);
+                }
+                if let Some(last) = content.as_array_mut().and_then(|blocks| blocks.last_mut()) {
+                    last["cache_control"] = marker;
+                }
+            }
+        }
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         headers.insert(
@@ -535,6 +608,7 @@ mod tests {
         let messages = crate::protocol::recovery_shaped_conversation();
         let request = AnthropicMessagesProtocol::new()
             .build_request(&WireRequestInput {
+                turn: None,
                 model: "claude-test",
                 messages: &messages,
                 tools: &[],
@@ -713,6 +787,7 @@ mod tests {
             .push(text["content"][0].clone());
         let request = AnthropicMessagesProtocol::new()
             .build_request(&WireRequestInput {
+                turn: None,
                 model: "claude-test",
                 messages: &messages,
                 tools: &tools,
@@ -774,6 +849,38 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, ModelEvent::Done))
         );
+    }
+
+    #[test]
+    fn anchored_request_marks_static_blocks_and_previous_turn_only() {
+        let mut history = messages();
+        history.insert(1, Message::system("workspace"));
+        let turn = crate::ModelTurnRequest::new(history, tools())
+            .with_cache_anchor(Some("session".into()));
+        let protocol = AnthropicMessagesProtocol::new();
+        let build = |ttl: &str| {
+            protocol.build_request(&WireRequestInput {
+                turn: Some(&turn),
+                model: "claude-test",
+                messages: &turn.messages,
+                tools: &turn.tools,
+                options: &ProviderOptions::default(),
+                protocol_options: &serde_json::json!({"prompt_cache_ttl":ttl}),
+            })
+        };
+        for ttl in ["5m", "1h"] {
+            let body = build(ttl).unwrap().body;
+            assert_eq!(body["max_tokens"], 16384);
+            assert_eq!(body["system"][1]["text"], "workspace");
+            assert_eq!(body["system"][1]["cache_control"]["ttl"], ttl);
+            assert_eq!(body["tools"][0]["cache_control"]["ttl"], ttl);
+            assert_eq!(
+                body["messages"][1]["content"][1]["cache_control"]["ttl"],
+                ttl
+            );
+            assert_eq!(body.to_string().matches("cache_control").count(), 3);
+        }
+        assert!(build("invalid").is_err());
     }
 
     #[test]

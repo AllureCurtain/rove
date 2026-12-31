@@ -177,7 +177,11 @@ fn format_responses_tool(tool: &ModelToolSchema) -> serde_json::Value {
 
 fn prompt_cache_key(messages: &[Message], tools: &[ModelToolSchema]) -> String {
     let mut hash = 0xcbf29ce484222325u64;
-    for byte in serde_json::to_vec(&(messages, tools)).unwrap_or_default() {
+    let prefix = messages
+        .iter()
+        .take_while(|msg| msg.role == Role::System)
+        .collect::<Vec<_>>();
+    for byte in serde_json::to_vec(&(prefix, tools)).unwrap_or_default() {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x100000001b3);
     }

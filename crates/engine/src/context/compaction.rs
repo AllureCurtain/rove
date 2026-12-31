@@ -405,6 +405,7 @@ fn parse_comma_list(text: &str) -> Vec<String> {
 #[derive(Debug, Clone)]
 #[doc(hidden)]
 pub struct CompactionRuntime {
+    pub(crate) cache_key_anchor: Option<String>,
     pub enabled: bool,
     pub failure_threshold: u32,
     pub consecutive_failures: u32,
@@ -434,6 +435,7 @@ impl CompactionRuntime {
     pub fn new(enabled: bool, failure_threshold: u32) -> Self {
         Self {
             enabled,
+            cache_key_anchor: None,
             failure_threshold: failure_threshold.max(1),
             consecutive_failures: 0,
             last_error: None,
@@ -739,7 +741,13 @@ pub async fn maybe_compact_history(
         Ok(request) if request.carries_transcript() => {
             let pruning = request.pruning.clone();
             (
-                generate_summary(model, request.messages, cancel_token.clone()).await,
+                generate_summary(
+                    model,
+                    request.messages,
+                    runtime.cache_key_anchor.clone(),
+                    cancel_token.clone(),
+                )
+                .await,
                 pruning,
             )
         }
@@ -922,9 +930,10 @@ fn role_label(role: &Role) -> &'static str {
 async fn generate_summary(
     model: &dyn ModelClient,
     messages: Vec<Message>,
+    anchor: Option<String>,
     cancel_token: CancellationToken,
 ) -> (Result<String, ModelError>, Usage) {
-    let mut request = ModelTurnRequest::new(messages, Vec::new());
+    let mut request = ModelTurnRequest::new(messages, Vec::new()).with_cache_anchor(anchor);
     request.disable_continuation = true;
     let mut stream = run_model_turn(model, request, cancel_token);
     while let Some(item) = stream.next().await {

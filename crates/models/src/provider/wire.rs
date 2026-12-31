@@ -27,6 +27,7 @@ pub enum AuthStyle {
 /// Neutral input needed to build one native provider request.
 #[derive(Debug, Clone, Copy)]
 pub struct WireRequestInput<'a> {
+    pub turn: Option<&'a crate::ModelTurnRequest>,
     pub model: &'a str,
     pub messages: &'a [Message],
     pub tools: &'a [ModelToolSchema],

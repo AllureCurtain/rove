@@ -316,6 +316,12 @@ For restart recovery, run `restart-prepare`, kill and restart the API process, t
 
 `AgentDefinition.execution_defaults.strategy` accepts `react` and `plan_react`; the activated profile overrides the Engine compatibility planning default while retaining operator budgets and tool authorization. `TMPDIR=/private/tmp cargo test -p rove-integration-tests --test it agent_react_strategy` verifies one model request/no `PlanCreated` for a simple `react` answer and two requests/one plan for the corresponding `plan_react` fixture. No heuristic task classifier or additional execution loop is needed.
 
+## Provider cache routing
+
+Named provider profiles accept the following protocol_options in TOML. OpenAI Responses uses a stable key on anchored requests. Set prompt_cache_enabled to false for incompatible endpoints. Set prompt_cache_retention to a retention value supported by the target. Anthropic Messages marks the last static system block, last tool and penultimate conversation message. Its prompt_cache_ttl accepts 5m (default) or 1h. Set the profile max_tokens to constrain the 16,384-token default on smaller models.
+
+For a gateway that routes on x-session-affinity, set session_affinity = true in protocol_options. Direct OpenAI and Anthropic endpoints omit this header. A configured header takes precedence.
+
 ## Engine foundation regression
 
 On macOS, run the architecture guard with `TMPDIR=/private/tmp cargo test -p rove-integration-tests --test it workspace_architecture::`. The architecture module is registered in the `it` target, together with `event_contract`, `history_resume`, `recovery` and `bench`. The `agent_react_strategy` fixture checks that a 20-step operator cap leaves a default React run with 80 turns.

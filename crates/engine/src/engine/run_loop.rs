@@ -45,7 +45,7 @@ use rove_foundation::execution::{
     ExecutionStrategy, FinalizationMode, PlanFinishReason,
 };
 use rove_foundation::prompt_metadata::{
-    PromptBuildMetadata, prompt_cache_key, tool_signature, workspace_fingerprint,
+    PromptBuildMetadata, tool_signature, workspace_fingerprint,
 };
 use rove_foundation::root::Workspace;
 use rove_foundation::types::{
@@ -340,10 +340,9 @@ pub(crate) fn enrich_prompt_metadata(
 ) -> PromptBuildMetadata {
     metadata.workspace_fingerprint = workspace_fingerprint(ctx.workspace);
     metadata.tool_signature = tool_signature(tools);
-    metadata.prompt_cache_key = Some(prompt_cache_key(
-        &metadata.stable_prefix_hash,
-        &metadata.tool_signature,
-    ));
+    metadata
+        .prompt_cache_key
+        .clone_from(&ctx.compaction.cache_key_anchor);
     metadata
 }
 
@@ -1019,6 +1018,7 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
             accepted,
             self.ctx.steer_lifecycle.clone(),
             ModelTurnOptions {
+                cache_key_anchor: self.ctx.compaction.cache_key_anchor.clone(),
                 run_mode: self.ctx.run_mode,
                 retry_policy: self.ctx.provider_retry.clone(),
                 deadline_cancel: self.deadline_cancel.clone(),
@@ -1212,6 +1212,7 @@ impl UnplannedKernelHost<'_> {
 /// re-deriving them from a mutated turn.
 #[derive(Debug, Clone)]
 pub(crate) struct ModelTurnOptions {
+    pub cache_key_anchor: Option<String>,
     pub run_mode: RunMode,
     pub retry_policy: ProviderRetryPolicy,
     pub deadline_cancel: CancellationToken,
@@ -1262,7 +1263,7 @@ pub(crate) fn run_kernel_model_turn<'a>(
     options: ModelTurnOptions,
 ) -> BoxStream<'a, KernelModelTurnItem<StreamEvent>> {
     Box::pin(stream! {
-        let ModelTurnOptions { run_mode, retry_policy, deadline_cancel } = options;
+        let ModelTurnOptions { run_mode, retry_policy, deadline_cancel, cache_key_anchor } = options;
         // Steer application is a per-call fact: the retried attempt is the same
         // model call, so an accepted steer is announced exactly once.
         let mut applied = false;
@@ -1282,7 +1283,7 @@ pub(crate) fn run_kernel_model_turn<'a>(
         // inputs, so the only way to repeat the same request is to have kept an
         // unmodified one. An enabled-but-never-failing call therefore pays one
         // clone of the bounded message view and tool schemas per model turn.
-        let request = rove_models::ModelTurnRequest::new(messages, tool_schemas);
+        let request = rove_models::ModelTurnRequest::new(messages, tool_schemas).with_cache_anchor(cache_key_anchor);
         let retry_request = retry_policy.is_enabled().then(|| request.clone());
         let mut first_request = Some(request);
         let mut retry_usage = rove_models::Usage::default();
@@ -1426,6 +1427,7 @@ mod tests {
             accepted,
             None,
             ModelTurnOptions {
+                cache_key_anchor: None,
                 run_mode: RunMode::Normal,
                 retry_policy: retry_immediately(),
                 deadline_cancel: CancellationToken::new(),
@@ -1468,6 +1470,7 @@ mod tests {
             Vec::new(),
             None,
             ModelTurnOptions {
+                cache_key_anchor: None,
                 run_mode: RunMode::Normal,
                 retry_policy: retry_immediately(),
                 deadline_cancel: CancellationToken::new(),

@@ -151,6 +151,17 @@ pub fn workspace_fingerprint(workspace: &Workspace) -> String {
     )
 }
 
+/// A session routing key contains neither raw identifiers nor growing history.
+pub fn session_cache_anchor(
+    session: crate::types::SessionId,
+    profile: &str,
+    signature: &str,
+) -> String {
+    let mut key = stable_hash(&format!("{session}:{profile}:{signature}"));
+    key.truncate(64);
+    key
+}
+
 pub fn prompt_cache_key(stable_prefix_hash: &str, tool_signature: &str) -> String {
     stable_hash(&format!("{stable_prefix_hash}:{tool_signature}"))
 }

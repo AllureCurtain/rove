@@ -18,7 +18,7 @@ use super::classify_http_failure;
 
 pub struct OpenAiResponsesProtocol {
     id: WireProtocolId,
-    prompt_cache_enabled: bool,
+    prompt_cache_enabled: Option<bool>,
     prompt_cache_retention: Option<String>,
 }
 
@@ -27,13 +27,13 @@ impl OpenAiResponsesProtocol {
         Self {
             id: WireProtocolId::new(OPENAI_RESPONSES_PROTOCOL)
                 .expect("the built-in OpenAI Responses protocol id is valid"),
-            prompt_cache_enabled: false,
+            prompt_cache_enabled: None,
             prompt_cache_retention: None,
         }
     }
 
     pub fn with_prompt_cache(mut self, enabled: bool, retention: Option<String>) -> Self {
-        self.prompt_cache_enabled = enabled;
+        self.prompt_cache_enabled = Some(enabled);
         self.prompt_cache_retention = retention;
         self
     }
@@ -53,7 +53,12 @@ impl WireProtocol for OpenAiResponsesProtocol {
     fn build_request(&self, input: &WireRequestInput<'_>) -> Result<WireRequest, ModelError> {
         let prompt_cache_enabled =
             protocol_bool_option(input.protocol_options, "prompt_cache_enabled")?
-                .unwrap_or(self.prompt_cache_enabled);
+                .or(self.prompt_cache_enabled)
+                .unwrap_or(
+                    input
+                        .turn
+                        .is_some_and(|turn| turn.cache_key_anchor.is_some()),
+                );
         let prompt_cache_retention =
             protocol_string_option(input.protocol_options, "prompt_cache_retention")?
                 .or(self.prompt_cache_retention.as_deref());
@@ -105,7 +110,18 @@ impl WireProtocol for OpenAiResponsesProtocol {
         if prompt_cache_enabled {
             body.insert(
                 "prompt_cache_key".to_string(),
-                serde_json::Value::String(prompt_cache_key(input.messages, input.tools)),
+                serde_json::Value::String(
+                    input
+                        .turn
+                        .and_then(|turn| turn.cache_key_anchor.as_deref())
+                        .filter(|key| {
+                            !key.is_empty()
+                                && key.len() <= 64
+                                && key.bytes().all(|byte| byte.is_ascii_graphic())
+                        })
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| prompt_cache_key(input.messages, input.tools)),
+                ),
             );
             if let Some(retention) = prompt_cache_retention {
                 body.insert(
@@ -308,7 +324,11 @@ fn format_responses_tool(tool: &ModelToolSchema) -> serde_json::Value {
 
 fn prompt_cache_key(messages: &[Message], tools: &[ModelToolSchema]) -> String {
     let mut hash = 0xcbf29ce484222325u64;
-    for byte in serde_json::to_vec(&(messages, tools)).unwrap_or_default() {
+    let prefix = messages
+        .iter()
+        .take_while(|msg| msg.role == Role::System)
+        .collect::<Vec<_>>();
+    for byte in serde_json::to_vec(&(prefix, tools)).unwrap_or_default() {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x100000001b3);
     }
@@ -703,6 +723,7 @@ mod tests {
         let messages = crate::protocol::recovery_shaped_conversation();
         let request = OpenAiResponsesProtocol::new()
             .build_request(&WireRequestInput {
+                turn: None,
                 model: "gpt-test",
                 messages: &messages,
                 tools: &[],
@@ -818,6 +839,7 @@ mod tests {
             OpenAiResponsesProtocol::new().with_prompt_cache(true, Some("24h".to_string()));
         let request = protocol
             .build_request(&WireRequestInput {
+                turn: None,
                 model: "gpt-test",
                 messages: &messages,
                 tools: &tools,
@@ -833,6 +855,7 @@ mod tests {
         let uncached = OpenAiResponsesProtocol::new()
             .with_prompt_cache(false, Some("24h".to_string()))
             .build_request(&WireRequestInput {
+                turn: None,
                 model: "gpt-test",
                 messages: &messages,
                 tools: &tools,
@@ -850,6 +873,7 @@ mod tests {
         let options = options();
         let request = OpenAiResponsesProtocol::new()
             .build_request(&WireRequestInput {
+                turn: None,
                 model: "gpt-5",
                 messages: &messages,
                 tools: &[],
@@ -864,6 +888,7 @@ mod tests {
 
         let error = OpenAiResponsesProtocol::new()
             .build_request(&WireRequestInput {
+                turn: None,
                 model: "gpt-5",
                 messages: &messages,
                 tools: &[],
@@ -941,6 +966,37 @@ mod tests {
             assert_eq!(migrated.error_code(), legacy.error_code());
             assert!(matches!(migrated, ModelError::RequestFailed(_)));
             assert!(!migrated.to_string().contains("stream-secret-value"));
+        }
+    }
+
+    #[test]
+    fn cache_anchor_survives_history_growth_and_respects_opt_out() {
+        let protocol = OpenAiResponsesProtocol::new();
+        let mut turn = crate::ModelTurnRequest::new(messages(), tools())
+            .with_cache_anchor(Some("session-anchor".into()));
+        for index in 0..5 {
+            turn.messages.push(Message::user(format!("more {index}")));
+            for enabled in [true, false] {
+                let settings = if enabled {
+                    serde_json::json!({})
+                } else {
+                    serde_json::json!({"prompt_cache_enabled":false})
+                };
+                let request = protocol
+                    .build_request(&WireRequestInput {
+                        turn: Some(&turn),
+                        model: "test",
+                        messages: &turn.messages,
+                        tools: &turn.tools,
+                        options: &options(),
+                        protocol_options: &settings,
+                    })
+                    .unwrap();
+                assert_eq!(
+                    request.body["prompt_cache_key"].as_str(),
+                    enabled.then_some("session-anchor")
+                );
+            }
         }
     }
 
@@ -1111,7 +1167,7 @@ mod tests {
                 auth: ResolvedAuth::bearer("test-secret").unwrap(),
                 headers: Vec::new(),
                 options: options(),
-                protocol_options: serde_json::json!({}),
+                protocol_options: serde_json::json!({"session_affinity":true}),
             },
             Arc::new(
                 OpenAiResponsesProtocol::new().with_prompt_cache(true, Some("24h".to_string())),
@@ -1119,10 +1175,10 @@ mod tests {
             Arc::new(Transport::new(TransportConfig::default()).unwrap()),
         )
         .unwrap();
-        let events = client
-            .stream(&messages(), &tools())
-            .collect::<Vec<_>>()
-            .await;
+        let mut turn = crate::ModelTurnRequest::new(messages(), tools())
+            .with_cache_anchor(Some("stable-anchor".into()));
+        turn.max_output_tokens = Some(21);
+        let events = client.stream_request(&turn).collect::<Vec<_>>().await;
         server.await.unwrap();
 
         let request = request_receiver.await.unwrap();
@@ -1132,7 +1188,9 @@ mod tests {
         let body = request_json(&request);
         assert_eq!(body["model"], "gpt-test");
         assert_eq!(body["prompt_cache_retention"], "24h");
-        assert!(body["prompt_cache_key"].as_str().is_some());
+        assert_eq!(body["prompt_cache_key"], "stable-anchor");
+        assert_eq!(body["max_output_tokens"], 21);
+        assert!(request_text.contains("x-session-affinity: stable-anchor"));
 
         let legacy = OpenAiResponsesClient::new(
             client.config().base_url.clone(),

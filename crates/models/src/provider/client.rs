@@ -52,6 +52,57 @@ impl ProviderClient {
         })
     }
 
+    fn send(
+        &self,
+        messages: &[Message],
+        tools: &[ModelToolSchema],
+        turn: Option<&crate::ModelTurnRequest>,
+    ) -> BoxStream<'_, Result<ModelEvent, ModelError>> {
+        if let Err(error) = self.protocol.capabilities().validate_tools(tools) {
+            return Box::pin(futures::stream::once(async move { Err(error) }));
+        }
+        if let Err(error) = self.protocol.capabilities().validate_messages(messages) {
+            return Box::pin(futures::stream::once(async move { Err(error) }));
+        }
+        let mut options = self.config.options;
+        if let Some(limit) = turn.and_then(|turn| turn.max_output_tokens) {
+            options.max_tokens = Some(options.max_tokens.unwrap_or(limit).min(limit));
+        }
+        let mut headers = self.config.headers.clone();
+        if let Some(affinity) = turn.and_then(|request| request.session_affinity.as_deref())
+            && self.config.protocol_options["session_affinity"].as_bool() == Some(true)
+            && allows_gateway_affinity(&self.config.base_url)
+            && !headers
+                .iter()
+                .any(|header| header.name() == "x-session-affinity")
+        {
+            match ResolvedHeader::try_new("x-session-affinity", affinity) {
+                Ok(header) => headers.push(header),
+                Err(_) => {
+                    return Box::pin(futures::stream::once(async {
+                        Err(ModelError::InvalidConfiguration(
+                            "invalid session affinity".into(),
+                        ))
+                    }));
+                }
+            }
+        }
+        self.transport.stream(
+            &self.config.base_url,
+            &self.config.auth,
+            &headers,
+            self.protocol.as_ref(),
+            WireRequestInput {
+                turn,
+                model: &self.config.model,
+                messages,
+                tools,
+                options: &options,
+                protocol_options: &self.config.protocol_options,
+            },
+        )
+    }
+
     pub fn protocol(&self) -> &dyn WireProtocol {
         self.protocol.as_ref()
     }
@@ -68,25 +119,14 @@ impl ModelClient for ProviderClient {
         messages: &[Message],
         tools: &[ModelToolSchema],
     ) -> BoxStream<'_, Result<ModelEvent, ModelError>> {
-        if let Err(error) = self.protocol.capabilities().validate_tools(tools) {
-            return Box::pin(futures::stream::once(async move { Err(error) }));
-        }
-        if let Err(error) = self.protocol.capabilities().validate_messages(messages) {
-            return Box::pin(futures::stream::once(async move { Err(error) }));
-        }
-        self.transport.stream(
-            &self.config.base_url,
-            &self.config.auth,
-            &self.config.headers,
-            self.protocol.as_ref(),
-            WireRequestInput {
-                model: &self.config.model,
-                messages,
-                tools,
-                options: &self.config.options,
-                protocol_options: &self.config.protocol_options,
-            },
-        )
+        self.send(messages, tools, None)
+    }
+
+    fn stream_request(
+        &self,
+        request: &crate::ModelTurnRequest,
+    ) -> BoxStream<'_, Result<ModelEvent, ModelError>> {
+        self.send(&request.messages, &request.tools, Some(request))
     }
 
     fn model_id(&self) -> &str {
@@ -126,6 +166,30 @@ pub enum ProviderClientError {
     ModelIdTooLong { max: usize },
     #[error(transparent)]
     Transport(#[from] TransportError),
+}
+
+fn allows_gateway_affinity(base_url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(base_url) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_end_matches('.');
+    ![
+        "openai.com",
+        "anthropic.com",
+        "openai.azure.com",
+        "ollama.com",
+        "googleapis.com",
+    ]
+    .iter()
+    .any(|domain| {
+        host == *domain
+            || host
+                .strip_suffix(domain)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    })
 }
 
 fn validate_config(config: &ProviderClientConfig) -> Result<(), ProviderClientError> {
@@ -231,6 +295,19 @@ mod tests {
             options: ProviderOptions::default(),
             protocol_options: serde_json::json!({}),
         }
+    }
+
+    #[test]
+    fn gateway_affinity_excludes_direct_providers() {
+        for host in [
+            "api.openai.com",
+            "api.anthropic.com.",
+            "team.openai.azure.com",
+            "ollama.com",
+        ] {
+            assert!(!allows_gateway_affinity(&format!("https://{host}/v1")));
+        }
+        assert!(allows_gateway_affinity("http://127.0.0.1:8080/v1"));
     }
 
     #[test]
