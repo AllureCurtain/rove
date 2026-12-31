@@ -122,8 +122,8 @@ impl KernelToolAction {
 pub enum KernelModelTurnItem<E> {
     Event(E),
     Finished(ModelTurn),
-    Cancelled,
-    Failed(ModelError),
+    Cancelled(Usage),
+    Failed(ModelError, Usage),
 }
 
 #[derive(Debug)]
@@ -249,10 +249,12 @@ where
                 loop {
                     let item = tokio::select! {
                         biased;
+                        item = before_model.next() => item,
                         _ = cancel_token.cancelled() => None,
-                        item = before_model.next() => Some(item),
                     };
-                    let Some(item) = item else {
+                    // Give a cooperative pre-turn model request one poll to
+                    // record already-received usage as cancellation unwinds.
+                    if cancel_token.is_cancelled() {
                         drop(before_model);
                         yield finished_item(&mut host, state, KernelTermination::Cancelled);
                         return;
@@ -298,13 +300,15 @@ where
                             yield KernelItem::Event(event);
                         }
                         Some(KernelModelTurnItem::Finished(turn)) => break turn,
-                        Some(KernelModelTurnItem::Cancelled) => {
+                        Some(KernelModelTurnItem::Cancelled(usage)) => {
                             drop(stream);
+                            add_usage(&mut state.usage, &usage);
                             yield finished_item(&mut host, state, KernelTermination::Cancelled);
                             return;
                         }
-                        Some(KernelModelTurnItem::Failed(error)) => {
+                        Some(KernelModelTurnItem::Failed(error, usage)) => {
                             drop(stream);
+                            add_usage(&mut state.usage, &usage);
                             yield finished_item(
                                 &mut host,
                                 state,
@@ -536,10 +540,5 @@ fn finished_item<H: AgentKernelHost>(
 }
 
 fn add_usage(total: &mut Usage, current: &Usage) {
-    total.prompt_tokens = total.prompt_tokens.saturating_add(current.prompt_tokens);
-    total.completion_tokens = total
-        .completion_tokens
-        .saturating_add(current.completion_tokens);
-    total.total_tokens = total.total_tokens.saturating_add(current.total_tokens);
-    total.cached_tokens = total.cached_tokens.saturating_add(current.cached_tokens);
+    total.accumulate(current);
 }

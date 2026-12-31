@@ -96,6 +96,12 @@ Clients should branch on `code` and never parse the `error` text.
 - Event payloads are the canonical `StreamEvent`, sanitized once more before sending. `JobStreamEvent.event` is typed `StreamEvent` in OpenAPI: every variant is a `oneOf` member discriminated by `type` (variants with flattened fields carry the discriminator inside `allOf`), and `crates/tests/event_contract.rs` pins the published kinds to `STREAM_EVENT_KINDS`.
 - Clients declare `event_contract` in the request to select a transcript event contract version. Without it, the old contract applies and bytes are unchanged; the server never infers the contract from UA or other fields.
 
+## Execution and usage fields
+
+Product model configuration accepts an optional `max_model_turns` alongside `max_steps`. Existing clients may omit the new field when updating an existing session and its stored value is preserved. A per-run model snapshot records the configured value for resume. The runtime can further cap it using operator settings.
+
+Usage includes optional `cache_creation_tokens`. Prompt tokens include uncached, cached read and cache creation tokens. The field is omitted at zero in events and in product run and daily usage responses. A `prompt_compacted` event can carry the summary request's usage. `execution_budget_updated` can include `segment_baseline` to identify the inherited portion of the cumulative counters on resume.
+
 ## Change process
 
 1. Update types and utoipa annotations in `apps/api/src` (new fields need defaults and compatibility).

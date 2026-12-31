@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::context::ContextManager;
 use crate::context::compaction::{
-    CompactionRuntime, CompactionTrigger, PruningFacts, maybe_compact_history,
+    CompactionDecline, CompactionRuntime, CompactionTrigger, PruningFacts, maybe_compact_history,
 };
 use crate::engine::control::{
     AcceptedSteer, SteerLifecycle, SteerMessage, steer_accepted_event, steer_applied_event,
@@ -79,7 +79,6 @@ pub(crate) struct LoopContext<'a> {
     pub environment: Arc<dyn ExecutionEnvironment>,
     pub memory_paths: &'a MemoryPaths,
     pub session_id: SessionId,
-    pub max_steps: u32,
     pub execution_policy: ExecutionPolicy,
     /// Model-call retry budget applied at the model-turn boundary.
     pub provider_retry: ProviderRetryPolicy,
@@ -515,15 +514,16 @@ pub(crate) fn run_unplanned_loop<'a>(
         let remaining_turns = policy
             .budgets
             .max_model_turns
-            .map(|limit| limit.saturating_sub(budget.usage().model_turns))
-            .unwrap_or_else(|| ctx.max_steps.saturating_sub(state.step));
+            .unwrap_or(rove_foundation::execution::DEFAULT_MAX_MODEL_TURNS)
+            .saturating_sub(budget.usage().model_turns);
         let remaining_tools = policy
             .budgets
             .max_tool_calls
             .map(|limit| limit.saturating_sub(budget.usage().tool_calls));
         let tool_budget = SharedToolBudget::new(remaining_tools);
         ctx.tool_budget = tool_budget.clone();
-        let initial_tool_calls = budget.usage().tool_calls;
+        let mut observed_usage = budget.usage().clone();
+        let initial_tool_calls = observed_usage.tool_calls;
         let mut published_tool_reservations = 0;
         let remaining_repairs = policy
             .budgets
@@ -535,6 +535,9 @@ pub(crate) fn run_unplanned_loop<'a>(
         let subagent_usage_ledger = Arc::clone(&ctx.subagent_usage_ledger);
         let active_instruction_target =
             ActiveInstructionTarget::from_text(&ctx, &state.user_message, "user_task");
+        let deadline = budget.wall_time_deadline().map(tokio::time::Instant::from_std);
+        let run_cancel = cancel_token.child_token();
+        let deadline_cancel = CancellationToken::new();
         let host = UnplannedKernelHost {
             ctx,
             user_message: state.user_message,
@@ -543,6 +546,7 @@ pub(crate) fn run_unplanned_loop<'a>(
             compact_summary: state.compact_summary,
             session_summary: state.session_summary,
             compaction: None,
+            deadline_cancel: deadline_cancel.clone(),
             pending_steer_ids: Vec::new(),
             initial_total_tokens,
             max_total_tokens: policy.budgets.max_total_tokens,
@@ -559,16 +563,42 @@ pub(crate) fn run_unplanned_loop<'a>(
                 max_tool_calls: remaining_tools,
                 max_repairs: Some(remaining_repairs),
             },
-            cancel_token,
+            run_cancel.clone(),
         );
+        let mut timed_out = budget.refresh_wall_time(ExecutionPhase::Run).is_err();
+        if timed_out {
+            deadline_cancel.cancel();
+            run_cancel.cancel();
+        }
 
-        while let Some(item) = kernel.next().await {
+        loop {
+            let item = tokio::select! {
+                biased;
+                _ = async {
+                    match deadline {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending().await,
+                    }
+                }, if !timed_out => {
+                    timed_out = true;
+                    deadline_cancel.cancel();
+                    run_cancel.cancel();
+                    continue;
+                }
+                item = kernel.next() => item,
+            };
+            let Some(item) = item else { break; };
             match item {
                 KernelItem::Event(event) => {
+                    observed_usage.observe_model_usage(&event);
                     let reserved = tool_budget.consumed();
                     if reserved != published_tool_reservations {
+                        let _ = budget.refresh_wall_time(ExecutionPhase::Run);
                         let mut snapshot = budget.snapshot();
-                        snapshot.consumed.tool_calls = initial_tool_calls.saturating_add(reserved);
+                        let mut usage = observed_usage.clone();
+                        usage.tool_calls = initial_tool_calls.saturating_add(reserved);
+                        usage.wall_time_ms = snapshot.consumed.wall_time_ms;
+                        snapshot.consumed = usage;
                         yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
                             phase: ExecutionPhase::Run,
                             snapshot: Box::new(snapshot),
@@ -647,6 +677,14 @@ pub(crate) fn run_unplanned_loop<'a>(
                             finish_reason = PlanFinishReason::BudgetExhausted;
                         }
                     }
+                    if timed_out {
+                        let exhaustion = budget.exhaust_wall_time(ExecutionPhase::Run);
+                        budget.mark_exhausted(exhaustion);
+                        reason = TerminationReason::TimeLimit;
+                        finish_reason = PlanFinishReason::BudgetExhausted;
+                    } else {
+                        let _ = budget.refresh_wall_time(ExecutionPhase::Run);
+                    }
                     yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
                         phase: ExecutionPhase::Run,
                         snapshot: Box::new(budget.snapshot()),
@@ -715,6 +753,7 @@ struct UnplannedKernelHost<'a> {
     /// every turn — see `RunLoopState::session_summary`.
     session_summary: Option<String>,
     compaction: Option<CompactionRuntime>,
+    deadline_cancel: CancellationToken,
     pending_steer_ids: Vec<AcceptedSteer>,
     initial_total_tokens: u64,
     max_total_tokens: Option<u64>,
@@ -882,7 +921,7 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                 let compaction = self
                     .compaction
                     .get_or_insert_with(|| self.ctx.compaction.clone());
-                if let Ok(update) = maybe_compact_history(
+                let update = match maybe_compact_history(
                     compaction,
                     self.ctx.model,
                     &compaction_input,
@@ -893,15 +932,35 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                 )
                 .await
                 {
+                    Ok(update) => Some(update),
+                    Err(CompactionDecline::Cancelled(usage)) => {
+                        state.usage.accumulate(&usage);
+                        return;
+                    }
+                    Err(_) => None,
+                };
+                if let Some(update) = update {
+                    state.usage.accumulate(&update.usage);
+                    let usage = (update.usage != rove_models::Usage::default()).then_some(update.usage);
                     pruning = update.pruning.clone();
                     let summary_for_event = update.summary.clone();
                     if let Some(summary) = update.summary {
                         self.compact_summary = Some(summary);
                     }
                     yield KernelBeforeModelTurnItem::Event(StreamEvent::PromptCompacted {
+                        usage,
                         summary: summary_for_event,
                         state: update.state,
                     });
+                    if self.max_total_tokens.is_some_and(|limit| {
+                        self.initial_total_tokens.saturating_add(u64::from(state.usage.total_tokens)) >= limit
+                    }) {
+                        yield KernelBeforeModelTurnItem::Stop {
+                            reason: RuntimeKernelStop::TokenLimit,
+                            output: Some("global model token budget exhausted by compaction".to_string()),
+                        };
+                        return;
+                    }
                 }
 
                 // Rebuilt so the summary reaches the model on the turn that
@@ -962,6 +1021,7 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
             ModelTurnOptions {
                 run_mode: self.ctx.run_mode,
                 retry_policy: self.ctx.provider_retry.clone(),
+                deadline_cancel: self.deadline_cancel.clone(),
             },
         );
         Box::pin(stream! {
@@ -1154,6 +1214,7 @@ impl UnplannedKernelHost<'_> {
 pub(crate) struct ModelTurnOptions {
     pub run_mode: RunMode,
     pub retry_policy: ProviderRetryPolicy,
+    pub deadline_cancel: CancellationToken,
 }
 
 /// Decide whether a failed attempt may be retried, charging its class budget.
@@ -1201,7 +1262,7 @@ pub(crate) fn run_kernel_model_turn<'a>(
     options: ModelTurnOptions,
 ) -> BoxStream<'a, KernelModelTurnItem<StreamEvent>> {
     Box::pin(stream! {
-        let ModelTurnOptions { run_mode, retry_policy } = options;
+        let ModelTurnOptions { run_mode, retry_policy, deadline_cancel } = options;
         // Steer application is a per-call fact: the retried attempt is the same
         // model call, so an accepted steer is announced exactly once.
         let mut applied = false;
@@ -1221,29 +1282,20 @@ pub(crate) fn run_kernel_model_turn<'a>(
         // inputs, so the only way to repeat the same request is to have kept an
         // unmodified one. An enabled-but-never-failing call therefore pays one
         // clone of the bounded message view and tool schemas per model turn.
-        let retry_inputs = retry_policy
-            .is_enabled()
-            .then(|| (messages.clone(), tool_schemas.clone()));
-        let mut next_messages = Some(messages);
-        let mut next_tool_schemas = Some(tool_schemas);
+        let request = rove_models::ModelTurnRequest::new(messages, tool_schemas);
+        let retry_request = retry_policy.is_enabled().then(|| request.clone());
+        let mut first_request = Some(request);
+        let mut retry_usage = rove_models::Usage::default();
 
         loop {
-            let (attempt_messages, attempt_schemas) =
-                match (next_messages.take(), next_tool_schemas.take()) {
-                    (Some(messages), Some(schemas)) => (messages, schemas),
-                    _ => {
-                        let (messages, schemas) = retry_inputs
-                            .as_ref()
-                            .expect("a retry keeps its request inputs while the budget is enabled");
-                        (messages.clone(), schemas.clone())
-                    }
-                };
-
+            let request = first_request.take().unwrap_or_else(|| {
+                retry_request.as_ref().expect("retry requires a saved request").clone()
+            });
             let mut inner = run_model_turn(
                 model,
-                attempt_messages,
-                attempt_schemas,
+                request,
                 cancel_token.clone(),
+                deadline_cancel.clone(),
                 run_mode,
             );
             // Set when this attempt schedules another one instead of ending.
@@ -1260,21 +1312,32 @@ pub(crate) fn run_kernel_model_turn<'a>(
                     applied = true;
                 }
                 match item {
-                    ModelTurnItem::Event(event) => {
+                    ModelTurnItem::Event(mut event) => {
+                        if let StreamEvent::LlmMessage { usage, assistant_turn, .. } = &mut event {
+                            usage.accumulate(&retry_usage);
+                            if let Some(turn) = assistant_turn {
+                                turn.usage = usage.clone();
+                            }
+                        }
                         if matches!(event, StreamEvent::LlmChunk { .. }) {
                             output_started = true;
                         }
                         yield KernelModelTurnItem::Event(event);
                     }
-                    ModelTurnItem::Finished(turn) => {
+                    ModelTurnItem::Usage(_) => {}
+                    ModelTurnItem::Finished(mut turn) => {
+                        turn.usage.accumulate(&retry_usage);
+                        turn.assistant_turn.usage = turn.usage.clone();
                         yield KernelModelTurnItem::Finished(turn);
                         return;
                     }
-                    ModelTurnItem::Cancelled => {
-                        yield KernelModelTurnItem::Cancelled;
+                    ModelTurnItem::Cancelled(usage) => {
+                        retry_usage.accumulate(&usage);
+                        yield KernelModelTurnItem::Cancelled(retry_usage);
                         return;
                     }
-                    ModelTurnItem::Failed(error) => {
+                    ModelTurnItem::Failed(error, usage) => {
+                        retry_usage.accumulate(&usage);
                         if let Some(planned) = plan_retry(
                             &error,
                             output_started,
@@ -1285,7 +1348,7 @@ pub(crate) fn run_kernel_model_turn<'a>(
                             retry = Some(planned);
                             break;
                         }
-                        yield KernelModelTurnItem::Failed(error);
+                        yield KernelModelTurnItem::Failed(error, retry_usage);
                         return;
                     }
                 }
@@ -1311,14 +1374,14 @@ pub(crate) fn run_kernel_model_turn<'a>(
                 tokio::select! {
                     biased;
                     _ = cancel_token.cancelled() => {
-                        yield KernelModelTurnItem::Cancelled;
+                        yield KernelModelTurnItem::Cancelled(retry_usage);
                         return;
                     }
                     _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
                 }
             }
             if cancel_token.is_cancelled() {
-                yield KernelModelTurnItem::Cancelled;
+                yield KernelModelTurnItem::Cancelled(retry_usage);
                 return;
             }
         }
@@ -1365,6 +1428,7 @@ mod tests {
             ModelTurnOptions {
                 run_mode: RunMode::Normal,
                 retry_policy: retry_immediately(),
+                deadline_cancel: CancellationToken::new(),
             },
         );
 
@@ -1406,6 +1470,7 @@ mod tests {
             ModelTurnOptions {
                 run_mode: RunMode::Normal,
                 retry_policy: retry_immediately(),
+                deadline_cancel: CancellationToken::new(),
             },
         );
 
@@ -1414,7 +1479,7 @@ mod tests {
         while let Some(item) = stream.next().await {
             match item {
                 KernelModelTurnItem::Event(StreamEvent::ProviderRetry { .. }) => retries += 1,
-                KernelModelTurnItem::Failed(error) => failure = Some(error),
+                KernelModelTurnItem::Failed(error, _) => failure = Some(error),
                 _ => {}
             }
         }

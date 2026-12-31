@@ -367,6 +367,8 @@ pub enum StreamEvent {
     PromptCompacted {
         summary: Option<String>,
         state: PromptCompactionState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<Usage>,
     },
 
     /// Durable-worthy notes were flushed from the soon-to-be-compacted history
@@ -516,6 +518,8 @@ pub enum RunMeta {
         run_id: RunId,
         /// RFC3339 UTC time the run directory was opened.
         started_at: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume_link: Option<TraceLink>,
     },
 }
 
@@ -857,7 +861,11 @@ impl StreamEvent {
             Self::FinalizationCompleted { record } => Self::FinalizationCompleted {
                 record: Box::new(redact_finalization_record(record)),
             },
-            Self::PromptCompacted { summary, state } => {
+            Self::PromptCompacted {
+                summary,
+                state,
+                usage,
+            } => {
                 let mut state = state.clone();
                 state.last_error = state
                     .last_error
@@ -868,6 +876,7 @@ impl StreamEvent {
                         .as_ref()
                         .map(|_| "[review compaction summary omitted]".to_string()),
                     state,
+                    usage: usage.clone(),
                 }
             }
             Self::MemoryFlushed { notes } => Self::MemoryFlushed {
@@ -1201,6 +1210,7 @@ mod tests {
                 plan_revision: None,
             },
             StreamEvent::PromptCompacted {
+                usage: None,
                 summary: Some(secret.to_string()),
                 state: PromptCompactionState {
                     last_error: Some(secret.to_string()),

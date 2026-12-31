@@ -1,4 +1,3 @@
-use futures::StreamExt;
 use serde::Deserialize;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
@@ -9,7 +8,7 @@ use rove_foundation::execution::{
 };
 use rove_foundation::prompt_metadata::stable_hash;
 use rove_foundation::types::{Message, PlanStep, Usage};
-use rove_models::{ModelClient, ModelEvent};
+use rove_models::ModelClient;
 
 pub(crate) const RECOVERABLE_STEP_FAILURE_CODE: &str = "step_recoverable_failure";
 
@@ -42,16 +41,8 @@ pub(crate) struct ModelEvaluationContext<'a> {
     pub repair_error: Option<&'a str>,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct ModelEvaluation {
-    pub record: PlanDecisionRecord,
-    pub usage: Usage,
-}
-
 #[derive(Debug, Error)]
 pub(crate) enum PlanEvaluatorError {
-    #[error("model evaluator was cancelled")]
-    Cancelled,
     #[error("model evaluator failed: {0}")]
     Model(String),
     #[error("model evaluator returned invalid output: {0}")]
@@ -84,7 +75,8 @@ impl PlanEvaluator {
         model: &dyn ModelClient,
         context: ModelEvaluationContext<'_>,
         cancel: CancellationToken,
-    ) -> Result<ModelEvaluation, PlanEvaluatorError> {
+        usage: &mut Usage,
+    ) -> Result<PlanDecisionRecord, PlanEvaluatorError> {
         context
             .record
             .ambiguity
@@ -92,10 +84,6 @@ impl PlanEvaluator {
             .ok_or_else(|| PlanEvaluatorError::Invalid("typed ambiguity is missing".to_string()))?
             .validate()
             .map_err(|error| PlanEvaluatorError::Invalid(error.to_string()))?;
-        model
-            .capabilities()
-            .validate_tools(&[])
-            .map_err(|error| PlanEvaluatorError::Model(error.to_string()))?;
 
         let bounded_context = serde_json::json!({
             "original_goal": bounded(context.original_goal, 2_000),
@@ -117,42 +105,10 @@ impl PlanEvaluator {
                 bounded_context
             )),
         ];
-        let mut text = String::new();
-        let mut usage = Usage::default();
-        let mut stream = model.stream(&messages, &[]);
-        loop {
-            let event = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(PlanEvaluatorError::Cancelled),
-                event = stream.next() => event,
-            };
-            let Some(event) = event else {
-                break;
-            };
-            match event.map_err(|error| PlanEvaluatorError::Model(error.to_string()))? {
-                ModelEvent::TextDelta { text: delta } => {
-                    if text.chars().count().saturating_add(delta.chars().count())
-                        > MAX_EVALUATOR_RESPONSE_CHARS
-                    {
-                        return Err(PlanEvaluatorError::Invalid(
-                            "response exceeds the evaluator size bound".to_string(),
-                        ));
-                    }
-                    text.push_str(&delta);
-                }
-                ModelEvent::Usage { usage: reported } => add_usage(&mut usage, &reported),
-                ModelEvent::Done => break,
-                ModelEvent::ToolUseStart { .. }
-                | ModelEvent::ToolUseDelta { .. }
-                | ModelEvent::ToolUseDone { .. } => {
-                    return Err(PlanEvaluatorError::Invalid(
-                        "tool calls are forbidden during evaluation".to_string(),
-                    ));
-                }
-                ModelEvent::ThinkingDelta { .. } | ModelEvent::StopReason { .. } => {}
-            }
-        }
-
+        let text =
+            super::planning_response(model, messages, MAX_EVALUATOR_RESPONSE_CHARS, cancel, usage)
+                .await
+                .map_err(PlanEvaluatorError::Model)?;
         let decision = parse_model_decision(&text, !context.remaining_steps.is_empty())?;
         let record = PlanDecisionRecord {
             trigger_step_record_id: context.record.record_id.clone(),
@@ -170,7 +126,7 @@ impl PlanEvaluator {
         record
             .validate()
             .map_err(|error| PlanEvaluatorError::Invalid(error.to_string()))?;
-        Ok(ModelEvaluation { record, usage })
+        Ok(record)
     }
 }
 
@@ -471,15 +427,6 @@ fn extract_json_object(raw: &str) -> Option<&str> {
         }
     }
     None
-}
-
-fn add_usage(total: &mut Usage, usage: &Usage) {
-    total.prompt_tokens = total.prompt_tokens.saturating_add(usage.prompt_tokens);
-    total.completion_tokens = total
-        .completion_tokens
-        .saturating_add(usage.completion_tokens);
-    total.total_tokens = total.total_tokens.saturating_add(usage.total_tokens);
-    total.cached_tokens = total.cached_tokens.saturating_add(usage.cached_tokens);
 }
 
 #[cfg(test)]

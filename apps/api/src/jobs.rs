@@ -793,7 +793,12 @@ pub(crate) async fn prepare_generic_job_launch(
             return Err(ApiError::agent_engine_assembly(&error));
         }
     };
-    let run = match state_store.start_run(record.session_id, record.job_id, record.run_id) {
+    let run = match state_store.start_run_with_resume_link(
+        record.session_id,
+        record.job_id,
+        record.run_id,
+        record.resumed_from_run_id,
+    ) {
         Ok(run) => run,
         Err(error) => {
             release_runtime_resume_claim(&state_store, resume_claim.take()).await;

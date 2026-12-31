@@ -6,7 +6,9 @@ use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use tokio_util::sync::CancellationToken;
 
-use crate::context::compaction::{CompactionTrigger, PruningFacts, maybe_compact_history};
+use crate::context::compaction::{
+    CompactionDecline, CompactionTrigger, PruningFacts, maybe_compact_history,
+};
 use crate::engine::control::{AcceptedSteer, steer_accepted_event};
 use crate::run_loop::{
     ActiveInstructionTarget, LoopContext, ModelTurnOptions, active_target_covers,
@@ -114,6 +116,7 @@ pub(crate) fn run_step<'a>(
     mut ctx: LoopContext<'a>,
     input: StepRunnerInput,
     cancel_token: CancellationToken,
+    deadline_cancel: CancellationToken,
 ) -> BoxStream<'a, StepRunnerItem> {
     Box::pin(stream! {
         let max_model_turns = input.max_model_turns;
@@ -145,6 +148,7 @@ pub(crate) fn run_step<'a>(
             pending_steer_ids: input.accepted_steer_ids,
             max_total_tokens: input.max_total_tokens,
             active_instruction_target,
+            deadline_cancel,
         };
         let mut metrics = StepRunMetrics::default();
         let mut kernel = run_agent_kernel(
@@ -161,6 +165,7 @@ pub(crate) fn run_step<'a>(
         while let Some(item) = kernel.next().await {
             match item {
                 KernelItem::Event(event) => {
+                    budget_snapshot.consumed.observe_model_usage(&event);
                     let reserved = tool_budget.consumed();
                     if reserved != published_tool_reservations {
                         budget_snapshot.consumed.tool_calls = initial_tool_calls.saturating_add(reserved);
@@ -175,6 +180,7 @@ pub(crate) fn run_step<'a>(
                 }
                 KernelItem::Finished(result) => {
                     metrics.model_turns_used = result.state.model_turns;
+                    metrics.token_usage = result.state.usage;
                     let outcome = match result.termination {
                         KernelTermination::Final { output } => {
                             StepRunnerOutcome::Succeeded { output }
@@ -272,6 +278,7 @@ struct StepKernelOutput {
 }
 
 struct StepKernelHost<'a> {
+    deadline_cancel: CancellationToken,
     ctx: LoopContext<'a>,
     step_prompt: String,
     working_memory: Vec<Message>,
@@ -426,7 +433,7 @@ impl AgentKernelHost for StepKernelHost<'_> {
                     }
                 }
 
-                if let Ok(update) = maybe_compact_history(
+                let update = match maybe_compact_history(
                     self.compaction
                         .as_mut()
                         .expect("step compaction state should be present"),
@@ -439,12 +446,23 @@ impl AgentKernelHost for StepKernelHost<'_> {
                 )
                 .await
                 {
+                    Ok(update) => Some(update),
+                    Err(CompactionDecline::Cancelled(usage)) => {
+                        state.usage.accumulate(&usage);
+                        return;
+                    }
+                    Err(_) => None,
+                };
+                if let Some(update) = update {
+                    state.usage.accumulate(&update.usage);
+                    let usage = (update.usage != rove_models::Usage::default()).then_some(update.usage);
                     pruning = update.pruning.clone();
                     let summary_for_event = update.summary.clone();
                     if let Some(summary) = update.summary {
                         self.compact_summary = Some(summary);
                     }
                     yield KernelBeforeModelTurnItem::Event(StreamEvent::PromptCompacted {
+                        usage,
                         summary: summary_for_event,
                         state: update.state,
                     });
@@ -502,6 +520,7 @@ impl AgentKernelHost for StepKernelHost<'_> {
             ModelTurnOptions {
                 run_mode: self.ctx.run_mode,
                 retry_policy: self.ctx.provider_retry.clone(),
+                deadline_cancel: self.deadline_cancel.clone(),
             },
         )
     }
@@ -637,24 +656,6 @@ impl AgentKernelHost for StepKernelHost<'_> {
 
 fn record_step_event(metrics: &mut StepRunMetrics, event: &StreamEvent) {
     match event {
-        StreamEvent::LlmMessage { usage, .. } => {
-            metrics.token_usage.prompt_tokens = metrics
-                .token_usage
-                .prompt_tokens
-                .saturating_add(usage.prompt_tokens);
-            metrics.token_usage.completion_tokens = metrics
-                .token_usage
-                .completion_tokens
-                .saturating_add(usage.completion_tokens);
-            metrics.token_usage.total_tokens = metrics
-                .token_usage
-                .total_tokens
-                .saturating_add(usage.total_tokens);
-            metrics.token_usage.cached_tokens = metrics
-                .token_usage
-                .cached_tokens
-                .saturating_add(usage.cached_tokens);
-        }
         StreamEvent::ToolCallStarted { call_id, .. }
             if !metrics.tool_call_ids.contains(call_id) =>
         {

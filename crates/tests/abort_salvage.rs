@@ -254,8 +254,12 @@ impl Harness {
         let session_id = SessionId::new();
         let job_id = JobId::new();
         let run_id = RunId::new();
-        let trace_writer = self.state_store.run_store.create_trace(&run_id).unwrap();
-        let run_dir = self.state_store.run_store.run_dir(&run_id);
+        let run = self
+            .state_store
+            .start_run(session_id, job_id, run_id)
+            .unwrap();
+        let trace_writer = run.trace_writer;
+        let run_dir = run.run_dir;
         let mut recorder = RunArtifactRecorder::new(
             session_id,
             job_id,

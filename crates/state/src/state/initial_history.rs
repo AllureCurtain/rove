@@ -240,6 +240,12 @@ pub fn read_history_tail_from<R: std::io::Read + std::io::Seek>(
             TraceEntry::Link(link) => history.source_link = Some(link),
             // Neither carries model-visible history: one is presentation, the
             // other is the file's own identity header.
+            TraceEntry::Meta(rove_foundation::events::RunMeta::RunIdentity {
+                resume_link: Some(link),
+                ..
+            }) => {
+                history.source_link.get_or_insert(link);
+            }
             TraceEntry::Ui(_) | TraceEntry::Meta(_) => {}
         }
     }

@@ -1,6 +1,7 @@
 //! Benchmark execution through the shared runtime.
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use futures::StreamExt;
 use tokio_util::sync::CancellationToken;
@@ -11,8 +12,8 @@ use rove_app_bootstrap::tool_registry_with_shell_policy;
 use rove_engine::context::ContextManager;
 use rove_engine::engine::{Engine, EngineConfig};
 use rove_foundation::boundary::resolve_workspace_write_path;
-use rove_foundation::events::StreamEvent;
-use rove_foundation::execution::ExecutionPolicy;
+use rove_foundation::events::{RunMeta, StreamEvent, TraceEntry, TraceLink};
+use rove_foundation::execution::{ExecutionBudgetUsage, ExecutionPolicy};
 use rove_foundation::root::{Workspace, WorkspaceKind};
 use rove_foundation::types::{
     ApprovalDecision, ApprovalPolicy, JobId, RunId, SessionId, TerminationReason,
@@ -20,7 +21,9 @@ use rove_foundation::types::{
 use rove_models::ModelClient;
 use rove_models::fake::{FakeModelClient, FakeTurn};
 use rove_state::state::artifacts::RunArtifactRecorder;
+use rove_state::state::report::RunReport;
 use rove_state::state::store::{RunHandle, StateStore};
+use rove_state::state::trace::TraceLine;
 use rove_state::task_state::{RunRequest, TaskState};
 use rove_tools::shell::ShellPolicy;
 
@@ -138,6 +141,18 @@ pub(crate) async fn run_benchmark_task_with_options(
     evidence_root: &Path,
     options: &BenchmarkRunOptions,
 ) -> std::io::Result<BenchmarkTaskReport> {
+    Ok(
+        run_benchmark_task_with_evidence(task, evidence_root, options)
+            .await?
+            .0,
+    )
+}
+
+pub(crate) async fn run_benchmark_task_with_evidence(
+    task: &BenchmarkTask,
+    evidence_root: &Path,
+    options: &BenchmarkRunOptions,
+) -> std::io::Result<(BenchmarkTaskReport, Option<MergedRun>)> {
     let task_dir = evidence_root
         .join("tasks")
         .join(sanitize_path_component(&task.name));
@@ -156,10 +171,10 @@ pub(crate) async fn run_benchmark_task_with_options(
     let max_steps = if task.max_steps > 0 {
         task.max_steps
     } else {
-        20
+        rove_foundation::execution::DEFAULT_MAX_MODEL_TURNS
     };
 
-    let (reason, output, steps, tool_calls, tool_failures, artifacts, resumed) =
+    let (reason, output, mut steps, mut tool_calls, mut tool_failures, artifacts, resumed) =
         if let Some(cancel_after) = task.cancel_resume_after_turns {
             Box::pin(run_task_with_cancel_resume(
                 task,
@@ -213,6 +228,16 @@ pub(crate) async fn run_benchmark_task_with_options(
             )
         };
 
+    let merged = merge_run_reports(
+        &artifacts.run_dir,
+        resumed || task.cancel_resume_after_turns.is_some(),
+    )
+    .await?;
+    if let Some(merged) = &merged {
+        steps = merged.report.steps;
+        tool_calls = merged.report.tool_calls;
+        tool_failures = merged.report.tool_failures;
+    }
     let mut check_results = Vec::new();
     let mut failures = Vec::new();
 
@@ -263,8 +288,20 @@ pub(crate) async fn run_benchmark_task_with_options(
             failures.push(format!("expected final termination, got {reason:?}"));
         }
 
+        let report_value = merged
+            .as_ref()
+            .map(|run| serde_json::to_value(&run.report))
+            .transpose()
+            .map_err(std::io::Error::other)?;
         for check in &task.checks {
-            let result = run_check(check, &workspace_root, &artifacts).await;
+            let result = run_check(
+                check,
+                &workspace_root,
+                &artifacts.run_dir,
+                report_value.as_ref(),
+                merged.as_ref().map(|run| run.trace.as_slice()),
+            )
+            .await;
             if !result.passed {
                 failures.push(format!(
                     "[{}] {}: {}",
@@ -287,7 +324,7 @@ pub(crate) async fn run_benchmark_task_with_options(
         }
     }
 
-    Ok(BenchmarkTaskReport {
+    let task_report = BenchmarkTaskReport {
         name: task.name.clone(),
         outcome: if failures.is_empty() {
             BenchmarkOutcome::Passed
@@ -303,7 +340,17 @@ pub(crate) async fn run_benchmark_task_with_options(
         check_results,
         failures,
         resumed,
-    })
+        incomplete_segment_chain: merged.as_ref().is_none_or(|run| run.incomplete),
+        total_usage: merged
+            .as_ref()
+            .map(|run| run.report.total_usage.clone())
+            .unwrap_or_default(),
+        budget_usage: merged
+            .as_ref()
+            .map(|run| run.report.execution_lifecycle.budget_usage.clone())
+            .unwrap_or_default(),
+    };
+    Ok((task_report, merged))
 }
 
 fn build_resume_state(
@@ -380,6 +427,7 @@ async fn run_task_with_cancel_resume(
         run_id: r1,
         run_dir: _,
         trace_writer: tw1,
+        ..
     } = &run1;
     let mut rec1 = RunArtifactRecorder::new(
         *s1,
@@ -394,8 +442,6 @@ async fn run_task_with_cancel_resume(
     rec1.set_runtime_identity(stream1.runtime_identity().clone());
     rec1.set_agent_profile(stream1.agent_profile().cloned());
     let mut llm_count = 0u32;
-    let mut run1_tc = 0u32;
-    let mut run1_tf = 0u32;
     let mut cancel_after_tool = false;
     while let Some(event) = stream1.next().await {
         rec1.record_event(&event, &state_store).await;
@@ -410,15 +456,8 @@ async fn run_task_with_cancel_resume(
                     }
                 }
             }
-            StreamEvent::ToolCallStarted { .. } => {
-                run1_tc += 1;
-            }
             StreamEvent::ToolCallFailed { .. } if cancel_after_tool => {
-                run1_tf += 1;
                 cancel_token.cancel();
-            }
-            StreamEvent::ToolCallFailed { .. } => {
-                run1_tf += 1;
             }
             StreamEvent::ToolCallCompleted { .. } if cancel_after_tool => {
                 cancel_token.cancel();
@@ -462,7 +501,8 @@ async fn run_task_with_cancel_resume(
     };
 
     let run_id_2 = RunId::new();
-    let run2 = state_store.start_run(session_id, job_id, run_id_2)?;
+    let run2 =
+        state_store.start_run_with_resume_link(session_id, job_id, run_id_2, Some(run_id_1))?;
     let run_dir_2 = run2.run_dir.clone();
     let engine2 = benchmark_engine(workspace, turns_2, max_steps, options)?;
     let saved_for_recorder = saved.clone();
@@ -473,6 +513,7 @@ async fn run_task_with_cancel_resume(
         run_id: r2,
         run_dir: rd2,
         trace_writer: tw2,
+        ..
     } = &run2;
     let mut rec2 = RunArtifactRecorder::new(
         *s2,
@@ -482,8 +523,11 @@ async fn run_task_with_cancel_resume(
         Some(&saved_for_recorder),
         Some(engine2.runtime_identity()),
     );
-    let mut stream2 =
-        std::pin::pin!(engine2.run_with_cancel(req2, Some(tw2.clone()), CancellationToken::new()));
+    let mut stream2 = std::pin::pin!(engine2.resume_with_cancel(
+        req2,
+        Some(tw2.clone()),
+        CancellationToken::new()
+    ));
     rec2.set_runtime_identity(stream2.runtime_identity().clone());
     rec2.set_agent_profile(stream2.agent_profile().cloned());
     let mut reason = TerminationReason::Error;
@@ -512,10 +556,6 @@ async fn run_task_with_cancel_resume(
     }
     rec2.finalize(&state_store, workspace, engine2.model_id(), rd2)
         .await?;
-    total_steps += llm_count;
-    total_tc += run1_tc;
-    total_tf += run1_tf;
-    let _ = merge_run_reports(&run_dir_1, &run_dir_2).await;
 
     Ok((
         reason,
@@ -551,7 +591,7 @@ fn benchmark_engine(
         model,
         registry,
         ContextManager::new("You are the rove benchmark runner.".to_string()),
-        EngineConfig::new(max_steps, false),
+        EngineConfig::new(max_steps, false).with_max_model_turns(max_steps),
         workspace.clone(),
         options.approval_policy,
         options.approval_decision,
@@ -570,6 +610,10 @@ fn benchmark_engine(
                 allow_remediation_procedures: options.allow_remediation_procedures,
                 constraints: OperatorConstraints {
                     max_steps_cap: Some(max_steps),
+                    max_model_turns_cap: options
+                        .execution_policy
+                        .as_ref()
+                        .map_or(Some(max_steps), |policy| policy.budgets.max_model_turns),
                     max_tool_calls_cap: options
                         .execution_policy
                         .as_ref()
@@ -598,6 +642,7 @@ async fn run_engine_collect_output(
         run_id,
         run_dir,
         trace_writer,
+        ..
     } = run;
 
     let req = RunRequest {
@@ -678,54 +723,219 @@ async fn write_files(root: &Path, files: &[BenchmarkFile]) -> std::io::Result<()
     Ok(())
 }
 
-async fn merge_run_reports(run1_dir: &Path, run2_dir: &Path) -> std::io::Result<()> {
-    let r1_path = run1_dir.join("report.json");
-    let r2_path = run2_dir.join("report.json");
-    let Ok(r1_bytes) = tokio::fs::read(&r1_path).await else {
-        return Ok(());
-    };
-    let Ok(r2_bytes) = tokio::fs::read(&r2_path).await else {
-        return Ok(());
-    };
-    let Ok(r1): Result<serde_json::Value, _> = serde_json::from_slice(&r1_bytes) else {
-        return Ok(());
-    };
-    let Ok(mut r2): Result<serde_json::Value, _> = serde_json::from_slice(&r2_bytes) else {
-        return Ok(());
-    };
+pub(crate) struct MergedRun {
+    pub report: RunReport,
+    pub trace: Vec<StreamEvent>,
+    pub segment_dirs: Vec<PathBuf>,
+    pub incomplete: bool,
+}
 
-    for field in ["steps", "tool_calls", "tool_failures"] {
-        let v1 = r1.get(field).and_then(|v| v.as_u64()).unwrap_or(0);
-        let v2 = r2.get(field).and_then(|v| v.as_u64()).unwrap_or(0);
-        r2[field] = serde_json::json!(v1 + v2);
+pub(crate) async fn merge_run_reports(
+    last_dir: &Path,
+    resumed: bool,
+) -> std::io::Result<Option<MergedRun>> {
+    let last_report: RunReport = match tokio::fs::read(last_dir.join("report.json")).await {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let runs_dir = last_dir
+        .parent()
+        .ok_or_else(|| std::io::Error::other("missing runs directory"))?;
+    let mut seen_runs = HashSet::new();
+    let mut seen_events = HashSet::new();
+    let mut segments = Vec::new();
+    let mut run_id = last_report.run_id;
+    let mut through_seq = u64::MAX;
+    let mut incomplete = false;
+    let mut directory = last_dir.to_path_buf();
+    'chain: loop {
+        if !seen_runs.insert(run_id) {
+            incomplete = true;
+            break;
+        }
+        let contents = match tokio::fs::read_to_string(directory.join("trace.jsonl")).await {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                incomplete = true;
+                break;
+            }
+            Err(error) => return Err(error),
+        };
+        let mut events = Vec::new();
+        let mut predecessor = None;
+        let mut last_seq = 0;
+        for line in contents.lines().filter(|line| !line.trim().is_empty()) {
+            let line: TraceLine = match serde_json::from_str(line) {
+                Ok(line) => line,
+                Err(_) => {
+                    incomplete = true;
+                    continue;
+                }
+            };
+            if let TraceEntry::Meta(RunMeta::RunIdentity {
+                session_id,
+                job_id,
+                run_id: recorded_run,
+                ..
+            }) = &line.event
+                && (*recorded_run != run_id
+                    || *session_id != last_report.session_id
+                    || *job_id != last_report.job_id)
+            {
+                incomplete = true;
+                break 'chain;
+            }
+            if line.seq > through_seq || !seen_events.insert((run_id, line.seq)) {
+                continue;
+            }
+            last_seq = last_seq.max(line.seq);
+            match line.event {
+                TraceEntry::Ui(event) => events.push((line.seq, event)),
+                TraceEntry::Link(TraceLink::ResumedFrom {
+                    from_run,
+                    through_seq,
+                })
+                | TraceEntry::Meta(RunMeta::RunIdentity {
+                    resume_link:
+                        Some(TraceLink::ResumedFrom {
+                            from_run,
+                            through_seq,
+                        }),
+                    ..
+                }) => {
+                    let link = (from_run, through_seq);
+                    if predecessor
+                        .replace(link)
+                        .is_some_and(|previous| previous != link)
+                    {
+                        incomplete = true;
+                    }
+                }
+                TraceEntry::History(_) | TraceEntry::Meta(_) => {}
+            }
+        }
+        incomplete |= (through_seq != u64::MAX && last_seq < through_seq) || events.is_empty();
+        events.sort_unstable_by_key(|(seq, _)| *seq);
+        segments.push((directory, events));
+        match predecessor {
+            Some((from_run, seq)) => {
+                directory = runs_dir.join(from_run.to_string());
+                run_id = from_run;
+                through_seq = seq;
+            }
+            None => {
+                incomplete |= resumed && segments.len() == 1;
+                break;
+            }
+        }
     }
 
-    let mut mutations = r1
-        .get("tool_mutations")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    if let Some(r2_muts) = r2.get("tool_mutations").and_then(|v| v.as_array()) {
-        mutations.extend(r2_muts.iter().cloned());
+    if segments.is_empty() {
+        return Ok(Some(MergedRun {
+            report: last_report,
+            trace: Vec::new(),
+            segment_dirs: vec![last_dir.to_path_buf()],
+            incomplete: true,
+        }));
     }
-    r2["tool_mutations"] = serde_json::json!(mutations);
+    let mut report = last_report;
+    report.steps = 0;
+    report.total_usage = Default::default();
+    report.tool_calls = 0;
+    report.tool_failures = 0;
+    report.tool_mutations.clear();
+    let mut budget = ExecutionBudgetUsage::default();
 
-    tokio::fs::write(
-        &r2_path,
-        serde_json::to_string_pretty(&r2).map_err(std::io::Error::other)?,
-    )
-    .await?;
-
-    let t1_path = run1_dir.join("trace.jsonl");
-    let t2_path = run2_dir.join("trace.jsonl");
-    if let (Ok(t1_content), Ok(t2_content)) = (
-        tokio::fs::read_to_string(&t1_path).await,
-        tokio::fs::read_to_string(&t2_path).await,
-    ) {
-        tokio::fs::write(&t2_path, format!("{t1_content}{t2_content}")).await?;
+    let mut trace = Vec::new();
+    let mut segment_dirs = Vec::new();
+    for (dir, events) in segments.into_iter().rev() {
+        segment_dirs.push(dir);
+        let mut segment = ExecutionBudgetUsage::default();
+        let mut saw_budget = false;
+        let mut started_tools = 0u32;
+        let is_successor = segment_dirs.len() > 1;
+        for (_, event) in events {
+            segment.observe_model_usage(&event);
+            if matches!(event, StreamEvent::LlmMessage { .. }) {
+                report.steps = report.steps.saturating_add(1);
+            }
+            observe_benchmark_tools(&event, &mut started_tools, &mut report);
+            if let StreamEvent::ExecutionBudgetUpdated { snapshot, .. } = &event {
+                saw_budget = true;
+                // The snapshot covers preceding events only. Later observations
+                // are added until another cumulative snapshot supersedes them.
+                let baseline = snapshot.segment_baseline.as_ref();
+                let current = &snapshot.consumed;
+                let had_prior_usage = budget.model_turns > 0
+                    || budget.tool_calls > 0
+                    || budget.total_tokens > 0
+                    || budget.wall_time_ms > 0
+                    || budget.cost_microunits > 0;
+                incomplete |= is_successor && baseline.is_none() && had_prior_usage;
+                let empty = ExecutionBudgetUsage::default();
+                let baseline = baseline.unwrap_or(if is_successor { &budget } else { &empty });
+                segment.reconcile_segment(current, baseline);
+            }
+            trace.push(event);
+        }
+        incomplete |= !saw_budget;
+        // Reservations can precede ToolCallStarted, including nested calls.
+        segment.tool_calls = segment.tool_calls.max(started_tools);
+        macro_rules! add_segment {
+            ($($field:ident),+ $(,)?) => {$(
+                budget.$field = budget.$field.saturating_add(segment.$field);
+            )+};
+        }
+        add_segment!(
+            step_attempts,
+            model_turns,
+            tool_calls,
+            plan_revisions,
+            model_repairs,
+            planner_turns,
+            evaluator_turns,
+            replanner_turns,
+            finalization_turns,
+            wall_time_ms,
+            cost_microunits,
+            prompt_tokens,
+            completion_tokens,
+            total_tokens,
+            cached_tokens,
+            cache_creation_tokens
+        );
+        budget.plan_steps = segment.plan_steps;
     }
+    report.total_usage = budget.token_usage();
+    report.tool_calls = budget.tool_calls;
+    report.execution_lifecycle.budget_usage = budget;
+    Ok(Some(MergedRun {
+        report,
+        trace,
+        segment_dirs,
+        incomplete,
+    }))
+}
 
-    Ok(())
+fn observe_benchmark_tools(event: &StreamEvent, started_tools: &mut u32, report: &mut RunReport) {
+    match event {
+        StreamEvent::ToolCallStarted { .. } => {
+            *started_tools = started_tools.saturating_add(1);
+        }
+        StreamEvent::ToolCallFailed { .. } => {
+            report.tool_failures = report.tool_failures.saturating_add(1);
+        }
+        StreamEvent::ToolCallCompleted { result, .. } => {
+            report
+                .tool_mutations
+                .extend(result.mutations.iter().cloned());
+        }
+        StreamEvent::SubagentEvent { event, .. } => {
+            observe_benchmark_tools(event, started_tools, report)
+        }
+        _ => {}
+    }
 }
 
 impl From<BenchmarkTurn> for FakeTurn {
@@ -740,5 +950,183 @@ impl From<BenchmarkTurn> for FakeTurn {
                     .collect(),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rove_foundation::execution::{ExecutionBudgetSnapshot, ExecutionPhase};
+    use rove_models::Usage;
+
+    fn trace_line(seq: u64, event: TraceEntry) -> String {
+        serde_json::to_string(&TraceLine {
+            ts: "2026-12-31T00:00:00Z".into(),
+            seq,
+            event,
+        })
+        .unwrap()
+    }
+
+    fn budget_event(consumed: ExecutionBudgetUsage, baseline: ExecutionBudgetUsage) -> TraceEntry {
+        TraceEntry::Ui(StreamEvent::ExecutionBudgetUpdated {
+            phase: ExecutionPhase::Run,
+            snapshot: Box::new(ExecutionBudgetSnapshot {
+                consumed,
+                segment_baseline: Some(baseline),
+                ..Default::default()
+            }),
+        })
+    }
+
+    #[tokio::test]
+    async fn resumes_three_segments_at_their_cutoffs_without_rewriting_evidence() {
+        let temp = tempfile::tempdir().unwrap();
+        let session = SessionId::new();
+        let job = JobId::new();
+        let mut predecessor = None;
+        let mut baseline = ExecutionBudgetUsage::default();
+        let mut original_evidence = Vec::new();
+        for segment in 1..=3 {
+            let run = RunId::new();
+            let dir = temp.path().join(run.to_string());
+            std::fs::create_dir(&dir).unwrap();
+            let report = RunReport::new(
+                session,
+                job,
+                run,
+                temp.path().to_path_buf(),
+                WorkspaceKind::Folder,
+                "fake".into(),
+                TerminationReason::Final,
+            );
+            let report_bytes = serde_json::to_vec(&report).unwrap();
+            let mut lines = Vec::new();
+            if let Some(from_run) = predecessor {
+                lines.push(trace_line(
+                    1,
+                    TraceEntry::Link(TraceLink::ResumedFrom {
+                        from_run,
+                        through_seq: 4,
+                    }),
+                ));
+            }
+            let message = trace_line(
+                2,
+                TraceEntry::Ui(StreamEvent::LlmMessage {
+                    full: format!("segment {segment}"),
+                    usage: Usage {
+                        prompt_tokens: 10,
+                        completion_tokens: 4,
+                        total_tokens: 14,
+                        cached_tokens: 3,
+                        cache_creation_tokens: 2,
+                    },
+                    tool_calls: vec![],
+                    assistant_turn: None,
+                    aborted: false,
+                }),
+            );
+            lines.extend([message.clone(), message]);
+            let consumed = ExecutionBudgetUsage {
+                model_turns: segment,
+                tool_calls: segment * 2,
+                wall_time_ms: u64::from(segment) * 125,
+                cost_microunits: u64::from(segment) * 5,
+                prompt_tokens: u64::from(segment) * 13,
+                completion_tokens: u64::from(segment) * 4,
+                total_tokens: u64::from(segment) * 17,
+                cached_tokens: u64::from(segment) * 3,
+                cache_creation_tokens: segment * 2,
+                ..Default::default()
+            };
+            lines.push(trace_line(
+                3,
+                budget_event(consumed.clone(), baseline.clone()),
+            ));
+            lines.push(trace_line(
+                4,
+                TraceEntry::Ui(StreamEvent::ToolCallStarted {
+                    call_id: rove_foundation::types::CallId::new(),
+                    hook: None,
+                    tool_use_id: None,
+                    name: "read_file".into(),
+                    args: serde_json::json!({}),
+                }),
+            ));
+            if segment == 3 {
+                // A crash after a model message and before the next budget
+                // snapshot preserves the observed tail over planner usage.
+                lines.push(trace_line(
+                    5,
+                    TraceEntry::Ui(StreamEvent::LlmMessage {
+                        full: "tail".into(),
+                        usage: Usage {
+                            prompt_tokens: 5,
+                            total_tokens: 5,
+                            ..Usage::default()
+                        },
+                        tool_calls: vec![],
+                        assistant_turn: None,
+                        aborted: false,
+                    }),
+                ));
+            }
+            if segment < 3 {
+                lines.push(trace_line(
+                    5,
+                    budget_event(
+                        ExecutionBudgetUsage {
+                            model_turns: 1000,
+                            ..Default::default()
+                        },
+                        baseline,
+                    ),
+                ));
+            }
+            baseline = consumed;
+            predecessor = Some(run);
+            let trace = lines.join("\n");
+            std::fs::write(dir.join("report.json"), &report_bytes).unwrap();
+            std::fs::write(dir.join("trace.jsonl"), &trace).unwrap();
+            original_evidence.push((dir, report_bytes, trace));
+        }
+        let last_dir = &original_evidence[2].0;
+        let merged = merge_run_reports(last_dir, true).await.unwrap().unwrap();
+        assert!(!merged.incomplete);
+        assert_eq!(
+            merged.segment_dirs,
+            original_evidence
+                .iter()
+                .map(|(dir, _, _)| dir.clone())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(merged.report.steps, 4);
+        assert_eq!(
+            merged.report.total_usage,
+            Usage {
+                prompt_tokens: 44,
+                completion_tokens: 12,
+                total_tokens: 56,
+                cached_tokens: 9,
+                cache_creation_tokens: 6,
+            }
+        );
+        let usage = merged.report.execution_lifecycle.budget_usage;
+        assert_eq!(usage.model_turns, 4);
+        assert_eq!(usage.tool_calls, 6);
+        assert_eq!(usage.wall_time_ms, 375);
+        assert_eq!(usage.cost_microunits, 15);
+        for (dir, report, trace) in &original_evidence {
+            assert_eq!(&std::fs::read(dir.join("report.json")).unwrap(), report);
+            assert_eq!(
+                &std::fs::read_to_string(dir.join("trace.jsonl")).unwrap(),
+                trace
+            );
+        }
+        std::fs::remove_file(original_evidence[0].0.join("trace.jsonl")).unwrap();
+        let partial = merge_run_reports(last_dir, true).await.unwrap().unwrap();
+        assert!(partial.incomplete);
+        assert_eq!(partial.report.total_usage.prompt_tokens, 31);
     }
 }

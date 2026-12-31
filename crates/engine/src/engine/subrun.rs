@@ -8,7 +8,7 @@
 //! `Arc<dyn SubRunSpawn>` so `DelegateTool` resolves it without naming this
 //! type.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_stream::stream;
 use futures::future::BoxFuture;
@@ -23,7 +23,7 @@ use rove_core::{
     KernelLimits, KernelModelTurnItem, KernelState, KernelTermination, KernelToolAction,
     KernelToolTurnItem, ToolRegistry, run_agent_kernel,
 };
-use rove_models::{Message, ModelClient, ModelToolSchema};
+use rove_models::{Message, ModelClient, ModelToolSchema, Usage};
 use rove_tools::delegate::{
     DELEGATE_TOOL_NAME, SubRunApprovalParts, SubRunError, SubRunOutcome, SubRunRequest,
     SubRunSpawn, SubUsageLedger, SubagentRegistry,
@@ -228,6 +228,14 @@ impl SubRunSpawner {
             depth: self.depth,
             subagents: self.subagents.clone(),
             tool_budget: self.tool_budget.clone(),
+            accounting: SubRunAccounting {
+                ledger: Arc::clone(&self.usage_ledger),
+                prior_usage: Usage::default(),
+                in_flight_usage: Usage::default(),
+                model_turns: 0,
+                tool_calls: 0,
+                repairs: 0,
+            },
             memory_visibility: self.memory_visibility.clone(),
             // A child reads the same workspace memory through its tools, so a
             // deletion or revocation mid-child applies to it exactly like the
@@ -299,17 +307,6 @@ impl SubRunSpawner {
         let Some(result) = finished else {
             return Err(SubRunError::Incomplete);
         };
-        // Charge the child's kernel counters to the parent budget's shared
-        // ledger regardless of how the run ended — turns it spent are real.
-        self.usage_ledger
-            .lock()
-            .expect("the subagent usage ledger lock is poisoned")
-            .record(
-                result.state.model_turns,
-                result.state.tool_calls,
-                result.state.repairs,
-                result.state.usage.clone(),
-            );
         let outcome = SubRunOutcome {
             output: match &result.termination {
                 KernelTermination::Final { output } => Some(output.clone()),
@@ -360,6 +357,41 @@ fn subagent_system_prompt(services: &RuntimeToolServices) -> String {
     )
 }
 
+/// Writes known usage even when parent cancellation drops the child stream.
+struct SubRunAccounting {
+    ledger: Arc<Mutex<SubUsageLedger>>,
+    prior_usage: Usage,
+    in_flight_usage: Usage,
+    model_turns: u32,
+    tool_calls: u32,
+    repairs: u32,
+}
+
+impl SubRunAccounting {
+    fn checkpoint(&mut self, state: &KernelState) {
+        self.prior_usage.clone_from(&state.usage);
+        self.in_flight_usage = Usage::default();
+        self.model_turns = state.model_turns;
+        self.tool_calls = state.tool_calls;
+        self.repairs = state.repairs;
+    }
+}
+
+impl Drop for SubRunAccounting {
+    fn drop(&mut self) {
+        self.prior_usage.accumulate(&self.in_flight_usage);
+        self.ledger
+            .lock()
+            .expect("the subagent usage ledger lock is poisoned")
+            .record(
+                self.model_turns,
+                self.tool_calls,
+                self.repairs,
+                self.prior_usage.clone(),
+            );
+    }
+}
+
 /// Minimal `AgentKernelHost` for a delegated run.
 ///
 /// Far simpler than `UnplannedKernelHost`: no steers, no compaction, no
@@ -385,6 +417,7 @@ struct SubagentKernelHost {
     /// though a child can never reach the spawn path.
     subagents: SubagentRegistry,
     tool_budget: rove_core::SharedToolBudget,
+    accounting: SubRunAccounting,
     /// Per-child invalidation state: children are short and bounded, but a
     /// deleted topic must leave their next prompt all the same.
     memory_guard: crate::context::memory_invalidation::ActiveMemoryGuard,
@@ -435,6 +468,7 @@ impl AgentKernelHost for SubagentKernelHost {
         state: &'a mut KernelState,
         _cancel_token: CancellationToken,
     ) -> BoxStream<'a, KernelBeforeModelTurnItem<Self::Event, Self::Stop>> {
+        self.accounting.checkpoint(state);
         // The child history already carries its system guidance plus every
         // prior turn; there is no working-memory assembly to repair, but the
         // same invalidation projection applies to memory tool results quoted
@@ -465,12 +499,13 @@ impl AgentKernelHost for SubagentKernelHost {
     ) -> BoxStream<'a, KernelModelTurnItem<Self::Event>> {
         let model = Arc::clone(&self.model);
         let schemas = self.tool_schemas.clone();
+        self.accounting.model_turns = self.accounting.model_turns.saturating_add(1);
         Box::pin(stream! {
             let mut inner = run_model_turn(
                 model.as_ref(),
-                messages,
-                schemas,
+                rove_models::ModelTurnRequest::new(messages, schemas),
                 cancel_token,
+                CancellationToken::new(),
                 rove_foundation::types::RunMode::Normal,
             );
             while let Some(item) = inner.next().await {
@@ -478,16 +513,17 @@ impl AgentKernelHost for SubagentKernelHost {
                     ModelTurnItem::Event(event) => {
                         yield KernelModelTurnItem::Event(event);
                     }
+                    ModelTurnItem::Usage(usage) => self.accounting.in_flight_usage = usage,
                     ModelTurnItem::Finished(turn) => {
                         yield KernelModelTurnItem::Finished(turn);
                         return;
                     }
-                    ModelTurnItem::Cancelled => {
-                        yield KernelModelTurnItem::Cancelled;
+                    ModelTurnItem::Cancelled(usage) => {
+                        yield KernelModelTurnItem::Cancelled(usage);
                         return;
                     }
-                    ModelTurnItem::Failed(error) => {
-                        yield KernelModelTurnItem::Failed(error);
+                    ModelTurnItem::Failed(error, usage) => {
+                        yield KernelModelTurnItem::Failed(error, usage);
                         return;
                     }
                 }
@@ -522,6 +558,10 @@ impl AgentKernelHost for SubagentKernelHost {
         action: KernelToolAction,
         cancel_token: CancellationToken,
     ) -> BoxStream<'a, KernelToolTurnItem<Self::Event, Self::ToolOutcome>> {
+        self.accounting.tool_calls = self
+            .accounting
+            .tool_calls
+            .saturating_add(self.tool_call_cost(&action));
         let action = match action {
             KernelToolAction::Call(call) => ToolAction::Call(call),
             KernelToolAction::Batch(calls) => ToolAction::Batch(calls),
@@ -573,7 +613,9 @@ impl AgentKernelHost for SubagentKernelHost {
         Box::pin(async { KernelHook::continue_with(KernelFinalAction::Complete) })
     }
 
-    fn finish_output(&mut self, _state: &KernelState) -> Self::Output {}
+    fn finish_output(&mut self, state: &KernelState) -> Self::Output {
+        self.accounting.checkpoint(state);
+    }
 }
 
 #[cfg(test)]

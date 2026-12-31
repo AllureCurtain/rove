@@ -165,12 +165,16 @@ fn aggregate_loaded_runs(
         totals.cached_tokens = totals
             .cached_tokens
             .saturating_add(report.total_usage.cached_tokens);
+        totals.cache_creation_tokens = totals
+            .cache_creation_tokens
+            .saturating_add(report.total_usage.cache_creation_tokens);
 
         let usage = ProductUsage {
             prompt_tokens: report.total_usage.prompt_tokens,
             completion_tokens: report.total_usage.completion_tokens,
             total_tokens: report.total_usage.total_tokens,
             cached_tokens: report.total_usage.cached_tokens,
+            cache_creation_tokens: report.total_usage.cache_creation_tokens,
         };
         let context =
             context_from_sources(report, item.task_state.as_ref(), item.snapshot.as_ref());
@@ -573,6 +577,7 @@ fn aggregate_usage_runs(
                 prompt_tokens: 0,
                 completion_tokens: 0,
                 cached_tokens: 0,
+                cache_creation_tokens: 0,
                 total_tokens: 0,
             },
         );
@@ -614,6 +619,9 @@ fn aggregate_usage_runs(
             entry.cached_tokens = entry
                 .cached_tokens
                 .saturating_add(u64::from(run.usage.cached_tokens));
+            entry.cache_creation_tokens = entry
+                .cache_creation_tokens
+                .saturating_add(u64::from(run.usage.cache_creation_tokens));
             entry.total_tokens = entry
                 .total_tokens
                 .saturating_add(u64::from(run.usage.total_tokens));
@@ -644,6 +652,9 @@ fn aggregate_usage_runs(
             .saturating_add(run.usage.completion_tokens);
         totals.total_tokens = totals.total_tokens.saturating_add(run.usage.total_tokens);
         totals.cached_tokens = totals.cached_tokens.saturating_add(run.usage.cached_tokens);
+        totals.cache_creation_tokens = totals
+            .cache_creation_tokens
+            .saturating_add(run.usage.cache_creation_tokens);
 
         match &run.cost {
             Some(cost) => {
@@ -748,6 +759,7 @@ mod tests {
                 completion_tokens: completion,
                 total_tokens: total,
                 cached_tokens: cached,
+                cache_creation_tokens: 0,
             },
             tool_calls: 0,
             tool_failures: 0,
@@ -778,6 +790,7 @@ mod tests {
             model: model.to_string(),
             reasoning: super::super::ProductReasoningPreference::Default,
             max_steps: 8,
+            max_model_turns: None,
             provider_type: None,
             wire_protocol: None,
             endpoint: None,
@@ -798,11 +811,13 @@ mod tests {
     fn aggregates_known_model_costs_from_snapshots() {
         let run_one = RunId::new();
         let run_two = RunId::new();
+        let mut first = make_report("claude-sonnet-4-5", 1000, 500, 200);
+        first.total_usage.cache_creation_tokens = 100;
         let loaded = vec![
             LoadedRun {
                 ordinal: 1,
                 runtime_run_id: run_one,
-                report: Some(make_report("claude-sonnet-4-5", 1000, 500, 200)),
+                report: Some(first),
                 task_state: None,
                 snapshot: Some(snapshot_for("claude-sonnet-4-5", run_one, 1)),
             },
@@ -819,6 +834,7 @@ mod tests {
         assert_eq!(totals.completion_tokens, 1500);
         assert_eq!(totals.total_tokens, 4500);
         assert_eq!(totals.cached_tokens, 200);
+        assert_eq!(totals.cache_creation_tokens, 100);
         assert_eq!(runs.len(), 2);
         let cost = totals_cost.expect("cost");
         assert_eq!(cost.availability, ProductPricingAvailability::Priced);
@@ -982,6 +998,7 @@ mod tests {
                 completion_tokens: completion,
                 total_tokens: prompt + completion,
                 cached_tokens: cached,
+                cache_creation_tokens: 0,
             },
             cost,
             pricing_meta: Some(("bundled".to_string(), "2026-08-05.1".to_string())),

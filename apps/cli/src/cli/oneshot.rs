@@ -63,7 +63,11 @@ pub async fn run_oneshot_with_output(
 ) -> TerminationReason {
     let req = run.request(message.clone(), Vec::new(), resume_state.clone());
     let trace_writer = run.trace_writer.clone();
-    let stream = engine.run_with_cancel(req, Some(trace_writer), cancel);
+    let stream = if run.resumed_from_run_id.is_some() {
+        engine.resume_with_cancel(req, Some(trace_writer), cancel)
+    } else {
+        engine.run_with_cancel(req, Some(trace_writer), cancel)
+    };
     let runtime_identity = Some(stream.runtime_identity().clone());
     let agent_profile = stream.agent_profile().cloned();
     render_run_events(

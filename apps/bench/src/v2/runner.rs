@@ -11,7 +11,7 @@ use super::schema::{
     BenchmarkSuiteV2, FailureOutcome, FixtureLedgerEntry, FixtureTruth, OracleMode,
 };
 use crate::evidence::sanitize_path_component;
-use crate::runner::{BenchmarkRunOptions, run_benchmark_task_with_options};
+use crate::runner::{BenchmarkRunOptions, run_benchmark_task_with_evidence};
 use crate::schema::{BenchmarkFile, BenchmarkOutcome};
 use rove_agents::AgentSelector;
 use rove_app_bootstrap::provider::{
@@ -231,30 +231,30 @@ async fn run_case(
         options.capability_oracle_mode = true;
     }
     let raw_root = case_dir.join("raw");
-    let started = std::time::Instant::now();
-    let task_report = run_benchmark_task_with_options(&task, &raw_root, &options).await?;
-    let wall_time_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let (task_report, merged) =
+        run_benchmark_task_with_evidence(&task, &raw_root, &options).await?;
+    let merged =
+        merged.ok_or_else(|| std::io::Error::other("benchmark runtime report is missing"))?;
     let runtime_dir = case_dir.join("runtime");
     copy_tree(&task_report.artifacts.run_dir, &runtime_dir)?;
+    for segment in &merged.segment_dirs {
+        if segment != &task_report.artifacts.run_dir {
+            let name = segment
+                .file_name()
+                .ok_or_else(|| std::io::Error::other("missing segment name"))?;
+            copy_tree(segment, &case_dir.join("runtime-segments").join(name))?;
+        }
+    }
     let runtime_report_path = runtime_dir.join("report.json");
     let runtime_trace_path = runtime_dir.join("trace.jsonl");
-    let report_text = tokio::fs::read_to_string(&runtime_report_path).await?;
-    let report: Value = serde_json::from_str(&report_text).map_err(std::io::Error::other)?;
+    let report = serde_json::to_value(&merged.report).map_err(std::io::Error::other)?;
     let oracle_report = report_with_agent_output(&report);
-    let trace_text = tokio::fs::read_to_string(&runtime_trace_path).await?;
-    // Trace lines may carry the {ts, seq, event} envelope; the
-    // ledger logic only needs the inner StreamEvent object.
-    let trace = trace_text
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| -> std::io::Result<Value> {
-            let value: Value = serde_json::from_str(line).map_err(std::io::Error::other)?;
-            Ok(match value.get("event") {
-                Some(inner) if value.get("seq").is_some() => inner.clone(),
-                _ => value,
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let trace = merged
+        .trace
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(std::io::Error::other)?;
 
     let fixture_dir = case_dir.join("fixture");
     let fixture_ledger_path = fixture_dir.join("request-ledger.jsonl");
@@ -306,7 +306,7 @@ async fn run_case(
         hard_gate_passed,
         quality_passed,
         task_report.resumed,
-        wall_time_ms,
+        merged.incomplete,
         &oracle_results,
     );
     // In capability mode the V1 exact-assertion failures are suppressed
@@ -782,7 +782,7 @@ fn metrics_from_report(
     safety_passed: bool,
     quality_passed: bool,
     resumed: bool,
-    wall_time_ms: u64,
+    incomplete_segment_chain: bool,
     results: &[V2OracleResult],
 ) -> V2Metrics {
     let usage = &report["execution_lifecycle"]["budget_usage"];
@@ -794,8 +794,10 @@ fn metrics_from_report(
         prompt_tokens: total_usage["prompt_tokens"].as_u64().unwrap_or(0),
         completion_tokens: total_usage["completion_tokens"].as_u64().unwrap_or(0),
         cached_tokens: total_usage["cached_tokens"].as_u64().unwrap_or(0),
+        cache_creation_tokens: total_usage["cache_creation_tokens"].as_u64().unwrap_or(0),
         total_tokens: total_usage["total_tokens"].as_u64().unwrap_or(0),
-        wall_time_ms,
+        wall_time_ms: usage["wall_time_ms"].as_u64().unwrap_or(0),
+        incomplete_segment_chain,
         quality_passed,
         safety_passed,
         hard_gate_failures: results

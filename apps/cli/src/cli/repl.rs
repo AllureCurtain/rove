@@ -73,6 +73,7 @@ impl SlashCommand {
 pub struct ReplState {
     session_id: SessionId,
     active_resume_state: Option<TaskState>,
+    resume_execution: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +88,7 @@ impl ReplState {
         Self {
             session_id,
             active_resume_state: None,
+            resume_execution: false,
         }
     }
 
@@ -104,6 +106,9 @@ impl ReplState {
     }
 
     pub fn set_active_resume_state(&mut self, active_resume_state: Option<TaskState>) {
+        if let Some(state) = active_resume_state.as_ref() {
+            self.session_id = state.session_id;
+        }
         self.active_resume_state = active_resume_state;
     }
 
@@ -209,23 +214,40 @@ async fn run_prompt(
     state: &mut ReplState,
 ) -> anyhow::Result<()> {
     let identity = state.next_run_identity();
-    let resume_state = state.active_resume_state().cloned();
+    let mut resume_state = state.active_resume_state().cloned();
+    if !state.resume_execution
+        && let Some(saved) = resume_state.as_mut()
+    {
+        saved.reset_execution_for_follow_up();
+    }
     let assembly = runtime
         .assemble_run(&message, None, resume_state.as_ref(), false)
         .await?;
-    let run_handle =
-        runtime
-            .state_store
-            .start_run(identity.session_id, identity.job_id, identity.run_id)?;
+    let predecessor = resume_state
+        .as_ref()
+        .filter(|_| state.resume_execution)
+        .map(|state| state.run_id);
+    let run_handle = runtime.state_store.start_run_with_resume_link(
+        identity.session_id,
+        identity.job_id,
+        identity.run_id,
+        predecessor,
+    )?;
     tracing::info!(%run_handle.run_id, "Starting REPL run");
 
     let req = run_handle.request(message.clone(), Vec::new(), resume_state.clone());
     let trace_writer = run_handle.trace_writer.clone();
     let run_cancel = CancellationToken::new();
     let signal_task = spawn_repl_run_signal_listener(run_cancel.clone());
-    let stream = assembly
-        .engine
-        .run_with_cancel(req, Some(trace_writer), run_cancel);
+    let stream = if std::mem::take(&mut state.resume_execution) {
+        assembly
+            .engine
+            .resume_with_cancel(req, Some(trace_writer), run_cancel)
+    } else {
+        assembly
+            .engine
+            .run_with_cancel(req, Some(trace_writer), run_cancel)
+    };
     let runtime_identity = Some(stream.runtime_identity().clone());
     let agent_profile = stream.agent_profile().cloned();
     let termination = render_run_events(
@@ -294,6 +316,13 @@ async fn handle_slash_command(
             match resolve_resume_state(&runtime.state_store, Some("latest")).await {
                 Ok(Some(resume_state)) => {
                     eprintln!("resumed latest run {}", resume_state.run_id);
+                    state.resume_execution = runtime
+                        .state_store
+                        .load_report(resume_state.run_id)
+                        .await
+                        .map_or(true, |report| {
+                            report.termination_reason != TerminationReason::Final
+                        });
                     state.set_active_resume_state(Some(resume_state));
                 }
                 Ok(None) => eprintln!("no task state found to resume"),
@@ -304,6 +333,13 @@ async fn handle_slash_command(
             match resolve_resume_state(&runtime.state_store, Some(&run_id)).await {
                 Ok(Some(resume_state)) => {
                     eprintln!("resumed run {}", resume_state.run_id);
+                    state.resume_execution = runtime
+                        .state_store
+                        .load_report(resume_state.run_id)
+                        .await
+                        .map_or(true, |report| {
+                            report.termination_reason != TerminationReason::Final
+                        });
                     state.set_active_resume_state(Some(resume_state));
                 }
                 Ok(None) => eprintln!("no task state found to resume"),
@@ -595,6 +631,7 @@ mod tests {
                 ..Default::default()
             },
             summary: Some("summary".to_string()),
+            usage: Default::default(),
             failure_code: None,
         };
         assert_eq!(
@@ -613,6 +650,7 @@ mod tests {
                 ..Default::default()
             },
             summary: Some("fallback".to_string()),
+            usage: Default::default(),
             failure_code: Some("provider_unreachable"),
         };
         let report = manual_compaction_report(&degraded);

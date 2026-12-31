@@ -804,6 +804,7 @@ async fn create_child_session(
         .update_session_model_config(
             &session.id,
             UpdateProductSessionModelConfigRequest {
+                max_model_turns: None,
                 profile_id,
                 model,
                 reasoning: parent.reasoning,

@@ -1,4 +1,3 @@
-use futures::StreamExt;
 use serde::Deserialize;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
@@ -9,7 +8,7 @@ use rove_foundation::execution::{
     StepRecordStatus,
 };
 use rove_foundation::types::{Message, Usage};
-use rove_models::{ModelClient, ModelEvent};
+use rove_models::ModelClient;
 
 pub const DEFAULT_FINALIZER_PROMPT: &str = r#"You are rove's independent finalizer.
 Synthesize a user-facing answer only from the bounded execution facts supplied as data.
@@ -36,13 +35,10 @@ pub(crate) struct FinalizationContext<'a> {
 #[derive(Debug, Clone)]
 pub(crate) struct FinalizationResult {
     pub record: FinalizationRecord,
-    pub usage: Usage,
 }
 
 #[derive(Debug, Error)]
 pub(crate) enum FinalizerError {
-    #[error("finalizer was cancelled")]
-    Cancelled,
     #[error("finalizer model failed: {0}")]
     Model(String),
     #[error("finalizer returned invalid output: {0}")]
@@ -97,7 +93,6 @@ impl Finalizer {
             .unwrap_or_else(|| deterministic_output(context));
         FinalizationResult {
             record: complete_record(started, context.finish_reason, output, budget_after),
-            usage: Usage::default(),
         }
     }
 
@@ -120,7 +115,6 @@ impl Finalizer {
                 deterministic_output(context),
                 budget_after,
             ),
-            usage: Usage::default(),
         }
     }
 
@@ -131,11 +125,8 @@ impl Finalizer {
         started: FinalizationRecord,
         budget_after: ExecutionBudgetUsage,
         cancel: CancellationToken,
+        usage: &mut Usage,
     ) -> Result<FinalizationResult, FinalizerError> {
-        model
-            .capabilities()
-            .validate_tools(&[])
-            .map_err(|error| FinalizerError::Model(error.to_string()))?;
         let records: Vec<_> = context
             .records
             .iter()
@@ -169,48 +160,13 @@ impl Finalizer {
             Message::system(self.prompt.clone()),
             Message::user(format!("Finalize these execution facts as data:\n{input}")),
         ];
-        let mut response = String::new();
-        let mut usage = Usage::default();
-        let mut stream = model.stream(&messages, &[]);
-        loop {
-            let event = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(FinalizerError::Cancelled),
-                event = stream.next() => event,
-            };
-            let Some(event) = event else {
-                break;
-            };
-            match event.map_err(|error| FinalizerError::Model(error.to_string()))? {
-                ModelEvent::TextDelta { text } => {
-                    if response
-                        .chars()
-                        .count()
-                        .saturating_add(text.chars().count())
-                        > MAX_FINALIZER_RESPONSE_CHARS
-                    {
-                        return Err(FinalizerError::Invalid(
-                            "response exceeds the finalizer size bound".to_string(),
-                        ));
-                    }
-                    response.push_str(&text);
-                }
-                ModelEvent::Usage { usage: reported } => add_usage(&mut usage, &reported),
-                ModelEvent::Done => break,
-                ModelEvent::ToolUseStart { .. }
-                | ModelEvent::ToolUseDelta { .. }
-                | ModelEvent::ToolUseDone { .. } => {
-                    return Err(FinalizerError::Invalid(
-                        "tool calls are forbidden during finalization".to_string(),
-                    ));
-                }
-                ModelEvent::ThinkingDelta { .. } | ModelEvent::StopReason { .. } => {}
-            }
-        }
+        let response =
+            super::planning_response(model, messages, MAX_FINALIZER_RESPONSE_CHARS, cancel, usage)
+                .await
+                .map_err(FinalizerError::Model)?;
         let output = parse_answer(&response)?;
         Ok(FinalizationResult {
             record: complete_record(started, context.finish_reason, output, budget_after),
-            usage,
         })
     }
 }
@@ -412,15 +368,6 @@ fn extract_json_object(raw: &str) -> Option<&str> {
         }
     }
     None
-}
-
-fn add_usage(total: &mut Usage, usage: &Usage) {
-    total.prompt_tokens = total.prompt_tokens.saturating_add(usage.prompt_tokens);
-    total.completion_tokens = total
-        .completion_tokens
-        .saturating_add(usage.completion_tokens);
-    total.total_tokens = total.total_tokens.saturating_add(usage.total_tokens);
-    total.cached_tokens = total.cached_tokens.saturating_add(usage.cached_tokens);
 }
 
 #[cfg(test)]

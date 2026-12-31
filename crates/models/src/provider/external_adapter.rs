@@ -574,6 +574,7 @@ fn decode_adapter_event(
                 completion_tokens: optional_u32(&value, "completion_tokens")?,
                 total_tokens: optional_u32(&value, "total_tokens")?,
                 cached_tokens: optional_u32(&value, "cached_tokens")?,
+                cache_creation_tokens: optional_u32(&value, "cache_creation_tokens")?,
             },
         }),
         "stop_reason" => Ok(ModelEvent::StopReason {

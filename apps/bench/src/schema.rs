@@ -170,6 +170,12 @@ pub struct BenchmarkTaskReport {
     pub failures: Vec<String>,
     #[serde(default)]
     pub resumed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete_segment_chain: bool,
+    #[serde(default)]
+    pub total_usage: rove_models::Usage,
+    #[serde(default)]
+    pub budget_usage: rove_foundation::execution::ExecutionBudgetUsage,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

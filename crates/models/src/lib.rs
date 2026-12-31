@@ -43,4 +43,4 @@ pub use tool_schema::{
     MAX_TOOL_SCHEMA_PROPERTY_NAME_BYTES, MAX_TOOL_SCHEMA_REQUIRED_FIELDS,
     ToolSchemaValidationError, ToolValueValidationError, validate_model_tools, validate_tool_value,
 };
-pub use traits::{ModelClient, ModelClientId, ModelEvent, ProviderCapabilities};
+pub use traits::{ModelClient, ModelClientId, ModelEvent, ModelTurnRequest, ProviderCapabilities};

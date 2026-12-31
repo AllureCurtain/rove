@@ -370,11 +370,11 @@ fn runtime_model_turns_use_the_core_normalization_boundary() {
         "the durable Runtime model adapter must delegate provider normalization to Core"
     );
 
-    for path in rust_files(&workspace_root().join("crates/engine/src/engine")) {
+    for path in rust_files(&workspace_root().join("crates/engine/src")) {
         let source = std::fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
         assert!(
-            !source.contains("model.stream("),
+            !source.contains("model.stream(") && !source.contains(".stream_request("),
             "{} must not bypass the Core model-turn boundary",
             path.display()
         );

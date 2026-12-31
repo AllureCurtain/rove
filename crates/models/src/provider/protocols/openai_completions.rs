@@ -437,6 +437,7 @@ fn parse_chat_usage(json: &serde_json::Value) -> Option<Usage> {
             .and_then(|value| value.as_u64())
             .unwrap_or(0) as u32,
         cached_tokens,
+        cache_creation_tokens: 0,
     })
 }
 

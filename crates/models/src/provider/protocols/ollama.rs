@@ -312,6 +312,7 @@ fn normalize_ollama_value(saw_tool_calls: &mut bool, json: &serde_json::Value) -
                 .unwrap_or(0) as u32,
             total_tokens: 0,
             cached_tokens: 0,
+            cache_creation_tokens: 0,
         };
         events.push(ModelEvent::Usage {
             usage: Usage {

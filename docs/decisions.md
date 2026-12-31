@@ -741,3 +741,11 @@ The independent blind review of the skill-extraction stage live-reproduced six d
 - Use the existing product queue and supervisor for each repository. Persist immutable plan and Skill snapshots, separate retry attempts and disk-backed acceptance in ProductStore. A pilot can release more work only after acceptance. Publishing a local branch always requires an explicit content-bound confirmation.
 - Use local Git with fixed arguments and a temporary index for previews. Record the reviewed parent, source tree and prepared merge commit so restart recovery can verify the target history before applying any remaining checkout changes. This also lets the host preserve unrelated operator edits.
 - The Task 58 Talus submission supplied the starting delivery code. Its design references include pi-desktop's worktree lifecycle (LGPL-3.0-or-later) and Open Vetta's pilot batches (Apache-2.0, Copyright 2026 Vetta). The references informed the design only.
+
+## 2026-12-31 Engine foundation preserves strategy and segment accounting on resume
+
+An explicit execution resume keeps the original strategy and consumed budget under the current operator's stricter limits. React defaults to 80 model turns and PlanReact defaults to 20 step attempts. Legacy runtime identities keep their original limit when decoding an older saved policy. Ordinary follow-up tasks start a new budget even when they reuse conversation history.
+
+Keep the dispatch barrier on the durable trace path. Direct runners append and synchronize before advancing the tool stream. Supervised runners acknowledge each persisted tool-start ID once, including child tools and command hooks. A storage error cancels before dispatch and prevents successful terminal publication.
+
+Keep protocol metadata in `ModelTurnRequest` and put protocol normalization behind Core. Provider usage snapshots are cumulative within a request. Anthropic cache reads and writes both contribute to prompt tokens. A resume link and its cutoff are saved in the existing run identity header so replay cursors start at the same sequence. Segment-local reports use snapshot deltas, and benchmark aggregates walk the immutable trace chain.

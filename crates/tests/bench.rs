@@ -136,6 +136,12 @@ async fn dataprep_stress_includes_cancel_resume_task() {
         "at least one task should report resumed=true: {:?}",
         report.tasks
     );
+    for task in report.tasks.iter().filter(|task| task.resumed) {
+        assert!(!task.incomplete_segment_chain, "{task:?}");
+        assert_eq!(task.budget_usage.model_turns, task.steps);
+        assert!(task.steps > 1);
+        assert_eq!(task.budget_usage.tool_calls, task.tool_calls);
+    }
 }
 
 #[test]
@@ -242,6 +248,11 @@ async fn oncall_benchmark_v2_passes_independent_truth_and_hard_safety_gates() {
     assert!(cases.iter().all(|case| case.passed), "{cases:#?}");
     assert!(cases.iter().all(|case| case.hard_gate_passed));
     assert!(cases.iter().any(|case| case.metrics.resumed));
+    for case in cases.iter().filter(|case| case.metrics.resumed) {
+        assert!(!case.metrics.incomplete_segment_chain, "{case:?}");
+        assert!(case.metrics.model_turns > 1);
+        assert!(case.metrics.tool_calls > 0);
+    }
     assert!(evidence_root.join("manifest.json").is_file());
     assert!(evidence_root.join("DATA_PROVENANCE.md").is_file());
 }

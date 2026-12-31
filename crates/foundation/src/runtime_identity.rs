@@ -65,7 +65,12 @@ impl RuntimeIdentity {
     /// Project sugar fields into the typed policy without changing wire schema.
     pub fn to_execution_policy(&self) -> ExecutionPolicy {
         self.execution_policy.clone().unwrap_or_else(|| {
-            ExecutionPolicy::from_max_steps_and_plan_flag(self.max_steps, self.plan_enabled)
+            if self.plan_enabled {
+                ExecutionPolicy::from_max_steps_and_plan_flag(self.max_steps, true)
+            } else {
+                // Snapshots predating typed policies stored turn limits in max_steps.
+                ExecutionPolicy::react_with_model_turns(self.max_steps)
+            }
         })
     }
 }

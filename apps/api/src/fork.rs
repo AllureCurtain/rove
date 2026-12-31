@@ -291,17 +291,9 @@ pub(crate) fn fork_source_rejection(message: impl Into<String>) -> ApiError {
 }
 
 pub(crate) fn project_product_follow_up_state(mut state: TaskState) -> Result<TaskState, ApiError> {
-    // A product follow-up is a new user turn in the same durable conversation,
-    // not a replay of the previous turn's terminal execution decision.
-    state.step = 0;
-    state.plan = None;
-    state.step_ledger = Default::default();
+    state.reset_execution_for_follow_up();
     state.history = close_product_follow_up_tool_rounds(state.history)?;
     if let Some(checkpoint) = state.checkpoint.as_mut() {
-        checkpoint.last_step = 0;
-        checkpoint.plan = None;
-        checkpoint.step_ledger = Default::default();
-        checkpoint.last_event_seq = None;
         checkpoint.preserved_tail =
             close_product_follow_up_tool_rounds(std::mem::take(&mut checkpoint.preserved_tail))?;
     }

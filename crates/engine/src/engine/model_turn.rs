@@ -8,9 +8,10 @@ use tokio_util::sync::CancellationToken;
 use rove_core::AgentEvent;
 
 use rove_foundation::events::StreamEvent;
-use rove_foundation::types::{Message, ModelToolSchema, RunMode};
+use rove_foundation::types::RunMode;
 use rove_models::ModelClient;
 use rove_models::ModelError;
+use rove_models::{ModelTurnRequest, Usage};
 
 pub(crate) type ModelTurn = rove_core::model_turn::ModelTurn;
 
@@ -28,9 +29,10 @@ pub(crate) const ABORT_SALVAGE_WINDOW: Duration = Duration::from_millis(1_500);
 #[derive(Debug)]
 pub(crate) enum ModelTurnItem {
     Event(StreamEvent),
+    Usage(Usage),
     Finished(ModelTurn),
-    Cancelled,
-    Failed(ModelError),
+    Cancelled(Usage),
+    Failed(ModelError, Usage),
 }
 
 /// Drive one model call, salvaging visible text when the run is cancelled.
@@ -57,15 +59,15 @@ pub(crate) enum ModelTurnItem {
 /// cancel, so it is dropped instead of overwriting the stop).
 pub(crate) fn run_model_turn<'a>(
     model: &'a dyn ModelClient,
-    messages: Vec<Message>,
-    tools: Vec<ModelToolSchema>,
+    request: ModelTurnRequest,
     cancel_token: CancellationToken,
+    deadline_cancel: CancellationToken,
     run_mode: RunMode,
 ) -> BoxStream<'a, ModelTurnItem> {
     Box::pin(stream! {
         let turn_cancel = CancellationToken::new();
         let mut core_stream =
-            rove_core::model_turn::run_model_turn(model, messages, tools, turn_cancel.clone());
+            rove_core::model_turn::run_model_turn(model, request, turn_cancel.clone());
         // Text this turn has produced, accumulated from the durable projection
         // of the turn (not the raw provider stream). Deltas keep landing here
         // after a stop as well, so a salvaged message holds whatever the turn
@@ -92,7 +94,11 @@ pub(crate) fn run_model_turn<'a>(
                 // A second cancel after the first only means "still cancelled":
                 // the window is not restarted, because a duplicate stop must not
                 // write a second partial or a second event.
-                _ = cancel_token.cancelled(), if !cancel_observed => {
+                _ = deadline_cancel.cancelled(), if !turn_cancel.is_cancelled() => {
+                    turn_cancel.cancel();
+                    continue;
+                }
+                _ = cancel_token.cancelled(), if !cancel_observed && !turn_cancel.is_cancelled() => {
                     cancel_observed = true;
                     if produced.trim().is_empty() {
                         // Nothing on screen to keep: stop right now, exactly as
@@ -141,6 +147,9 @@ pub(crate) fn run_model_turn<'a>(
                         }
                     }
                 }
+                rove_core::model_turn::ModelTurnItem::Usage(usage) => {
+                    yield ModelTurnItem::Usage(usage);
+                }
                 rove_core::model_turn::ModelTurnItem::Finished(turn) => {
                     if salvage_armed {
                         // The in-flight request finished inside the window. Its
@@ -156,7 +165,7 @@ pub(crate) fn run_model_turn<'a>(
                             run_mode,
                         );
                         yield ModelTurnItem::Event(event);
-                        yield ModelTurnItem::Cancelled;
+                        yield ModelTurnItem::Cancelled(turn.usage);
                         return;
                     }
                     yield ModelTurnItem::Finished(turn);
@@ -167,16 +176,16 @@ pub(crate) fn run_model_turn<'a>(
                         let event = salvaged_message(
                             cancelled.partial.clone(),
                             vec![rove_models::ContentBlock::text(cancelled.partial)],
-                            cancelled.usage,
+                            cancelled.usage.clone(),
                             true,
                             run_mode,
                         );
                         yield ModelTurnItem::Event(event);
                     }
-                    yield ModelTurnItem::Cancelled;
+                    yield ModelTurnItem::Cancelled(cancelled.usage);
                     return;
                 }
-                rove_core::model_turn::ModelTurnItem::Failed(error) => {
+                rove_core::model_turn::ModelTurnItem::Failed(error, usage) => {
                     if salvage_armed {
                         // A stop wins over the provider error. The request the
                         // window was still waiting on was kept alive *past* the
@@ -193,24 +202,18 @@ pub(crate) fn run_model_turn<'a>(
                         // recording it would mean a new canonical event or
                         // overloading an existing one, for a fact no consumer
                         // acts on.
-                        // Usage is the type's default rather than the turn's
-                        // real count: a failed turn never reported usage to
-                        // this boundary, and inventing a number would make the
-                        // cancel path lie about what the provider accounted
-                        // for. The other two salvage branches do carry real
-                        // usage, because their core items do.
                         let event = salvaged_message(
                             produced.clone(),
                             vec![rove_models::ContentBlock::text(produced)],
-                            rove_models::Usage::default(),
+                            usage.clone(),
                             true,
                             run_mode,
                         );
                         yield ModelTurnItem::Event(event);
-                        yield ModelTurnItem::Cancelled;
+                        yield ModelTurnItem::Cancelled(usage);
                         return;
                     }
-                    yield ModelTurnItem::Failed(error);
+                    yield ModelTurnItem::Failed(error, usage);
                     return;
                 }
             }
@@ -325,7 +328,8 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use rove_models::{
-        Message, ModelClient, ModelError, ModelEvent, ModelToolSchema, StopReason, Usage,
+        Message, ModelClient, ModelError, ModelEvent, ModelToolSchema, ModelTurnRequest,
+        StopReason, Usage,
     };
 
     use super::{ModelTurnItem, run_model_turn};
@@ -375,8 +379,8 @@ mod tests {
     async fn thinking_reaches_the_stream_but_stays_out_of_the_answer() {
         let mut stream = run_model_turn(
             &ThinkingModel,
-            vec![Message::user("hello")],
-            Vec::new(),
+            ModelTurnRequest::new(vec![Message::user("hello")], Vec::new()),
+            CancellationToken::new(),
             CancellationToken::new(),
             RunMode::Normal,
         );
@@ -427,8 +431,8 @@ mod tests {
     async fn review_turns_publish_no_thinking_deltas() {
         let mut stream = run_model_turn(
             &ThinkingModel,
-            vec![Message::user("hello")],
-            Vec::new(),
+            ModelTurnRequest::new(vec![Message::user("hello")], Vec::new()),
+            CancellationToken::new(),
             CancellationToken::new(),
             RunMode::Review,
         );

@@ -17,8 +17,8 @@ use rove_engine::context::{ContextBudget, ContextManager};
 use rove_engine::engine::{Engine, EngineConfig, ProviderRetryPolicy};
 use rove_foundation::events::StreamEvent;
 use rove_foundation::execution::{
-    PlanDecisionKind, PlanFinishReason, PlanIdentity, StepAttempt, StepCompletionBasis,
-    StepLedgerState, StepRecord, StepRecordStatus,
+    ExecutionPolicy, PlanDecisionKind, PlanFinishReason, PlanIdentity, StepAttempt,
+    StepCompletionBasis, StepLedgerState, StepRecord, StepRecordStatus,
 };
 use rove_foundation::root::{Workspace, WorkspaceKind};
 use rove_foundation::session::{Session, SessionEntry};
@@ -125,6 +125,7 @@ impl ModelClient for FakeModelClient {
                     completion_tokens: 5,
                     total_tokens: 15,
                     cached_tokens: 0,
+                    cache_creation_tokens: 0,
                 },
             }),
         ]))
@@ -399,6 +400,7 @@ impl ModelClient for RecordingModelClient {
                     completion_tokens: 1,
                     total_tokens: 2,
                     cached_tokens: 0,
+                    cache_creation_tokens: 0,
                 },
             }),
         ]))
@@ -1419,7 +1421,7 @@ async fn agent_react_strategy_skips_planning_and_uses_one_model_request() {
             Box::new(CapturingFakeModelClient::new(responses, captured.clone())),
             ToolRegistry::new(),
             ContextManager::new("Answer the current question.".to_owned()),
-            EngineConfig::new(4, true),
+            EngineConfig::new(20, true),
             workspace,
             ApprovalPolicy::Never,
         )
@@ -1428,11 +1430,26 @@ async fn agent_react_strategy_skips_planning_and_uses_one_model_request() {
             workspace_source_authorized: true,
             load_workspace_instructions: true,
             allow_remediation_procedures: false,
-            constraints: OperatorConstraints::unconstrained(),
+            constraints: OperatorConstraints {
+                max_steps_cap: Some(20),
+                ..OperatorConstraints::unconstrained()
+            },
             context_tokens: Some(32_000),
         })
         .unwrap();
         let events = collect_events(&engine, "Say hello").await;
+        let budgets = events
+            .iter()
+            .find_map(|event| match event {
+                StreamEvent::ExecutionStrategySelected { policy } => Some(&policy.budgets),
+                _ => None,
+            })
+            .expect("selected policy");
+        if strategy == "react" {
+            assert_eq!(budgets.max_model_turns, Some(80));
+        } else {
+            assert_eq!(budgets.max_step_attempts, Some(20));
+        }
         assert!(
             matches!(
                 events.last(),
@@ -1671,7 +1688,14 @@ async fn unfinished_run_resume_uses_the_exact_saved_agent_snapshot_after_sources
         content_blocks: Vec::new(),
         resume_state: Some(saved),
     };
-    let successor_events = collect_events_with_request(&resumed_engine, successor_request).await;
+    let successor_events: Vec<_> = resumed_engine
+        .resume_with_cancel(
+            successor_request,
+            None,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .collect()
+        .await;
 
     assert!(successor_events.iter().any(|event| matches!(
         event,
@@ -3383,7 +3407,7 @@ async fn resumed_run_includes_session_summary_in_prompt() {
     let mut registry = ToolRegistry::new();
     registry.register(Box::new(EchoTool));
     let context_manager = ContextManager::with_max_history("system".to_string(), 2);
-    let config = EngineConfig::new(1, false);
+    let config = EngineConfig::new(1, false).with_max_model_turns(1);
     let engine = Engine::with_workspace(
         model,
         registry,
@@ -3453,7 +3477,7 @@ async fn engine_includes_session_memory_file_in_prompt() {
         model,
         registry,
         ContextManager::with_max_history("system".to_string(), 2),
-        EngineConfig::new(1, false),
+        EngineConfig::new(1, false).with_max_model_turns(1),
         workspace,
         ApprovalPolicy::Auto,
     );
@@ -3502,7 +3526,7 @@ async fn engine_honors_configured_session_memory_dir_for_read_and_write() {
         model,
         registry,
         ContextManager::with_max_history("system".to_string(), 2),
-        EngineConfig::new(1, false),
+        EngineConfig::new(1, false).with_max_model_turns(1),
         workspace.clone(),
         ApprovalPolicy::Auto,
     )
@@ -3638,7 +3662,7 @@ async fn engine_writes_deterministic_session_summary_with_tool_activity() {
         Box::new(RecordingModelClient::new(captured_messages.clone())),
         ToolRegistry::new(),
         ContextManager::with_max_history("system".to_string(), 2),
-        EngineConfig::new(1, false),
+        EngineConfig::new(1, false).with_max_model_turns(1),
         workspace,
         ApprovalPolicy::Auto,
     );
@@ -3691,7 +3715,7 @@ async fn engine_includes_relevant_durable_memory_in_prompt() {
         model,
         registry,
         ContextManager::with_max_history("system".to_string(), 2),
-        EngineConfig::new(1, false),
+        EngineConfig::new(1, false).with_max_model_turns(1),
         workspace,
         ApprovalPolicy::Auto,
     );
@@ -3742,7 +3766,7 @@ async fn engine_honors_configured_durable_memory_dir_for_prompt_recall() {
         model,
         registry,
         ContextManager::with_max_history("system".to_string(), 2),
-        EngineConfig::new(1, false),
+        EngineConfig::new(1, false).with_max_model_turns(1),
         workspace.clone(),
         ApprovalPolicy::Auto,
     )
@@ -3982,16 +4006,18 @@ async fn planner_resumes_at_current_step() {
     };
     plan.steps[0].done = true;
 
+    let session_id = SessionId::new();
+    let job_id = JobId::new();
     let req = RunRequest {
-        session_id: SessionId::new(),
-        job_id: JobId::new(),
+        session_id,
+        job_id,
         run_id: RunId::new(),
         user_message: "fix the docs".to_string(),
         content_blocks: Vec::new(),
         resume_state: Some(TaskState {
             schema_version: 1,
-            session_id: SessionId::new(),
-            job_id: JobId::new(),
+            session_id,
+            job_id,
             run_id: RunId::new(),
             goal: "fix docs".to_string(),
             step: 1,
@@ -4007,7 +4033,10 @@ async fn planner_resumes_at_current_step() {
     };
     let engine = build_planner_test_engine(vec!["step 2 done".to_string()]);
 
-    let events = collect_events_with_request(&engine, req).await;
+    let events: Vec<_> = engine
+        .resume_with_cancel(req, None, CancellationToken::new())
+        .collect()
+        .await;
 
     assert!(events.iter().any(|event| {
         matches!(
@@ -4044,16 +4073,18 @@ async fn planner_resume_checkpoint_does_not_repeat_completed_steps() {
         ],
         current_step: 1,
     };
+    let session_id = SessionId::new();
+    let job_id = JobId::new();
     let req = RunRequest {
-        session_id: SessionId::new(),
-        job_id: JobId::new(),
+        session_id,
+        job_id,
         run_id: RunId::new(),
         user_message: "fix the docs".to_string(),
         content_blocks: Vec::new(),
         resume_state: Some(TaskState {
             schema_version: 1,
-            session_id: SessionId::new(),
-            job_id: JobId::new(),
+            session_id,
+            job_id,
             run_id: RunId::new(),
             goal: "fix docs".to_string(),
             step: 1,
@@ -4087,7 +4118,10 @@ async fn planner_resume_checkpoint_does_not_repeat_completed_steps() {
     };
     let engine = build_planner_test_engine(vec!["step 2 done".to_string()]);
 
-    let events = collect_events_with_request(&engine, req).await;
+    let events: Vec<_> = engine
+        .resume_with_cancel(req, None, CancellationToken::new())
+        .collect()
+        .await;
 
     assert!(
         events.iter().any(|event| {
@@ -4137,16 +4171,18 @@ async fn planner_resume_closes_unknown_in_flight_attempt_without_replay() {
     let mut step_ledger = StepLedgerState::default();
     step_ledger.set_plan_identity(&identity);
     step_ledger.active_step_attempt = Some(attempt.clone());
+    let session_id = SessionId::new();
+    let job_id = JobId::new();
     let req = RunRequest {
-        session_id: SessionId::new(),
-        job_id: JobId::new(),
+        session_id,
+        job_id,
         run_id: RunId::new(),
         user_message: "do not replay".to_string(),
         content_blocks: Vec::new(),
         resume_state: Some(TaskState {
             schema_version: 1,
-            session_id: SessionId::new(),
-            job_id: JobId::new(),
+            session_id,
+            job_id,
             run_id: RunId::new(),
             goal: "do not replay".to_string(),
             step: 1,
@@ -4162,7 +4198,10 @@ async fn planner_resume_closes_unknown_in_flight_attempt_without_replay() {
     };
     let engine = build_planner_test_engine(vec!["must not be called".to_string()]);
 
-    let events = collect_events_with_request(&engine, req).await;
+    let events: Vec<_> = engine
+        .resume_with_cancel(req, None, CancellationToken::new())
+        .collect()
+        .await;
 
     assert!(!events.iter().any(|event| {
         matches!(
@@ -4215,16 +4254,18 @@ async fn planner_resume_applies_terminal_success_without_replaying_the_step() {
     let mut step_ledger = StepLedgerState::default();
     step_ledger.set_plan_identity(&identity);
     step_ledger.step_records.push(record.clone());
+    let session_id = SessionId::new();
+    let job_id = JobId::new();
     let req = RunRequest {
-        session_id: SessionId::new(),
-        job_id: JobId::new(),
+        session_id,
+        job_id,
         run_id: RunId::new(),
         user_message: "resume terminal result".to_string(),
         content_blocks: Vec::new(),
         resume_state: Some(TaskState {
             schema_version: 1,
-            session_id: SessionId::new(),
-            job_id: JobId::new(),
+            session_id,
+            job_id,
             run_id: RunId::new(),
             goal: "resume terminal result".to_string(),
             step: 1,
@@ -4240,7 +4281,10 @@ async fn planner_resume_applies_terminal_success_without_replaying_the_step() {
     };
     let engine = build_planner_test_engine(vec!["must not be called".to_string()]);
 
-    let events = collect_events_with_request(&engine, req).await;
+    let events: Vec<_> = engine
+        .resume_with_cancel(req, None, CancellationToken::new())
+        .collect()
+        .await;
 
     assert!(!events.iter().any(|event| {
         matches!(
@@ -4462,6 +4506,8 @@ async fn a_new_turn_plans_only_the_current_goal_but_executes_with_session_histor
 #[tokio::test]
 async fn resuming_the_same_run_restores_its_consumed_execution_budget() {
     let run_id = RunId::new();
+    let session_id = SessionId::new();
+    let job_id = JobId::new();
     let consumed = rove_foundation::execution::ExecutionBudgetUsage {
         step_attempts: 3,
         model_turns: 7,
@@ -4469,15 +4515,15 @@ async fn resuming_the_same_run_restores_its_consumed_execution_budget() {
         ..Default::default()
     };
     let req = RunRequest {
-        session_id: SessionId::new(),
-        job_id: JobId::new(),
+        session_id,
+        job_id,
         run_id,
         user_message: "resume the same run".to_string(),
         content_blocks: Vec::new(),
         resume_state: Some(TaskState {
             schema_version: 1,
-            session_id: SessionId::new(),
-            job_id: JobId::new(),
+            session_id,
+            job_id,
             // Same run id: this is an explicit resume of interrupted work.
             run_id,
             goal: "resume the same run".to_string(),
@@ -5147,16 +5193,18 @@ async fn resumed_run_uses_persisted_replanned_task_state() {
     };
     plan.steps[0].done = false;
 
+    let session_id = SessionId::new();
+    let job_id = JobId::new();
     let req = RunRequest {
-        session_id: SessionId::new(),
-        job_id: JobId::new(),
+        session_id,
+        job_id,
         run_id: RunId::new(),
         user_message: "fix the docs".to_string(),
         content_blocks: Vec::new(),
         resume_state: Some(TaskState {
             schema_version: 1,
-            session_id: SessionId::new(),
-            job_id: JobId::new(),
+            session_id,
+            job_id,
             run_id: RunId::new(),
             goal: "fix docs".to_string(),
             step: 1,
@@ -5172,7 +5220,10 @@ async fn resumed_run_uses_persisted_replanned_task_state() {
     };
     let engine = build_planner_test_engine(vec!["resumed replanned step done".to_string()]);
 
-    let events = collect_events_with_request(&engine, req).await;
+    let events: Vec<_> = engine
+        .resume_with_cancel(req, None, CancellationToken::new())
+        .collect()
+        .await;
 
     assert!(
         events.iter().any(|event| {
@@ -6973,7 +7024,7 @@ async fn resumed_run_prefers_prompt_checkpoint_tail_and_summary() {
         model,
         registry,
         ContextManager::with_max_history("system".to_string(), 20),
-        EngineConfig::new(1, false),
+        EngineConfig::new(1, false).with_max_model_turns(1),
         workspace,
         ApprovalPolicy::Auto,
     );
@@ -7621,13 +7672,219 @@ async fn cancelling_after_input_needed_drops_the_pending_responder() {
     assert!(dropped.load(Ordering::SeqCst));
 }
 
+#[test]
+fn direct_engine_defaults_to_eighty_turns_independent_of_plan_steps() {
+    let direct = EngineConfig::new(20, false).to_execution_policy();
+    let planned = EngineConfig::new(20, true).to_execution_policy();
+    assert_eq!(direct.budgets.max_model_turns, Some(80));
+    assert_eq!(planned.budgets.max_step_attempts, Some(20));
+}
+
+struct WallTimeModel {
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+    first: Option<&'static str>,
+    rate_limited: bool,
+}
+
+#[async_trait]
+impl ModelClient for WallTimeModel {
+    fn stream(
+        &self,
+        _messages: &[Message],
+        _tools: &[ModelToolSchema],
+    ) -> BoxStream<'_, Result<ModelEvent, ModelError>> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.rate_limited {
+            return Box::pin(futures::stream::iter([Err(ModelError::RateLimited {
+                retry_after_ms: Some(5_000),
+            })]));
+        }
+        if call == 0
+            && let Some(first) = self.first
+        {
+            return Box::pin(futures::stream::iter([Ok(ModelEvent::TextDelta {
+                text: first.to_string(),
+            })]));
+        }
+        Box::pin(
+            futures::stream::iter([
+                Ok(ModelEvent::Usage {
+                    usage: Usage {
+                        prompt_tokens: 7,
+                        cached_tokens: 2,
+                        cache_creation_tokens: 1,
+                        total_tokens: 7,
+                        ..Usage::default()
+                    },
+                }),
+                Ok(ModelEvent::TextDelta {
+                    text: "pending".to_string(),
+                }),
+            ])
+            .chain(futures::stream::pending()),
+        )
+    }
+
+    fn model_id(&self) -> &str {
+        "wall-time-test"
+    }
+
+    fn compatibility_text_tool_calls(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn wall_time_cancels_model_backoff_tool_and_child() {
+    let temp = tempfile::tempdir().unwrap();
+    for (planned, first, rate_limited, expected_calls, expected_tokens) in [
+        (true, None, false, 1, 7),
+        (false, None, false, 1, 7),
+        (false, None, true, 1, 0),
+        (
+            false,
+            Some(r#"{"tool":"wait_forever","args":{}}"#),
+            false,
+            1,
+            0,
+        ),
+        (
+            false,
+            Some(r#"{"tool":"task","args":{"prompt":"child"}}"#),
+            false,
+            2,
+            7,
+        ),
+    ] {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(NeverCompletesTool));
+        registry.register(Box::new(rove_tools::delegate::DelegateTool::new()));
+        let mut policy = ExecutionPolicy::from_max_steps_and_plan_flag(80, planned);
+        policy.budgets.max_wall_time_ms = Some(100);
+        let engine = Engine::with_workspace(
+            Box::new(WallTimeModel {
+                calls: calls.clone(),
+                first,
+                rate_limited,
+            }),
+            registry,
+            ContextManager::new("Test agent".to_string()),
+            EngineConfig::new(20, planned).with_execution_policy(policy),
+            Workspace::detect(temp.path()).unwrap(),
+            ApprovalPolicy::Auto,
+        );
+        let started = tokio::time::Instant::now();
+        let events: Vec<_> = engine.ask("answer".to_string(), None).collect().await;
+        assert!(
+            matches!(
+                events.last(),
+                Some(StreamEvent::RunCompleted {
+                    reason: TerminationReason::TimeLimit,
+                    ..
+                })
+            ),
+            "{events:#?}"
+        );
+        assert!(started.elapsed() < Duration::from_millis(250));
+        assert_eq!(calls.load(Ordering::SeqCst), expected_calls);
+        let budget = events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                StreamEvent::ExecutionBudgetUpdated { snapshot, .. } => Some(snapshot),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(budget.consumed.model_turns, expected_calls as u32);
+        assert_eq!(budget.consumed.total_tokens, expected_tokens);
+        assert_eq!(
+            budget.consumed.cache_creation_tokens,
+            u32::from(expected_tokens > 0)
+        );
+        assert!(budget.consumed.wall_time_ms >= 100);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn exhausted_resumed_wall_time_blocks_direct_and_planned_dispatch() {
+    let temp = tempfile::tempdir().unwrap();
+    for planned in [false, true] {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut policy = ExecutionPolicy::from_max_steps_and_plan_flag(20, planned);
+        policy.budgets.max_wall_time_ms = Some(100);
+        let engine = Engine::with_workspace(
+            Box::new(WallTimeModel {
+                calls: calls.clone(),
+                first: None,
+                rate_limited: false,
+            }),
+            ToolRegistry::new(),
+            ContextManager::new("Test agent".to_string()),
+            EngineConfig::new(20, planned).with_execution_policy(policy),
+            Workspace::detect(temp.path()).unwrap(),
+            ApprovalPolicy::Auto,
+        );
+        let session_id = SessionId::new();
+        let job_id = JobId::new();
+        let req = RunRequest {
+            session_id,
+            job_id,
+            run_id: RunId::new(),
+            user_message: "answer".to_string(),
+            content_blocks: vec![],
+            resume_state: Some(TaskState {
+                schema_version: 1,
+                session_id,
+                job_id,
+                run_id: RunId::new(),
+                goal: "answer".to_string(),
+                step: 0,
+                history: vec![],
+                summary: None,
+                checkpoint: None,
+                plan: None,
+                runtime_identity: None,
+                agent_profile: None,
+                step_ledger: Default::default(),
+                execution_lifecycle: rove_foundation::execution::ExecutionLifecycleState {
+                    budget_usage: rove_foundation::execution::ExecutionBudgetUsage {
+                        wall_time_ms: 100,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            }),
+        };
+        let events: Vec<_> = engine
+            .resume_with_cancel(req, None, CancellationToken::new())
+            .collect()
+            .await;
+        assert!(
+            matches!(
+                events.last(),
+                Some(StreamEvent::RunCompleted {
+                    reason: TerminationReason::TimeLimit,
+                    ..
+                })
+            ),
+            "planned={planned}, {events:#?}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+}
+
 #[tokio::test]
-async fn engine_respects_step_limit() {
-    // Model always returns tool calls — should hit step limit
+async fn engine_respects_explicit_model_turn_limit() {
+    // The model emits more tool calls than the explicit turn allowance.
     let responses: Vec<String> = (0..10)
         .map(|_| r#"{"tool": "echo", "args": {"message": "loop"}}"#.to_string())
         .collect();
-    let engine = build_test_engine(responses);
+    let mut policy = ExecutionPolicy::from_max_steps_and_plan_flag(5, false);
+    policy.budgets.max_model_turns = Some(5);
+    let engine = build_test_engine(responses)
+        .with_execution_policy(policy)
+        .unwrap();
     let events = collect_events(&engine, "keep going").await;
 
     let last = events.last().unwrap();

@@ -3367,6 +3367,9 @@
                 "$ref": "#/components/schemas/ExecutionBudgetLimits"
               }
             ]
+          },
+          "segment_baseline": {
+            "$ref": "#/components/schemas/ExecutionBudgetUsage"
           }
         },
         "type": "object"
@@ -3374,6 +3377,21 @@
       "ExecutionBudgetUsage": {
         "description": "Counters consumed by an execution policy.",
         "properties": {
+          "cache_creation_tokens": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cached_tokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "completion_tokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "cost_microunits": {
             "default": 0,
             "format": "int64",
@@ -3419,6 +3437,11 @@
           "planner_turns": {
             "default": 0,
             "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "prompt_tokens": {
+            "format": "int64",
             "minimum": 0,
             "type": "integer"
           },
@@ -9884,6 +9907,15 @@
       },
       "ProductSessionModelConfig": {
         "properties": {
+          "max_model_turns": {
+            "description": "Optional model-round limit independent of plan steps.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "max_steps": {
             "format": "int32",
             "minimum": 0,
@@ -9998,6 +10030,15 @@
           "endpoint": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "max_model_turns": {
+            "description": "Optional model-round limit independent of plan steps.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
               "null"
             ]
           },
@@ -11366,6 +11407,11 @@
       },
       "ProductUsage": {
         "properties": {
+          "cache_creation_tokens": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "cached_tokens": {
             "format": "int32",
             "minimum": 0,
@@ -11398,6 +11444,11 @@
       "ProductUsageDay": {
         "description": "One UTC day's token totals across every product session.\n\nThe same series feeds both the trend chart and the contribution heatmap —\nthey render one aggregation two ways, so the server emits it once.",
         "properties": {
+          "cache_creation_tokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "cached_tokens": {
             "format": "int64",
             "minimum": 0,
@@ -14088,6 +14139,16 @@
                   "prompt_compacted"
                 ],
                 "type": "string"
+              },
+              "usage": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Usage"
+                  }
+                ]
               }
             },
             "required": [
@@ -16150,6 +16211,15 @@
               "null"
             ]
           },
+          "max_model_turns": {
+            "description": "Optional model-round limit independent of plan steps.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "max_steps": {
             "format": "int32",
             "minimum": 0,
@@ -16241,6 +16311,11 @@
       "Usage": {
         "description": "Token usage from a single model call.",
         "properties": {
+          "cache_creation_tokens": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "cached_tokens": {
             "format": "int32",
             "minimum": 0,

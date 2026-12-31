@@ -1,8 +1,7 @@
-use futures::StreamExt;
 use thiserror::Error;
 
 use rove_foundation::types::{Message, PlanStep, Role, TaskPlan, Usage};
-use rove_models::{ModelClient, ModelEvent};
+use rove_models::ModelClient;
 
 pub const DEFAULT_PLANNER_PROMPT: &str = r#"You are the planner for rove.
 Return JSON only:
@@ -26,12 +25,6 @@ pub enum PlannerError {
 
 pub struct Planner {
     prompt: String,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct PlannerDraft {
-    pub plan: TaskPlan,
-    pub usage: Usage,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -73,9 +66,8 @@ impl Planner {
         history: &[Message],
         context: PlannerContext<'_>,
     ) -> Result<TaskPlan, PlannerError> {
-        self.draft_accounted(model, goal, history, context)
+        self.draft_accounted(model, goal, history, context, &mut Usage::default())
             .await
-            .map(|draft| draft.plan)
     }
 
     pub(crate) async fn draft_accounted(
@@ -84,11 +76,8 @@ impl Planner {
         goal: &str,
         history: &[Message],
         context: PlannerContext<'_>,
-    ) -> Result<PlannerDraft, PlannerError> {
-        model
-            .capabilities()
-            .validate_tools(&[])
-            .map_err(|error| PlannerError::Model(error.to_string()))?;
+        usage: &mut Usage,
+    ) -> Result<TaskPlan, PlannerError> {
         let mut messages = vec![Message::system(self.prompt.clone())];
         if let Some(summary) = context.capability_snapshot_summary {
             messages.push(Message::system(format!(
@@ -113,40 +102,17 @@ impl Planner {
         );
         messages.push(Message::user(format!("Goal: {goal}")));
 
-        let mut full_response = String::new();
-        let mut usage = Usage::default();
-        let mut stream = model.stream(&messages, &[]);
-        while let Some(event) = stream.next().await {
-            let event = event.map_err(|err| PlannerError::Model(err.to_string()))?;
-            match event {
-                ModelEvent::TextDelta { text } => full_response.push_str(&text),
-                ModelEvent::Usage { usage: reported } => add_usage(&mut usage, &reported),
-                ModelEvent::Done => break,
-                ModelEvent::ThinkingDelta { .. } | ModelEvent::StopReason { .. } => {}
-                ModelEvent::ToolUseStart { .. }
-                | ModelEvent::ToolUseDelta { .. }
-                | ModelEvent::ToolUseDone { .. } => {
-                    return Err(PlannerError::InvalidJson(
-                        "planner tool calls are forbidden".to_string(),
-                    ));
-                }
-            }
-        }
-
-        Ok(PlannerDraft {
-            plan: parse_plan(&full_response)?,
+        let response = super::planning_response(
+            model,
+            messages,
+            usize::MAX,
+            tokio_util::sync::CancellationToken::new(),
             usage,
-        })
+        )
+        .await
+        .map_err(PlannerError::Model)?;
+        parse_plan(&response)
     }
-}
-
-fn add_usage(total: &mut Usage, usage: &Usage) {
-    total.prompt_tokens = total.prompt_tokens.saturating_add(usage.prompt_tokens);
-    total.completion_tokens = total
-        .completion_tokens
-        .saturating_add(usage.completion_tokens);
-    total.total_tokens = total.total_tokens.saturating_add(usage.total_tokens);
-    total.cached_tokens = total.cached_tokens.saturating_add(usage.cached_tokens);
 }
 
 impl Default for Planner {

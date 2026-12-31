@@ -3,9 +3,11 @@ use tokio_util::sync::CancellationToken;
 
 use serde::{Deserialize, Serialize};
 
+use futures::StreamExt;
+use rove_core::model_turn::{ModelTurnItem, run_model_turn};
 use rove_foundation::prompt_metadata::{message_bytes, stable_hash};
 use rove_foundation::types::{PromptCompactionMode, PromptCompactionState, SessionId};
-use rove_models::{ContentBlock, Message, ModelClient, ModelError, ModelEvent, Role};
+use rove_models::{ContentBlock, Message, ModelClient, ModelError, ModelTurnRequest, Role, Usage};
 use rove_state::task_state::TaskState;
 
 pub const COMPACTION_PROMPT_VERSION: &str = "rove.compaction.v3";
@@ -540,6 +542,7 @@ pub(crate) fn inherits_session_breaker(resume_state: &TaskState, session_id: Ses
 #[derive(Debug, Clone)]
 #[doc(hidden)]
 pub struct CompactionUpdate {
+    pub usage: Usage,
     pub summary: Option<String>,
     pub state: PromptCompactionState,
     /// Typed classification of a failed summary model call, taken from
@@ -603,6 +606,7 @@ pub struct ManualCompactionOutcome {
     pub summary: Option<String>,
     /// Typed failure classification for a degraded attempt.
     pub failure_code: Option<&'static str>,
+    pub usage: Usage,
 }
 
 impl ManualCompactionOutcome {
@@ -618,6 +622,7 @@ impl ManualCompactionOutcome {
             state,
             summary,
             failure_code: None,
+            usage: Usage::default(),
         }
     }
 
@@ -674,7 +679,7 @@ impl CompactionTrigger {
 /// compact" is a benign no-op, while a prefix that cannot be bounded by the
 /// request budget is a refusal the operator has to see. `ManualCompactionOutcome`
 /// exists for the same reason on the manual path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[doc(hidden)]
 pub enum CompactionDecline {
     /// The dropped prefix is empty: there is nothing to summarize.
@@ -688,10 +693,9 @@ pub enum CompactionDecline {
     /// exists to remove, and a prefix whose newest message alone is over the
     /// budget is exactly that case.
     UnboundedRequest,
-    /// The run was cancelled while the probe was in flight. The call was
-    /// interrupted rather than answered, so nothing is charged and nothing is
-    /// recorded.
-    Cancelled,
+    /// Cancellation leaves the breaker and history alone, but usage already
+    /// reported by the provider still counts against the run.
+    Cancelled(Usage),
 }
 
 #[doc(hidden)]
@@ -731,16 +735,16 @@ pub async fn maybe_compact_history(
     // bound exists to stop. A request that cannot be encoded is still the model
     // failure it always was — it falls into the `Err` arm below with the same
     // degraded summary and breaker accounting.
-    let (attempt, pruning) = match compaction_prompt_messages(compacted) {
+    let ((attempt, usage), pruning) = match compaction_prompt_messages(compacted) {
         Ok(request) if request.carries_transcript() => {
             let pruning = request.pruning.clone();
             (
-                generate_summary(model, &request.messages, cancel_token.clone()).await,
+                generate_summary(model, request.messages, cancel_token.clone()).await,
                 pruning,
             )
         }
         Ok(_) => return Err(CompactionDecline::UnboundedRequest),
-        Err(error) => (Err(error), PruningFacts::default()),
+        Err(error) => ((Err(error), Usage::default()), PruningFacts::default()),
     };
 
     match attempt {
@@ -758,6 +762,7 @@ pub async fn maybe_compact_history(
                 flush_notes: flush_notes.clone(),
             });
             Ok(CompactionUpdate {
+                usage,
                 summary: Some(prompt_text),
                 state: PromptCompactionState {
                     mode: PromptCompactionMode::ModelGenerated,
@@ -782,7 +787,7 @@ pub async fn maybe_compact_history(
             // stopped the run — an outage the model never had. No state, no
             // fallback summary, and no event: the caller is already unwinding.
             if cancel_token.is_cancelled() {
-                return Err(CompactionDecline::Cancelled);
+                return Err(CompactionDecline::Cancelled(usage));
             }
             runtime.consecutive_failures = runtime.consecutive_failures.saturating_add(1);
             // The deadline is armed on every failure, including the ones below
@@ -806,6 +811,7 @@ pub async fn maybe_compact_history(
                 flush_notes: flush_notes.clone(),
             });
             Ok(CompactionUpdate {
+                usage,
                 summary: Some(prompt_text),
                 state: PromptCompactionState {
                     mode: PromptCompactionMode::Degraded,
@@ -915,42 +921,43 @@ fn role_label(role: &Role) -> &'static str {
 
 async fn generate_summary(
     model: &dyn ModelClient,
-    prompt_messages: &[Message],
+    messages: Vec<Message>,
     cancel_token: CancellationToken,
-) -> Result<String, ModelError> {
-    let mut stream = model.stream(prompt_messages, &[]);
-    let mut summary = String::new();
-    loop {
-        let item = tokio::select! {
-            biased;
-            _ = cancel_token.cancelled() => {
-                return Err(ModelError::StreamInterrupted("compaction cancelled".to_string()));
+) -> (Result<String, ModelError>, Usage) {
+    let mut request = ModelTurnRequest::new(messages, Vec::new());
+    request.disable_continuation = true;
+    let mut stream = run_model_turn(model, request, cancel_token);
+    while let Some(item) = stream.next().await {
+        match item {
+            ModelTurnItem::Finished(turn) => {
+                let summary = turn.full_response.trim().to_owned();
+                let result = if summary.is_empty() {
+                    Err(ModelError::RequestFailed(
+                        "compaction returned an empty summary".to_string(),
+                    ))
+                } else {
+                    Ok(summary)
+                };
+                return (result, turn.usage);
             }
-            item = futures::StreamExt::next(&mut stream) => item,
-        };
-        let Some(item) = item else {
-            break;
-        };
-        match item? {
-            ModelEvent::TextDelta { text } => summary.push_str(&text),
-            ModelEvent::Done => break,
-            ModelEvent::ThinkingDelta { .. }
-            | ModelEvent::ToolUseStart { .. }
-            | ModelEvent::ToolUseDelta { .. }
-            | ModelEvent::ToolUseDone { .. }
-            | ModelEvent::StopReason { .. }
-            | ModelEvent::Usage { .. } => {}
+            ModelTurnItem::Failed(error, usage) => return (Err(error), usage),
+            ModelTurnItem::Cancelled(turn) => {
+                return (
+                    Err(ModelError::StreamInterrupted(
+                        "compaction cancelled".to_string(),
+                    )),
+                    turn.usage,
+                );
+            }
+            ModelTurnItem::Event(_) | ModelTurnItem::Usage(_) => {}
         }
     }
-
-    let summary = summary.trim().to_string();
-    if summary.is_empty() {
-        Err(ModelError::RequestFailed(
-            "compaction returned an empty summary".to_string(),
-        ))
-    } else {
-        Ok(summary)
-    }
+    (
+        Err(ModelError::StreamInterrupted(
+            "compaction ended without a model outcome".to_string(),
+        )),
+        Usage::default(),
+    )
 }
 
 /// Build one bounded shrink request from the history that was dropped.
@@ -1236,6 +1243,7 @@ fn bounded_transcript_notice(facts: &PruningFacts) -> String {
 mod tests {
     use super::*;
     use futures::stream::BoxStream;
+    use rove_models::ModelEvent;
     use rove_models::{ModelToolSchema, ToolCallRef, fake::FakeModelClient};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1751,7 +1759,7 @@ mod tests {
 
         assert_eq!(
             update.expect_err("a cancelled probe must not produce a compaction fact"),
-            CompactionDecline::Cancelled
+            CompactionDecline::Cancelled(Usage::default())
         );
         assert_eq!(
             runtime.consecutive_failures, 2,

@@ -119,9 +119,7 @@ pub struct RuntimeConfig {
     pub context_soft_limit_tokens: usize,
     pub context_hard_limit_tokens: usize,
     pub context_reserved_tokens: usize,
-    /// Optional multidimensional execution limits. Absent dimensions keep the
-    /// deterministic `max_steps` projection, so an existing config file behaves
-    /// exactly as before.
+    /// Independent run and per-step limits. React resolves its own turn default.
     pub execution: ExecutionConfig,
     /// Runtime-owned Agent selection and bounded procedural context settings.
     pub agent: AgentConfig,
@@ -242,6 +240,14 @@ impl ExecutionConfig {
             &mut budgets.max_model_turns_per_step,
             self.max_model_turns_per_step,
         );
+        if self.max_model_turns_per_step.is_none()
+            && let (Some(global), Some(per_step)) = (
+                budgets.max_model_turns,
+                &mut budgets.max_model_turns_per_step,
+            )
+        {
+            *per_step = (*per_step).min(global);
+        }
         overlay(&mut budgets.max_tool_calls, self.max_tool_calls);
         overlay(
             &mut budgets.max_tool_calls_per_step,
@@ -3847,6 +3853,21 @@ max_total_tokens = 500000
         assert_eq!(resolved.budgets.max_model_turns, Some(30));
         resolved.validate().unwrap();
         clear_config_env();
+    }
+
+    #[test]
+    fn small_global_turn_limit_bounds_only_the_implicit_step_default() {
+        let base = ExecutionPolicy::from_max_steps_and_plan_flag(20, true);
+        let mut config = ExecutionConfig {
+            max_model_turns: Some(3),
+            ..Default::default()
+        };
+        let resolved = config.apply_to(base.clone());
+        resolved.validate().unwrap();
+        assert_eq!(resolved.budgets.max_step_attempts, Some(20));
+        assert_eq!(resolved.budgets.max_model_turns_per_step, Some(3));
+        config.max_model_turns_per_step = Some(4);
+        assert!(config.apply_to(base).validate().is_err());
     }
 
     #[test]
