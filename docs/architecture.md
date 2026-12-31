@@ -108,6 +108,8 @@ The execution shape is "planning on the outside, ReAct on the inside":
 
 One product turn (Web/Desktop): `POST /jobs` carries `product_session_id`; the API resolves the server-held workspace and the exact previous runtime identity, preempts the single active turn, and starts the job through the API supervisor. Messages sent during a run are persisted before delivery: they enter a FIFO and are promoted or withdrawn at safe points; when idle, the earliest pending message is claimed atomically and starts a successor turn. Transcripts read the canonical event projection from each workspace's StateStore.
 
+The Engine binds the cache anchor to the session ID, activated profile hash and sorted tool signature. It passes the digest with each model request, including summary generation. The shared client keeps request-specific state on the call. Native protocols translate the anchor and cache policy into wire fields.
+
 V1 and V2 benchmark runners restore a checkpoint only when its run, session and job match the cancelled segment. A failed restore ends the case with the first segment's evidence so completed tools cannot run again.
 
 Both runners follow the resume link in each run identity header or legacy link record. They deduplicate by run ID and sequence and derive totals from cumulative snapshots and observed tail events. Each predecessor contributes through its recorded cutoff, so a torn write beyond that point cannot invalidate the aggregate. Missing segments, gaps in the selected sequence range and inherited usage without a predecessor set `incomplete_segment_chain`. Each raw trace and report remains available.

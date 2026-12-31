@@ -499,11 +499,21 @@ impl AgentKernelHost for SubagentKernelHost {
     ) -> BoxStream<'a, KernelModelTurnItem<Self::Event>> {
         let model = Arc::clone(&self.model);
         let schemas = self.tool_schemas.clone();
+        let anchor = self.approval.session_id.map(|session| {
+            let profile = self
+                .agent_profile
+                .as_ref()
+                .map_or("", |profile| profile.profile_hash.as_str());
+            let signature = rove_foundation::prompt_metadata::stable_hash(
+                &serde_json::to_string(&schemas).unwrap_or_default(),
+            );
+            rove_foundation::prompt_metadata::session_cache_anchor(session, profile, &signature)
+        });
         self.accounting.model_turns = self.accounting.model_turns.saturating_add(1);
         Box::pin(stream! {
             let mut inner = run_model_turn(
                 model.as_ref(),
-                rove_models::ModelTurnRequest::new(messages, schemas),
+                rove_models::ModelTurnRequest::new(messages, schemas).with_cache_anchor(anchor),
                 cancel_token,
                 CancellationToken::new(),
                 rove_foundation::types::RunMode::Normal,

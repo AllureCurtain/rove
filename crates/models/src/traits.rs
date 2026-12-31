@@ -157,6 +157,19 @@ pub struct ModelTurnRequest {
 }
 
 impl ModelTurnRequest {
+    pub fn with_cache_anchor(mut self, anchor: Option<String>) -> Self {
+        self.system_blocks = self
+            .messages
+            .iter()
+            .take_while(|message| message.role == crate::Role::System)
+            .filter(|message| !message.content.trim().is_empty())
+            .map(|message| crate::ContentBlock::text(&message.content))
+            .collect();
+        self.session_affinity.clone_from(&anchor);
+        self.cache_key_anchor = anchor;
+        self
+    }
+
     pub fn new(messages: Vec<Message>, tools: Vec<ModelToolSchema>) -> Self {
         Self {
             messages,

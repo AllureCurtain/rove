@@ -614,6 +614,7 @@ mod tests {
         let messages = crate::protocol::recovery_shaped_conversation();
         let request = OpenAiCompletionsProtocol::new()
             .build_request(&WireRequestInput {
+                turn: None,
                 model: "gpt-test",
                 messages: &messages,
                 tools: &[],
@@ -692,6 +693,7 @@ mod tests {
         };
         let request = protocol
             .build_request(&WireRequestInput {
+                turn: None,
                 model: "gpt-test",
                 messages: &messages,
                 tools: &tools,
@@ -753,6 +755,7 @@ mod tests {
         let legacy_body = legacy.build_request_body(&messages, &tools);
         let migrated_body = OpenAiCompletionsProtocol::new()
             .build_request(&WireRequestInput {
+                turn: None,
                 model: "gpt-test",
                 messages: &messages,
                 tools: &tools,
@@ -1155,6 +1158,7 @@ mod tests {
         let protocol = OpenAiCompletionsProtocol::new();
         let request = protocol
             .build_request(&WireRequestInput {
+                turn: None,
                 messages: &[Message::user("think")],
                 tools: &[],
                 model: "deepseek-flash",
@@ -1170,6 +1174,7 @@ mod tests {
         let protocol = OpenAiCompletionsProtocol::new();
         let error = protocol
             .build_request(&WireRequestInput {
+                turn: None,
                 messages: &[Message::user("think")],
                 tools: &[],
                 model: "deepseek-flash",

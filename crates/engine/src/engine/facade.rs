@@ -566,6 +566,15 @@ impl Engine {
             self.compaction_failure_threshold,
         );
         runtime.adopt_persisted_breaker(&persisted);
+        if let Some(profile) = state.agent_profile.as_ref() {
+            let tools = descriptors_for_agent(&self.registry, profile);
+            runtime.cache_key_anchor =
+                Some(rove_foundation::prompt_metadata::session_cache_anchor(
+                    state.session_id,
+                    &profile.profile_hash,
+                    &rove_foundation::prompt_metadata::tool_signature(&tools),
+                ));
+        }
 
         // Nothing was appended since the last compaction, so the only thing left
         // to summarise is the summary itself. Re-summarising it would spend a
@@ -1469,6 +1478,10 @@ impl Engine {
                 {
                     compaction.adopt_persisted_breaker(&checkpoint.compaction);
                 }
+                compaction.cache_key_anchor = Some(rove_foundation::prompt_metadata::session_cache_anchor(
+                    session_id, &resolved_agent.profile.profile_hash,
+                    &rove_foundation::prompt_metadata::tool_signature(&run_descriptors),
+                ));
                 let loop_context = LoopContext {
                     model: self.model.as_ref(),
                     model_shared: Some(Arc::clone(&self.model)),
