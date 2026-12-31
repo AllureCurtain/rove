@@ -240,6 +240,9 @@ pub(crate) async fn run_benchmark_task_with_evidence(
     }
     let mut check_results = Vec::new();
     let mut failures = Vec::new();
+    if task.cancel_resume_after_turns.is_some() && !resumed {
+        failures.push("cancel-resume checkpoint could not be restored".into());
+    }
 
     // Capability-oracle mode runs a real (non-scripted) model. The exact
     // content/count assertions below encode the scripted transcript and cannot
@@ -393,19 +396,18 @@ async fn run_task_with_cancel_resume(
     BenchmarkArtifacts,
     bool,
 )> {
-    let all_turns: Vec<FakeTurn> = task.turns.iter().cloned().map(Into::into).collect();
+    let mut turns_1: Vec<FakeTurn> = task.turns.iter().cloned().map(Into::into).collect();
     let mut split_at = cancel_after_turns
         .max(1)
-        .min(all_turns.len().saturating_sub(1));
+        .min(turns_1.len().saturating_sub(1));
     while split_at > 1 {
-        if matches!(all_turns[split_at - 1], FakeTurn::Text(_)) {
+        if matches!(turns_1[split_at - 1], FakeTurn::Text(_)) {
             split_at -= 1;
         } else {
             break;
         }
     }
-    let turns_1: Vec<FakeTurn> = all_turns.iter().take(split_at).cloned().collect();
-    let turns_2: Vec<FakeTurn> = all_turns.iter().skip(split_at).cloned().collect();
+    let turns_2 = turns_1.split_off(split_at);
 
     let cancel_token = CancellationToken::new();
     let state_store = StateStore::new(state_dir);
@@ -471,38 +473,19 @@ async fn run_task_with_cancel_resume(
     rec1.finalize(&state_store, workspace, engine1.model_id(), &run_dir_1)
         .await?;
 
-    let saved = match state_store.load_task_state(run_id_1).await {
-        Ok(state) => state,
-        Err(err) => {
-            tracing::warn!("cancel-resume checkpoint load failed: {err}; falling back");
-            let run = state_store.start_run(session_id, job_id, RunId::new())?;
-            let artifacts = artifacts_for_run(&run);
-            let engine = benchmark_engine(workspace, all_turns, max_steps, options)?;
-            let (reason, output, steps, tool_calls, tool_failures) =
-                Box::pin(run_engine_collect_output(
-                    &engine,
-                    &state_store,
-                    run,
-                    task.message.clone(),
-                    None,
-                    CancellationToken::new(),
-                ))
-                .await;
-            return Ok((
-                reason,
-                output,
-                steps,
-                tool_calls,
-                tool_failures,
-                artifacts,
-                false,
-            ));
-        }
+    let Some((run2, saved)) = start_resumed_run(&state_store, &run1).await? else {
+        // The first segment can already have mutated the workspace. Keep
+        // its evidence for aggregation and stop before building a new engine.
+        return Ok((
+            TerminationReason::Error,
+            None,
+            llm_count,
+            0,
+            0,
+            artifacts_for_run(&run1),
+            false,
+        ));
     };
-
-    let run_id_2 = RunId::new();
-    let run2 =
-        state_store.start_run_with_resume_link(session_id, job_id, run_id_2, Some(run_id_1))?;
     let run_dir_2 = run2.run_dir.clone();
     let engine2 = benchmark_engine(workspace, turns_2, max_steps, options)?;
     let saved_for_recorder = saved.clone();
@@ -566,6 +549,32 @@ async fn run_task_with_cancel_resume(
         artifacts_for_run_dir(&run_dir_2),
         true,
     ))
+}
+
+async fn start_resumed_run(
+    store: &StateStore,
+    previous: &RunHandle,
+) -> std::io::Result<Option<(RunHandle, TaskState)>> {
+    let saved = match store.load_task_state(previous.run_id).await {
+        Ok(state) if state.session_id == previous.session_id && state.job_id == previous.job_id => {
+            state
+        }
+        Ok(_) => {
+            tracing::warn!("cancel-resume checkpoint identity mismatch");
+            return Ok(None);
+        }
+        Err(error) => {
+            tracing::warn!(kind = ?error.kind(), "cancel-resume checkpoint load failed");
+            return Ok(None);
+        }
+    };
+    let next = store.start_run_with_resume_link(
+        previous.session_id,
+        previous.job_id,
+        RunId::new(),
+        Some(previous.run_id),
+    )?;
+    Ok(Some((next, saved)))
 }
 
 fn benchmark_engine(
@@ -743,7 +752,6 @@ pub(crate) async fn merge_run_reports(
         .parent()
         .ok_or_else(|| std::io::Error::other("missing runs directory"))?;
     let mut seen_runs = HashSet::new();
-    let mut seen_events = HashSet::new();
     let mut segments = Vec::new();
     let mut run_id = last_report.run_id;
     let mut through_seq = u64::MAX;
@@ -754,7 +762,7 @@ pub(crate) async fn merge_run_reports(
             incomplete = true;
             break;
         }
-        let contents = match tokio::fs::read_to_string(directory.join("trace.jsonl")).await {
+        let contents = match tokio::fs::read(directory.join("trace.jsonl")).await {
             Ok(contents) => contents,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 incomplete = true;
@@ -764,15 +772,24 @@ pub(crate) async fn merge_run_reports(
         };
         let mut events = Vec::new();
         let mut predecessor = None;
+        // History and links share the per-run sequence space. The optional
+        // identity header occupies zero and never counts towards the cutoff.
+        let mut seen_sequences = HashSet::new();
         let mut last_seq = 0;
-        for line in contents.lines().filter(|line| !line.trim().is_empty()) {
-            let line: TraceLine = match serde_json::from_str(line) {
+        for bytes in contents.split(|byte| *byte == b'\n') {
+            if bytes.trim_ascii().is_empty() {
+                continue;
+            }
+            let line: TraceLine = match serde_json::from_slice(bytes) {
                 Ok(line) => line,
                 Err(_) => {
                     incomplete = true;
                     continue;
                 }
             };
+            if line.seq > through_seq {
+                continue;
+            }
             if let TraceEntry::Meta(RunMeta::RunIdentity {
                 session_id,
                 job_id,
@@ -786,7 +803,11 @@ pub(crate) async fn merge_run_reports(
                 incomplete = true;
                 break 'chain;
             }
-            if line.seq > through_seq || !seen_events.insert((run_id, line.seq)) {
+            if line.seq == 0 && !matches!(line.event, TraceEntry::Meta(_)) {
+                incomplete = true;
+                continue;
+            }
+            if line.seq != 0 && !seen_sequences.insert(line.seq) {
                 continue;
             }
             last_seq = last_seq.max(line.seq);
@@ -814,7 +835,13 @@ pub(crate) async fn merge_run_reports(
                 }
                 TraceEntry::History(_) | TraceEntry::Meta(_) => {}
             }
+            // A predecessor may have a torn or even non-UTF-8 tail after
+            // the last durable record selected by the successor.
+            if seen_sequences.len() as u64 == through_seq {
+                break;
+            }
         }
+        incomplete |= seen_sequences.len() as u64 != last_seq;
         incomplete |= (through_seq != u64::MAX && last_seq < through_seq) || events.is_empty();
         events.sort_unstable_by_key(|(seq, _)| *seq);
         segments.push((directory, events));
@@ -867,13 +894,14 @@ pub(crate) async fn merge_run_reports(
                 // are added until another cumulative snapshot supersedes them.
                 let baseline = snapshot.segment_baseline.as_ref();
                 let current = &snapshot.consumed;
-                let had_prior_usage = budget.model_turns > 0
-                    || budget.tool_calls > 0
-                    || budget.total_tokens > 0
-                    || budget.wall_time_ms > 0
-                    || budget.cost_microunits > 0;
-                incomplete |= is_successor && baseline.is_none() && had_prior_usage;
                 let empty = ExecutionBudgetUsage::default();
+                if is_successor {
+                    incomplete |= baseline.is_none() && budget != empty;
+                } else {
+                    // A nonempty baseline at the apparent root proves that
+                    // an earlier segment is missing, even in a multi-hop chain.
+                    incomplete |= baseline.is_some_and(|prior| prior != &empty);
+                }
                 let baseline = baseline.unwrap_or(if is_successor { &budget } else { &empty });
                 segment.reconcile_segment(current, baseline);
             }
@@ -980,6 +1008,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn missing_or_foreign_checkpoint_never_starts_a_replacement_run() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = StateStore::new(temp.path());
+        store.index.initialize().unwrap();
+        let previous = store
+            .start_run(SessionId::new(), JobId::new(), RunId::new())
+            .unwrap();
+        assert!(
+            start_resumed_run(&store, &previous)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let foreign = build_resume_state(
+            previous.session_id,
+            JobId::new(),
+            previous.run_id,
+            &BenchmarkResumeState::default(),
+        );
+        store.write_task_state(&foreign).await.unwrap();
+        assert!(
+            start_resumed_run(&store, &previous)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            std::fs::read_dir(previous.run_dir.parent().unwrap())
+                .unwrap()
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_sequence_or_unlinked_inherited_usage_marks_evidence_incomplete() {
+        let temp = tempfile::tempdir().unwrap();
+        let report = RunReport::new(
+            SessionId::new(),
+            JobId::new(),
+            RunId::new(),
+            temp.path().to_path_buf(),
+            WorkspaceKind::Folder,
+            "fake".into(),
+            TerminationReason::Final,
+        );
+        std::fs::write(
+            temp.path().join("report.json"),
+            serde_json::to_vec(&report).unwrap(),
+        )
+        .unwrap();
+        let prior = ExecutionBudgetUsage {
+            model_turns: 1,
+            ..Default::default()
+        };
+        for (seq, baseline) in [(2, ExecutionBudgetUsage::default()), (1, prior)] {
+            let current = ExecutionBudgetUsage {
+                model_turns: baseline.model_turns + 1,
+                ..Default::default()
+            };
+            let trace = trace_line(seq, budget_event(current, baseline));
+            std::fs::write(temp.path().join("trace.jsonl"), trace).unwrap();
+            let merged = merge_run_reports(temp.path(), false)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(merged.incomplete, "sequence {seq}");
+            assert_eq!(
+                merged.report.execution_lifecycle.budget_usage.model_turns,
+                1
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn resumes_three_segments_at_their_cutoffs_without_rewriting_evidence() {
         let temp = tempfile::tempdir().unwrap();
         let session = SessionId::new();
@@ -1008,6 +1111,16 @@ mod tests {
                     TraceEntry::Link(TraceLink::ResumedFrom {
                         from_run,
                         through_seq: 4,
+                    }),
+                ));
+            } else {
+                lines.push(trace_line(
+                    1,
+                    TraceEntry::Ui(StreamEvent::RunStarted {
+                        run_id: run,
+                        job_id: job,
+                        user_message: "start".into(),
+                        content_blocks: Vec::new(),
                     }),
                 ));
             }
@@ -1086,7 +1199,11 @@ mod tests {
             }
             baseline = consumed;
             predecessor = Some(run);
-            let trace = lines.join("\n");
+            let mut trace = lines.join("\n").into_bytes();
+            if segment < 3 {
+                // A crash can split a UTF-8 code point beyond the resume cutoff.
+                trace.extend_from_slice(b"\n{\"ts\":\"\xe4");
+            }
             std::fs::write(dir.join("report.json"), &report_bytes).unwrap();
             std::fs::write(dir.join("trace.jsonl"), &trace).unwrap();
             original_evidence.push((dir, report_bytes, trace));
@@ -1119,10 +1236,7 @@ mod tests {
         assert_eq!(usage.cost_microunits, 15);
         for (dir, report, trace) in &original_evidence {
             assert_eq!(&std::fs::read(dir.join("report.json")).unwrap(), report);
-            assert_eq!(
-                &std::fs::read_to_string(dir.join("trace.jsonl")).unwrap(),
-                trace
-            );
+            assert_eq!(&std::fs::read(dir.join("trace.jsonl")).unwrap(), trace);
         }
         std::fs::remove_file(original_evidence[0].0.join("trace.jsonl")).unwrap();
         let partial = merge_run_reports(last_dir, true).await.unwrap().unwrap();

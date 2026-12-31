@@ -320,7 +320,9 @@ For restart recovery, run `restart-prepare`, kill and restart the API process, t
 
 On macOS, run the architecture guard with `TMPDIR=/private/tmp cargo test -p rove-integration-tests --test it workspace_architecture::`. The architecture module is registered in the `it` target, together with `event_contract`, `history_resume`, `recovery` and `bench`. The `agent_react_strategy` fixture checks that a 20-step operator cap leaves a default React run with 80 turns.
 
-Run the `delegated_budget_contract` target in `rove-engine` for trace-write fault injection on direct writes, child tools and hooks. The `wall_time` integration tests exercise pending model streams, retry sleeps, tools and children, including an already exhausted resume. Run the `rove-models` tests for the Anthropic tool batch and cache accounting fixtures, and the `rove-bench` tests for three linked segments, duplicate events and missing evidence. The V1 and V2 integration cases exercise cancellation followed by checkpoint restoration with Fake.
+Run the `delegated_budget_contract` target in `rove-engine` for trace-write fault injection on direct writes, child tools and hooks. The `wall_time` integration tests exercise pending model streams, retry sleeps, tools and children, including an already exhausted resume. Run the `rove-models` tests for the Anthropic tool batch and cache accounting fixtures.
+
+`TMPDIR=/private/tmp cargo test -p rove-bench --lib runner::tests` covers three linked segments, duplicate records, torn writes after a cutoff, missing sequences, unlinked usage and failed checkpoint loads. The V1 and V2 integration cases exercise cancellation followed by checkpoint restoration with Fake.
 
 ## Command hook regression
 
