@@ -932,6 +932,7 @@ mod tests {
             history: Vec::new(),
             summary: Some("summary".to_string()),
             checkpoint: Some(PromptCheckpoint {
+                observed_files: Vec::new(),
                 summary: Some("summary".to_string()),
                 preserved_tail: Vec::new(),
                 session: None,
@@ -943,6 +944,7 @@ mod tests {
                 token_estimate: 12_345,
                 compacted_history_messages: 24,
                 compaction: PromptCompactionState {
+                    retained_history_messages: None,
                     mode: PromptCompactionMode::ModelGenerated,
                     auto_triggered: true,
                     degraded: false,

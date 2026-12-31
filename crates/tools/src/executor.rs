@@ -95,15 +95,19 @@ impl<'a> Executor<'a> {
         } else {
             None
         };
+        let facts = std::sync::Arc::new(crate::file_reads::CallFacts::default());
+        let invocation = ctx.clone().with_extension(facts.clone());
         let mut output = rove_foundation::user_input::scope(
             call_id,
             input_events,
-            self.registry.execute(name, args.clone(), ctx),
+            self.registry.execute(name, args.clone(), &invocation),
         )
         .await?;
         drop(write_guard);
         retain_eligible_output(ctx, name, &mut output).await;
-        let metadata = completion_metadata(&schema, &output.mutations, output.outcome());
+        let mut metadata = completion_metadata(&schema, &output.mutations, output.outcome());
+        metadata.observed_files =
+            std::mem::take(&mut *facts.0.lock().expect("invocation observations"));
 
         // Step 6: result wrapping
         let result = ToolResult {
@@ -135,7 +139,7 @@ async fn retain_eligible_output(
 ) {
     if !matches!(
         name,
-        "read_file" | "search_code" | "list_directory" | "glob_paths"
+        "read_file" | "search_code" | "list_directory" | "glob_paths" | "run_shell"
     ) || output.content.is_empty()
     {
         return;
@@ -179,6 +183,26 @@ async fn retain_eligible_output(
     else {
         return;
     };
+    if name == "run_shell"
+        && output.content.len() > 16 * 1024
+        && let Ok(mut receipt) = serde_json::from_str::<serde_json::Value>(&output.content)
+    {
+        for key in ["stdout", "stderr"] {
+            if let Some(value) = receipt[key].as_str()
+                && value.len() > 8192
+            {
+                receipt[key] = format!(
+                    "{} … {}",
+                    &value[..value.floor_char_boundary(4096)],
+                    &value[value.ceil_char_boundary(value.len() - 4096)..]
+                )
+                .into();
+                receipt[format!("{key}_truncated")] = true.into();
+            }
+        }
+        receipt["artifact_id"] = artifact.artifact_id.to_string().into();
+        output.content = receipt.to_string();
+    }
     let mut envelope = output
         .envelope
         .take()
@@ -239,6 +263,7 @@ fn completion_metadata(
 ) -> ToolExecutionMetadata {
     ToolExecutionMetadata {
         status: outcome.to_execution_status(),
+        observed_files: Vec::new(),
         error_code: (outcome != ToolResultOutcome::Success).then(|| match outcome {
             ToolResultOutcome::Partial => "tool_partial_result".to_string(),
             ToolResultOutcome::Rejected => "tool_rejected".to_string(),
@@ -302,6 +327,7 @@ mod tests {
                 parameters: serde_json::json!({"type": "object"}),
                 destructive: false,
                 parallel_safe: true,
+                interactive: false,
                 capability_id: Some("workspace.fs.read".to_string()),
                 capability: None,
             }
@@ -333,6 +359,7 @@ mod tests {
                 }),
                 destructive: true,
                 parallel_safe: false,
+                interactive: false,
                 capability_id: None,
                 capability: None,
             }
@@ -356,6 +383,7 @@ mod tests {
                 parameters: serde_json::json!({"type": "object"}),
                 destructive: true,
                 parallel_safe: false,
+                interactive: false,
                 capability_id: None,
                 capability: None,
             }

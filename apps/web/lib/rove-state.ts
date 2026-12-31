@@ -1407,6 +1407,20 @@ function applyStreamEvent(
           `${event.server_config_id}: +${event.added.length} -${event.removed.length} ~${event.changed.length}`,
         ),
       };
+    case "tool_call_skipped": {
+      const timelineId = toolTimelineEntityId(state, event.call_id);
+      return {
+        ...next,
+        tools: upsertTool(state.tools, {
+          id: event.call_id, timelineId, name: event.name,
+          status: "error", details: event.reason,
+        }),
+        timeline: bindTimelineEntry(state.timeline, canonicalTimelineEntry(
+          "tool", timelineId, state.activeRunId, state.activeRunOrdinal, seq, event.call_id,
+        )),
+        trace: prependTrace(state.trace, event.type, event.reason),
+      };
+    }
     case "tool_call_failed": {
       const timelineId = toolTimelineEntityId(state, event.call_id);
       return {
@@ -2333,6 +2347,13 @@ function reduceSubagentEvent(
           protocolMetadata: inner.result.envelope?.protocol_metadata,
           artifacts: inner.result.envelope?.artifacts,
           outcome: inner.result.envelope?.outcome,
+        }),
+      };
+    case "tool_call_skipped":
+      return {
+        ...counted,
+        tools: upsertTool(counted.tools, {
+          id: inner.call_id, name: inner.name, status: "error", details: inner.reason,
         }),
       };
     case "tool_call_failed":

@@ -18,6 +18,7 @@ pub mod collaboration;
 pub mod delegate;
 pub mod echo;
 pub mod executor;
+pub mod file_reads;
 pub mod fs;
 pub mod history;
 pub mod hooks;

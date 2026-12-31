@@ -41,21 +41,23 @@ impl Tool for EditFileTool {
     fn schema(&self) -> ToolDescriptor {
         ToolDescriptor {
             name: "edit_file".to_string(),
-            description: "Replace one exact, uniquely observed text occurrence in a workspace file. observation_id and version must come from an explicit offset/limit read_file result for this same path; artifact hashes and search/list observations are invalid. The observation and version must still match.".to_string(),
+            description: "Replace exact text after read_file on the same path. For partial reads use explicit offset/limit read_file; search/list observations are invalid. Use replace_all only when all matches have been read. Legacy observation_id/version are optional together.".into(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "minLength": 1, "maxLength": 4096 },
+                    "replace_all": {"type": "boolean"},
                     "old_text": { "type": "string", "minLength": 1, "maxLength": 262144 },
                     "new_text": { "type": "string", "maxLength": 1048576 },
                     "observation_id": { "type": "string", "minLength": 1, "maxLength": 256 },
                     "version": { "type": "string", "minLength": 1, "maxLength": 128 }
                 },
-                "required": ["path", "old_text", "new_text", "observation_id", "version"],
+                "required": ["path", "old_text", "new_text"],
                 "additionalProperties": false
             }),
             destructive: true,
             parallel_safe: false,
+            interactive: false,
             capability_id: Some("workspace.fs.edit_exact".to_string()),
             capability: None,
         }
@@ -66,8 +68,6 @@ impl Tool for EditFileTool {
         let normalized_path = normalize_tool_path(path)?;
         let old_text = required_string(&args, "old_text")?;
         let new_text = required_string(&args, "new_text")?;
-        let observation_id = required_string(&args, "observation_id")?;
-        let version = required_string(&args, "version")?;
         let services = writable_services(ctx)?;
         let current = services
             .environment
@@ -75,50 +75,85 @@ impl Tool for EditFileTool {
             .read_versioned(path, MAX_VERSIONED_FILE_BYTES)
             .await
             .map_err(map_environment_error)?;
-        let observed =
-            require_file_observation(services, path, observation_id, version, &current).await?;
-        let observed_payload = services
-            .environment
-            .observations()
-            .payload(&observed.id)
-            .await
-            .ok_or_else(|| ToolError::InvalidInput {
-                reason: "observation payload is unavailable".to_string(),
-            })?;
-        if !String::from_utf8_lossy(&observed_payload).contains(old_text) {
-            return Err(ToolError::InvalidInput {
-                reason: "old_text was not present in the observed range".to_string(),
-            });
-        }
+        let version = current.version.clone();
+        let legacy = args.get("observation_id").is_some() || args.get("version").is_some();
+        let explicit = if legacy {
+            let observed = require_file_observation(
+                services,
+                path,
+                required_string(&args, "observation_id")?,
+                required_string(&args, "version")?,
+                &current,
+            )
+            .await?;
+            Some(observed.start..observed.end)
+        } else {
+            None
+        };
+        let mut ranges = match ctx.extension::<crate::file_reads::FileReadState>() {
+            Some(state) => state.ranges(&normalized_path, &version)?,
+            None => explicit.clone().into_iter().collect(),
+        };
         let before = String::from_utf8(current.bytes).map_err(|_| ToolError::InvalidInput {
             reason: "edit_file requires a UTF-8 file".to_string(),
         })?;
-        // The uniqueness requirement is what makes an exact edit safe; the
-        // decision itself is a pure function, unit-tested in `rove-tools-text`.
-        let after =
-            rove_tools_text::replace_once(&before, old_text, new_text).ok_or_else(|| {
-                let occurrences = before.match_indices(old_text).count();
-                ToolError::InvalidInput {
-                    reason: format!(
-                        "old_text must occur exactly once in the current file; found {occurrences}"
-                    ),
-                }
-            })?;
-        if after.len() > MAX_VERSIONED_FILE_BYTES {
+        let replace_all = args
+            .get("replace_all")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if old_text.is_empty() {
             return Err(ToolError::InvalidInput {
-                reason: "edited file exceeds the versioned file limit".to_string(),
+                reason: "old_text must not be empty".into(),
             });
         }
+        let occurrences = before.matches(old_text).count();
+        if occurrences == 0 || (!replace_all && occurrences != 1) {
+            return Err(ToolError::InvalidInput {
+                reason: format!(
+                    "old_text must occur exactly once in the current file; found {occurrences}"
+                ),
+            });
+        }
+        if before
+            .len()
+            .saturating_sub(occurrences * old_text.len())
+            .saturating_add(occurrences.saturating_mul(new_text.len()))
+            > MAX_VERSIONED_FILE_BYTES
+        {
+            return Err(ToolError::InvalidInput {
+                reason: "edited file exceeds the versioned file limit".into(),
+            });
+        }
+        for (i, (start, _)) in before.match_indices(old_text).enumerate() {
+            if explicit
+                .as_ref()
+                .is_some_and(|r| start < r.start || start + old_text.len() > r.end)
+            {
+                return Err(ToolError::InvalidInput {
+                    reason: "old_text was not present in the observed range".into(),
+                });
+            }
+            let pos = start - i * old_text.len() + i * new_text.len();
+            crate::file_reads::translate(&mut ranges, pos..pos + old_text.len(), new_text.len())?;
+        }
+        let after = before.replace(old_text, new_text);
         services
             .environment
             .filesystem()
             .write_utf8(path, &after)
             .await
             .map_err(map_environment_error)?;
+        crate::file_reads::publish(
+            ctx,
+            &normalized_path,
+            &version_bytes(after.as_bytes()),
+            after.len(),
+            ranges,
+        );
         Ok(ToolOutput {
             content: serde_json::json!({
                 "path": normalized_path,
-                "replacements": 1,
+                "replacements": occurrences,
                 "previous_version": version,
                 "version": version_bytes(after.as_bytes())
             })
@@ -160,11 +195,12 @@ impl Tool for DeletePathTool {
                     "version": { "type": "string", "minLength": 1, "maxLength": 128 },
                     "recursive": { "type": "boolean", "default": false }
                 },
-                "required": ["path", "observation_id", "version"],
+                "required": ["path"],
                 "additionalProperties": false
             }),
             destructive: true,
             parallel_safe: false,
+            interactive: false,
             capability_id: Some("workspace.fs.delete_observed".to_string()),
             capability: None,
         }
@@ -172,8 +208,6 @@ impl Tool for DeletePathTool {
 
     async fn execute(&self, args: Value, ctx: &ToolContext<'_>) -> Result<ToolOutput, ToolError> {
         let path = required_string(&args, "path")?;
-        let observation_id = required_string(&args, "observation_id")?;
-        let version = required_string(&args, "version")?;
         let recursive = args
             .get("recursive")
             .and_then(Value::as_bool)
@@ -198,12 +232,30 @@ impl Tool for DeletePathTool {
                     .read_versioned(path, MAX_VERSIONED_FILE_BYTES)
                     .await
                     .map_err(map_environment_error)?;
-                require_file_observation(services, path, observation_id, version, &current).await?;
+                let reads = ctx.extension::<crate::file_reads::FileReadState>();
+                if let Some(state) = reads {
+                    state.ranges(&normalized, &current.version)?;
+                }
+                if reads.is_none()
+                    || args.get("observation_id").is_some()
+                    || args.get("version").is_some()
+                {
+                    require_file_observation(
+                        services,
+                        path,
+                        required_string(&args, "observation_id")?,
+                        required_string(&args, "version")?,
+                        &current,
+                    )
+                    .await?;
+                }
                 String::from_utf8(current.bytes)
                     .ok()
                     .map(|before| localized_diff(path, &before, ""))
             }
             WorkspaceEntryKind::Directory => {
+                let observation_id = required_string(&args, "observation_id")?;
+                let version = required_string(&args, "version")?;
                 let (current_entries, current_version) =
                     directory_entries_and_version(services, path, true, false, false).await?;
                 let observation = services
@@ -274,6 +326,7 @@ impl Tool for MovePathTool {
             }),
             destructive: true,
             parallel_safe: false,
+            interactive: false,
             capability_id: Some("workspace.fs.move_observed".to_string()),
             capability: None,
         }
@@ -316,6 +369,9 @@ impl Tool for MovePathTool {
                     .read_versioned(from, MAX_VERSIONED_FILE_BYTES)
                     .await
                     .map_err(map_environment_error)?;
+                if let Some(reads) = ctx.extension::<crate::file_reads::FileReadState>() {
+                    reads.ranges(&normalized_from, &current.version)?;
+                }
                 require_file_observation(services, from, observation_id, version, &current).await?;
             }
             WorkspaceEntryKind::Directory => {
@@ -420,6 +476,7 @@ impl Tool for ListDirectoryTool {
             parameters: discovery_schema(false),
             destructive: false,
             parallel_safe: true,
+            interactive: false,
             capability_id: Some("workspace.fs.list".to_string()),
             capability: None,
         }
@@ -496,6 +553,7 @@ impl Tool for GlobPathsTool {
             parameters: discovery_schema(true),
             destructive: false,
             parallel_safe: true,
+            interactive: false,
             capability_id: Some("workspace.search.glob".to_string()),
             capability: None,
         }
@@ -586,6 +644,7 @@ impl Tool for WorkspaceCheckpointTool {
             }),
             destructive: false,
             parallel_safe: false,
+            interactive: false,
             capability_id: Some("workspace.checkpoint.create".to_string()),
             capability: None,
         }
@@ -680,6 +739,7 @@ impl Tool for WorkspaceDiffTool {
             parameters: checkpoint_selection_schema(64),
             destructive: false,
             parallel_safe: false,
+            interactive: false,
             capability_id: Some("workspace.checkpoint.diff".to_string()),
             capability: None,
         }
@@ -756,6 +816,7 @@ impl Tool for WorkspaceRewindTool {
             parameters: checkpoint_selection_schema(MAX_REWIND_FILES),
             destructive: true,
             parallel_safe: false,
+            interactive: false,
             capability_id: Some("workspace.checkpoint.rewind".to_string()),
             capability: None,
         }

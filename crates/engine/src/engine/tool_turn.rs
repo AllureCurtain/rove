@@ -14,7 +14,9 @@ use rove_agents::instructions::normalize_workspace_target;
 use rove_core::ToolError;
 use rove_core::ToolRegistry;
 use rove_foundation::environment::ExecutionEnvironment;
-use rove_foundation::events::{CommandHookInvocation, CommandHookPhase, StreamEvent};
+use rove_foundation::events::{
+    CommandHookInvocation, CommandHookPhase, StreamEvent, ToolSkipStatus,
+};
 use rove_foundation::root::Workspace;
 use rove_foundation::types::{
     ApprovalDecision, ApprovalPolicy, CallId, Message, PendingToolApproval, ToolApprovalProvider,
@@ -59,7 +61,7 @@ impl ToolAction {
         }
     }
 
-    fn into_calls(self) -> Vec<ToolCallAction> {
+    pub(crate) fn into_calls(self) -> Vec<ToolCallAction> {
         match self {
             Self::Call(call) => vec![call],
             Self::Batch(calls) => calls,
@@ -134,6 +136,29 @@ fn push_target_path(paths: &mut Vec<String>, raw: &str) {
 /// Close a model-requested tool call without dispatching it. This preserves
 /// provider tool-call/result correlation and durable session integrity while a
 /// Runtime-owned precondition is installed for the next model turn.
+pub(crate) fn skip_call(
+    call: ToolCallAction,
+    reason: String,
+    status: ToolSkipStatus,
+) -> (StreamEvent, ToolExecutionRecord) {
+    let event = StreamEvent::ToolCallSkipped {
+        call_id: call.call_id,
+        name: call.name.clone(),
+        tool_use_id: call.tool_use_id.clone(),
+        reason: reason.clone(),
+        status,
+        hook: None,
+    };
+    let record = ToolExecutionRecord {
+        call,
+        history_output: format!("Error: {reason}"),
+        error_reason: Some(reason),
+        rejected: status == ToolSkipStatus::Rejected,
+        artifacts: Vec::new(),
+    };
+    (event, record)
+}
+
 pub(crate) fn defer_tool_turn(
     action: ToolAction,
     reason: String,
@@ -141,28 +166,9 @@ pub(crate) fn defer_tool_turn(
     Box::pin(stream! {
         let mut records = Vec::new();
         for call in action.into_calls() {
-            yield ToolTurnItem::Event(StreamEvent::ToolCallStarted {
-                hook: None,
-                call_id: call.call_id,
-                tool_use_id: call.tool_use_id.clone(),
-                name: call.name.clone(),
-                args: call.args.clone(),
-            });
-            let error = ToolError::PreconditionRequired {
-                reason: reason.clone(),
-            };
-            let metadata = failure_metadata(&error);
-            records.push(ToolExecutionRecord {
-                call: call.clone(),
-                history_output: format!("Error: {error}"),
-                error_reason: Some(error.to_string()),
-                artifacts: Vec::new(),
-            });
-            yield ToolTurnItem::Event(StreamEvent::ToolCallFailed {
-                call_id: call.call_id,
-                error,
-                metadata,
-            });
+            let (event, record) = skip_call(call, reason.clone(), ToolSkipStatus::Skipped);
+            records.push(record);
+            yield ToolTurnItem::Event(event);
         }
         yield ToolTurnItem::Finished(ToolTurnOutcome { records });
     })
@@ -170,6 +176,8 @@ pub(crate) fn defer_tool_turn(
 
 #[derive(Clone)]
 pub(crate) struct ToolTurnContext<'a> {
+    pub file_reads: Arc<rove_tools::file_reads::FileReadState>,
+    pub steer_rx: Option<super::run_loop::SteerReceiver>,
     pub session_id: Option<rove_foundation::types::SessionId>,
     pub registry: &'a ToolRegistry,
     pub workspace: &'a Workspace,
@@ -213,6 +221,7 @@ pub(crate) struct ToolExecutionRecord {
     pub call: ToolCallAction,
     pub history_output: String,
     pub error_reason: Option<String>,
+    rejected: bool,
     pub artifacts: Vec<rove_core::ToolArtifactRef>,
 }
 
@@ -244,6 +253,7 @@ struct ToolExecution {
 
 #[derive(Debug)]
 enum ToolExecutionItem {
+    Skipped(ToolCallAction, String),
     InputNeeded(RegisteredUserInput),
     /// A delegated subagent's event, already `SubagentEvent`-wrapped by the
     /// spawner, forwarded live while the `task` call is still running.
@@ -289,9 +299,6 @@ impl<'a> ToolTurnContext<'a> {
 
     fn can_run_parallel_batch(&self, calls: &[ToolCallAction]) -> bool {
         calls.len() > 1
-            // Dynamic input requests need the serial event/ack path. Tool
-            // schemas cannot currently declare whether execution may ask.
-            && self.input_provider.is_none()
             && calls
                 .iter()
                 .all(|call| self.tool_is_parallel_safe(&call.name))
@@ -302,6 +309,9 @@ impl<'a> ToolTurnContext<'a> {
             return false;
         };
         !schema.destructive
+            && !schema.interactive
+            && !self.hooks.has_pre_tool_hooks()
+            && self.check_agent_capability(tool_name).is_ok()
             && schema.parallel_safe
             && self.hooks.commands().call_cost(tool_name) == 1
     }
@@ -358,6 +368,7 @@ impl<'a> ToolTurnContext<'a> {
         {
             tool_context = tool_context.with_extension(Arc::new(source.clone()));
         }
+        tool_context = tool_context.with_extension(self.file_reads.clone());
         tool_context = tool_context.with_extension(Arc::new(self.memory_visibility.clone()));
         if let Some(spawner) = self.build_subrun_spawner(call.call_id, subagent_events) {
             let spawner: Arc<dyn SubRunSpawn> = Arc::new(spawner);
@@ -472,23 +483,35 @@ impl<'a> ToolTurnContext<'a> {
         }
     }
 
+    fn preflight(
+        &self,
+        call: &ToolCallAction,
+        decision: ApprovalDecision,
+    ) -> Result<(), ToolError> {
+        self.check_agent_capability(&call.name)?;
+        let descriptor = self.registry.descriptor(&call.name)?;
+        rove_tools::executor::validate_args(&descriptor.parameters, &call.args)?;
+        rove_foundation::boundary::check_tool_allowed(
+            &descriptor,
+            self.effective_approval_policy(&call.name, decision),
+        )
+    }
+
+    async fn has_steer(&self) -> bool {
+        match &self.steer_rx {
+            Some(rx) => !rx.lock().await.is_empty(),
+            None => false,
+        }
+    }
+
     fn execute_tool_call_stream<'b>(
         &'b self,
         call: ToolCallAction,
         approval_decision: ApprovalDecision,
     ) -> BoxStream<'b, ToolExecutionItem> {
         Box::pin(stream! {
-            let preflight = (|| {
-                self.check_agent_capability(&call.name)?;
-                let descriptor = self.registry.descriptor(&call.name)?;
-                rove_tools::executor::validate_args(&descriptor.parameters, &call.args)?;
-                rove_foundation::boundary::check_tool_allowed(
-                    &descriptor,
-                    self.effective_approval_policy(&call.name, approval_decision),
-                )
-            })();
-            if let Err(error) = preflight {
-                yield ToolExecutionItem::Finished(Box::new(ToolExecution { call, result: Err(error) }));
+            if let Err(error) = self.preflight(&call, approval_decision) {
+                yield ToolExecutionItem::Skipped(call, error.to_string());
                 return;
             }
             let commands_enabled = self.run_mode != rove_foundation::types::RunMode::Review;
@@ -503,17 +526,20 @@ impl<'a> ToolTurnContext<'a> {
                             return;
                         }
                         CommandHookItem::Finished(false) => {
-                            yield ToolExecutionItem::Finished(Box::new(ToolExecution {
-                                call, result: Err(ToolError::ExecutionFailed {
-                                    reason: "pre-tool command hook did not succeed; target tool was not executed".to_string(),
-                                }),
-                            }));
+                            yield ToolExecutionItem::Skipped(call, "pre-tool command hook did not succeed; target tool was not executed".into());
                             return;
                         }
                         CommandHookItem::Finished(true) => {}
                     }
                 }
             }
+            if self.has_steer().await {
+                yield ToolExecutionItem::Skipped(call, "New user input arrived. Reconsider this call.".into());
+                return;
+            }
+            yield ToolExecutionItem::Event(StreamEvent::ToolCallStarted {
+                hook: None, call_id: call.call_id, tool_use_id: call.tool_use_id.clone(), name: call.name.clone(), args: event_args(self.run_mode, &call.args),
+            });
             let (input_events, mut input_requests) = mpsc::channel(1);
             let (subagent_events, mut subagent_stream) = mpsc::channel(64);
             let execution = self.execute_tool_call_with_decision(
@@ -583,7 +609,7 @@ impl<'a> ToolTurnContext<'a> {
                 while let Some(item) = turn.next().await {
                     match item {
                         ToolTurnItem::Event(mut event) => {
-                            if let StreamEvent::ToolCallStarted { hook, .. } = &mut event {
+                            if let StreamEvent::ToolCallStarted { hook, .. } | StreamEvent::ToolCallSkipped { hook, .. } = &mut event {
                                 *hook = Some(CommandHookInvocation { parent_call_id, phase: if before { CommandHookPhase::PreTool } else { CommandHookPhase::PostTool } });
                             }
                             if let StreamEvent::ToolCallCompleted { result, .. } = &event {
@@ -627,54 +653,47 @@ pub(crate) fn run_tool_turn<'a>(
 ) -> BoxStream<'a, ToolTurnItem> {
     Box::pin(stream! {
         if let ToolAction::Batch(calls) = &action
-            && calls.iter().any(|call| ctx.hooks.commands().call_cost(&call.name) > 1)
+            && (calls.len() > 8 || !ctx.can_run_parallel_batch(calls) || calls.iter().any(|c| ctx.preflight(c, ctx.approval_decision).is_err()))
         {
             let mut records = Vec::new();
-            for (index, call) in calls.iter().enumerate() {
-                let mut turn = run_tool_turn(ctx.clone(), ToolAction::Call(call.clone()));
+            let mut index = 0;
+            let mut failed = false;
+            while index < calls.len() {
+                let reads = calls[index..].iter().take(8).take_while(|c| ctx.tool_is_parallel_safe(&c.name) && ctx.preflight(c, ctx.approval_decision).is_ok()).count();
+                let end = index + reads.max(1);
+                let action = if reads > 1 { ToolAction::Batch(calls[index..end].to_vec()) } else { ToolAction::Call(calls[index].clone()) };
+                let mut turn = if failed {
+                    defer_tool_turn(action, "earlier tool in this batch failed; remaining calls were not executed".into())
+                } else { run_tool_turn(ctx.clone(), action) };
                 while let Some(item) = turn.next().await {
                     match item {
                         ToolTurnItem::Finished(outcome) => {
-                            let failed = outcome.first_error_reason().is_some();
+                            failed |= reads == 0 && outcome.first_error_reason().is_some();
                             records.extend(outcome.records);
-                            if failed {
-                                let mut skipped = defer_tool_turn(
-                                    ToolAction::Batch(calls[index + 1..].to_vec()),
-                                    "earlier tool in this batch failed; remaining calls were not executed".to_string(),
-                                );
-                                while let Some(item) = skipped.next().await {
-                                    match item {
-                                        ToolTurnItem::Event(event) => yield ToolTurnItem::Event(event),
-                                        ToolTurnItem::Finished(outcome) => records.extend(outcome.records),
-                                        ToolTurnItem::Cancelled => unreachable!("deferred calls have no execution"),
-                                    }
-                                }
-                                yield ToolTurnItem::Finished(ToolTurnOutcome { records });
-                                return;
-                            }
                         }
-                        ToolTurnItem::Cancelled => {
-                            yield ToolTurnItem::Cancelled;
-                            return;
-                        }
+                        ToolTurnItem::Cancelled => { yield ToolTurnItem::Cancelled; return; }
                         ToolTurnItem::Event(event) => yield ToolTurnItem::Event(event),
                     }
                 }
+                index = end;
             }
             yield ToolTurnItem::Finished(ToolTurnOutcome { records });
+            return;
+        }
+        if ctx.has_steer().await {
+            let mut deferred = defer_tool_turn(action, "New user input arrived. Reconsider this call.".into());
+            while let Some(item) = deferred.next().await { yield item; }
             return;
         }
         let mut executions = Vec::new();
         match action {
             ToolAction::Call(call) => {
-                yield ToolTurnItem::Event(StreamEvent::ToolCallStarted {
-                    hook: None,
-                    call_id: call.call_id,
-                    tool_use_id: call.tool_use_id.clone(),
-                    name: call.name.clone(),
-                    args: event_args(ctx.run_mode, &call.args),
-                });
-
+                if let Err(error) = ctx.preflight(&call, ApprovalDecision::Approve) {
+                    let (event, record) = skip_call(call, error.to_string(), ToolSkipStatus::Blocked);
+                    yield ToolTurnItem::Event(event);
+                    yield ToolTurnItem::Finished(ToolTurnOutcome { records: vec![record] });
+                    return;
+                }
                 let approval_decision = if ctx.tool_requires_approval(&call.name) {
                     let pending_approval = tokio::select! {
                         biased;
@@ -708,18 +727,34 @@ pub(crate) fn run_tool_turn<'a>(
                                 yield ToolTurnItem::Cancelled;
                                 return;
                             }
-                            decision = pending_approval.resolve() => decision,
+                            resolution = pending_approval.resolution() => resolution,
                         }
                     } else {
-                        ApprovalDecision::Reject
+                        ApprovalDecision::Reject.into()
                     }
                 } else {
-                    ctx.approval_decision
+                    ctx.approval_decision.into()
                 };
-
+                if ctx.tool_requires_approval(&call.name) && approval_decision.decision == ApprovalDecision::Reject {
+                    let reason = match approval_decision.feedback {
+                        Some(feedback) => format!("Permission denied: tool requires explicit approval, rejected by user: {feedback}"),
+                        None => "Permission denied: tool requires explicit approval, rejected by user".into(),
+                    };
+                    let (event, record) = skip_call(call, reason, ToolSkipStatus::Rejected);
+                    yield ToolTurnItem::Event(event);
+                    yield ToolTurnItem::Finished(ToolTurnOutcome { records: vec![record] });
+                    return;
+                }
+                let approval_decision = approval_decision.decision;
                 let mut execution_stream = ctx.execute_tool_call_stream(call, approval_decision);
                 while let Some(item) = execution_stream.next().await {
                     match item {
+                        ToolExecutionItem::Skipped(call, reason) => {
+                            let (event, record) = skip_call(call, reason, ToolSkipStatus::Blocked);
+                            yield ToolTurnItem::Event(event);
+                            yield ToolTurnItem::Finished(ToolTurnOutcome { records: vec![record] });
+                            return;
+                        }
                         ToolExecutionItem::InputNeeded(input) => {
                             yield ToolTurnItem::Event(StreamEvent::InputNeeded {
                                 input_id: input.input_id,
@@ -760,86 +795,6 @@ pub(crate) fn run_tool_turn<'a>(
                         }
                         executions = ctx.execute_parallel_tool_batch(calls) => executions,
                     };
-                } else {
-                    for call in calls {
-                        yield ToolTurnItem::Event(StreamEvent::ToolCallStarted {
-                            hook: None,
-                            call_id: call.call_id,
-                            tool_use_id: call.tool_use_id.clone(),
-                            name: call.name.clone(),
-                            args: event_args(ctx.run_mode, &call.args),
-                        });
-                        let approval_decision = if ctx.tool_requires_approval(&call.name) {
-                            let pending_approval = tokio::select! {
-                                biased;
-                                _ = ctx.cancel_token.cancelled() => {
-                                    yield ToolTurnItem::Cancelled;
-                                    return;
-                                }
-                                pending = ctx.begin_approval(call.call_id, &call.name, &call.args) => pending,
-                            };
-                            if let Ok(pending_approval) = pending_approval {
-                                if let Some(rule_id) = pending_approval.rule_id() {
-                                    yield ToolTurnItem::Event(StreamEvent::ModelStatus {
-                                        status: "approval_rule_applied".into(),
-                                        message: format!("Tool {} permitted by operator approval rule {rule_id}", call.call_id),
-                                    });
-                                } else {
-                                    yield ToolTurnItem::Event(StreamEvent::ModelStatus {
-                                        status: "waiting_for_approval".to_string(),
-                                        message: "Waiting for tool approval".to_string(),
-                                    });
-                                    yield ToolTurnItem::Event(StreamEvent::ToolCallApprovalNeeded {
-                                        call_id: call.call_id,
-                                        name: call.name.clone(),
-                                        args: event_args(ctx.run_mode, &call.args),
-                                        reason: APPROVAL_REASON.to_string(),
-                                    });
-                                }
-                                tokio::select! {
-                                    biased;
-                                    _ = ctx.cancel_token.cancelled() => {
-                                        yield ToolTurnItem::Cancelled;
-                                        return;
-                                    }
-                                    decision = pending_approval.resolve() => decision,
-                                }
-                            } else {
-                                ApprovalDecision::Reject
-                            }
-                        } else {
-                            ctx.approval_decision
-                        };
-                        let mut execution_stream =
-                            ctx.execute_tool_call_stream(call, approval_decision);
-                        let mut failed = false;
-                        while let Some(item) = execution_stream.next().await {
-                            match item {
-                                ToolExecutionItem::InputNeeded(input) => {
-                                    yield ToolTurnItem::Event(StreamEvent::InputNeeded {
-                                        input_id: input.input_id,
-                                        prompt: input.request.prompt,
-                                        options: input.request.options,
-                                    });
-                                    let _ = input.acknowledged.send(());
-                                }
-                                ToolExecutionItem::Event(event) => {
-                                    yield ToolTurnItem::Event(event);
-                                }
-                                ToolExecutionItem::Finished(execution) => {
-                                    failed = execution.result.is_err();
-                                    executions.push(*execution);
-                                }
-                                ToolExecutionItem::Cancelled => {
-                                    yield ToolTurnItem::Cancelled;
-                                    return;
-                                }
-                            }
-                        }
-                        if failed {
-                            break;
-                        }
-                    }
                 }
             }
         }
@@ -851,6 +806,7 @@ pub(crate) fn run_tool_turn<'a>(
                     let mut persisted_call = execution.call.clone();
                     persisted_call.args = event_args(ctx.run_mode, &persisted_call.args);
                     records.push(ToolExecutionRecord {
+                        rejected: false,
                         call: persisted_call,
                         history_output: result.output.clone(),
                         error_reason: None,
@@ -921,6 +877,7 @@ pub(crate) fn run_tool_turn<'a>(
                     let mut persisted_call = execution.call.clone();
                     persisted_call.args = event_args(ctx.run_mode, &persisted_call.args);
                     records.push(ToolExecutionRecord {
+                        rejected: false,
                         call: persisted_call,
                         history_output: format!("Error: {reason}"),
                         error_reason: Some(reason),
@@ -942,6 +899,7 @@ pub(crate) fn run_tool_turn<'a>(
 fn failure_metadata(error: &ToolError) -> ToolExecutionMetadata {
     let deferred = matches!(error, ToolError::PreconditionRequired { .. });
     ToolExecutionMetadata {
+        observed_files: Vec::new(),
         status: if deferred {
             ToolExecutionStatus::Rejected
         } else {
@@ -1005,7 +963,9 @@ pub(crate) fn append_tool_history(
                 InternalCallId::new(record.call.call_id.to_string())
                     .expect("runtime call id is bounded")
             });
-        let status = if record.error_reason.is_some() {
+        let status = if record.rejected {
+            ToolResultStatus::Rejected
+        } else if record.error_reason.is_some() {
             ToolResultStatus::Error
         } else {
             ToolResultStatus::Ok
@@ -1060,7 +1020,7 @@ mod tests {
     use rove_foundation::root::Workspace;
     use rove_foundation::types::{
         ApprovalDecision, ApprovalPolicy, CallId, PendingUserInput, ToolCallAction,
-        ToolExecutionStatus, UserInputProvider, UserInputRequest,
+        UserInputProvider, UserInputRequest,
     };
     use rove_state::memory::paths::MemoryPaths;
     use rove_state::state::tool_artifacts::{ArtifactClaim, ToolArtifactStore};
@@ -1083,6 +1043,7 @@ mod tests {
                 parameters: serde_json::json!({"type":"object"}),
                 destructive: false,
                 parallel_safe: false,
+                interactive: false,
                 capability_id: None,
                 capability: None,
             }
@@ -1148,6 +1109,8 @@ mod tests {
         memory: &'a MemoryPaths,
     ) -> ToolTurnContext<'a> {
         ToolTurnContext {
+            file_reads: Default::default(),
+            steer_rx: None,
             session_id: None,
             registry,
             workspace,
@@ -1220,10 +1183,7 @@ mod tests {
             )));
             assert!(events.iter().any(|item| matches!(
                 item,
-                ToolTurnItem::Event(StreamEvent::ToolCallFailed {
-                    error: ToolError::PermissionDenied { .. },
-                    ..
-                })
+                ToolTurnItem::Event(StreamEvent::ToolCallSkipped { hook: Some(_), name, .. }) if name == "run_shell"
             )));
             assert_eq!(
                 events
@@ -1282,7 +1242,7 @@ mod tests {
                     ToolTurnItem::Event(StreamEvent::ToolCallStarted { .. })
                 ))
                 .count(),
-            1
+            0
         );
         assert!(!events.iter().any(|item| matches!(
             item,
@@ -1331,7 +1291,7 @@ mod tests {
                     ToolTurnItem::Event(StreamEvent::ToolCallStarted { .. })
                 ))
                 .count(),
-            1
+            0
         );
         let calls = vec![echo_call(), echo_call()];
         let events = run_tool_turn(ctx, ToolAction::Batch(calls))
@@ -1357,9 +1317,9 @@ mod tests {
         assert_eq!(
             lifecycle,
             [
-                "start:echo",
                 "start:run_shell",
                 "done:run_shell",
+                "start:echo",
                 "done:echo",
                 "start:run_shell",
                 "done:run_shell"
@@ -1415,7 +1375,7 @@ mod tests {
     }
 
     #[test]
-    fn interactive_input_provider_forces_batches_through_the_serial_event_path() {
+    fn interactive_sessions_still_parallelize_independent_reads() {
         let tmp = tempfile::TempDir::new().unwrap();
         let workspace = Workspace::detect(tmp.path()).unwrap();
         let memory_paths = MemoryPaths::from_workspace(&workspace, 8);
@@ -1436,6 +1396,8 @@ mod tests {
             },
         ];
         let base = ToolTurnContext {
+            file_reads: Default::default(),
+            steer_rx: None,
             session_id: None,
             registry: &registry,
             workspace: &workspace,
@@ -1461,7 +1423,7 @@ mod tests {
 
         assert!(base.can_run_parallel_batch(&calls));
         assert!(
-            !ToolTurnContext {
+            ToolTurnContext {
                 input_provider: Some(Arc::new(ImmediateInputProvider)),
                 ..base
             }
@@ -1485,6 +1447,8 @@ mod tests {
             },
         ));
         let ctx = ToolTurnContext {
+            file_reads: Default::default(),
+            steer_rx: None,
             session_id: None,
             registry: &registry,
             workspace: &workspace,
@@ -1525,12 +1489,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_tool_call_event_includes_execution_metadata() {
+    async fn unknown_tool_is_blocked_before_dispatch() {
         let tmp = tempfile::TempDir::new().unwrap();
         let workspace = Workspace::detect(tmp.path()).unwrap();
         let memory_paths = MemoryPaths::from_workspace(&workspace, 8);
         let registry = ToolRegistry::new();
         let ctx = ToolTurnContext {
+            file_reads: Default::default(),
+            steer_rx: None,
             session_id: None,
             registry: &registry,
             workspace: &workspace,
@@ -1565,11 +1531,8 @@ mod tests {
         assert!(events.iter().any(|item| {
             matches!(
                 item,
-                ToolTurnItem::Event(rove_foundation::events::StreamEvent::ToolCallFailed {
-                    metadata,
-                    ..
-                }) if metadata.status == ToolExecutionStatus::Error
-                    && metadata.error_code.as_deref() == Some("unknown_tool")
+                ToolTurnItem::Event(StreamEvent::ToolCallSkipped {name, status: rove_foundation::events::ToolSkipStatus::Blocked, reason, ..})
+                    if name == "missing_tool" && reason.contains("Unknown tool")
             )
         }));
     }
@@ -1588,6 +1551,8 @@ mod tests {
         }));
         let call_id = CallId::new();
         let ctx = ToolTurnContext {
+            file_reads: Default::default(),
+            steer_rx: None,
             session_id: None,
             registry: &registry,
             workspace: &workspace,
@@ -1729,16 +1694,10 @@ mod tests {
 
         assert!(matches!(
             &items[0],
-            ToolTurnItem::Event(StreamEvent::ToolCallStarted { call_id: id, .. }) if *id == call_id
+            ToolTurnItem::Event(StreamEvent::ToolCallSkipped { call_id: id, tool_use_id: Some(wire), .. }) if *id == call_id && wire == "toolu-overlay"
         ));
         assert!(matches!(
             &items[1],
-            ToolTurnItem::Event(StreamEvent::ToolCallFailed { error, metadata, .. })
-                if error.error_code() == "precondition_required"
-                    && metadata.status == ToolExecutionStatus::Rejected
-        ));
-        assert!(matches!(
-            &items[2],
             ToolTurnItem::Finished(outcome)
                 if outcome.records.len() == 1
                     && outcome.records[0].error_reason.is_some()

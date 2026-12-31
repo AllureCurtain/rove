@@ -525,14 +525,15 @@ impl RunViewState {
                 args,
             } => {
                 self.model_status = None;
-                self.tool_calls.push(ToolCallView {
+                self.pending_approvals
+                    .retain(|approval| approval.call_id != call_id);
+                upsert_tool_status(
+                    &mut self.tool_calls,
                     call_id,
                     name,
                     args,
-                    status: ToolCallStatus::Started,
-                    output: None,
-                    error: None,
-                });
+                    ToolCallStatus::Started,
+                );
             }
             RunViewUpdate::ToolCallApprovalNeeded {
                 call_id,
@@ -1293,6 +1294,17 @@ impl From<&StreamEvent> for RunViewUpdate {
                 call_id: *call_id,
                 result: result.clone(),
             },
+            StreamEvent::ToolCallSkipped {
+                call_id,
+                name,
+                reason,
+                ..
+            } => Self::ToolCallFailed {
+                call_id: *call_id,
+                error: rove_core::ToolError::PreconditionRequired {
+                    reason: format!("{name} skipped: {reason}"),
+                },
+            },
             StreamEvent::ToolCallFailed { call_id, error, .. } => Self::ToolCallFailed {
                 call_id: *call_id,
                 error: error.clone(),
@@ -1422,7 +1434,7 @@ impl From<&StreamEvent> for RunViewUpdate {
                 status: MessageDeliveryStatus::InterventionRequested,
                 reason: None,
             },
-            StreamEvent::MessageAppliedCurrentRun { id } => Self::MessageDelivery {
+            StreamEvent::MessageAppliedCurrentRun { id, .. } => Self::MessageDelivery {
                 id: id.clone(),
                 content: None,
                 status: MessageDeliveryStatus::AppliedCurrentRun,
@@ -1528,6 +1540,7 @@ mod tests {
             current_step: 0,
         };
         let compaction = PromptCompactionState {
+            retained_history_messages: None,
             mode: PromptCompactionMode::Deterministic,
             auto_triggered: false,
             degraded: false,
@@ -1629,6 +1642,7 @@ mod tests {
                 content: "focus on tests".to_string(),
             },
             StreamEvent::SteerApplied {
+                content_blocks: Vec::new(),
                 id: "steer-1".to_string(),
             },
             StreamEvent::SteerDropped {

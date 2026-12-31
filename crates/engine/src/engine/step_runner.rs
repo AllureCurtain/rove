@@ -1,5 +1,6 @@
 //! Bounded planned-step execution through the shared conversation kernel.
 
+use crate::context::window::TurnWindow;
 use async_stream::stream;
 use futures::StreamExt;
 use futures::future::BoxFuture;
@@ -11,14 +12,11 @@ use crate::context::compaction::{
 };
 use crate::engine::control::{AcceptedSteer, steer_accepted_event};
 use crate::run_loop::{
-    ActiveInstructionTarget, LoopContext, ModelTurnOptions, active_target_covers,
-    enrich_prompt_metadata, extract_session_memory_notes, run_kernel_model_turn, runtime_guidance,
-    scoped_paths_for_action, scoped_prompt_events, scoped_prompt_for_target,
-    shell_path_declaration_missing,
+    ActiveInstructionTarget, LoopContext, ModelTurnOptions, enrich_prompt_metadata,
+    extract_session_memory_notes, run_kernel_model_turn, runtime_guidance, scoped_prompt_events,
+    scoped_prompt_for_target,
 };
-use crate::tool_turn::{
-    ToolAction, ToolTurnItem, ToolTurnOutcome, append_tool_history, defer_tool_turn, run_tool_turn,
-};
+use crate::tool_turn::{ToolAction, ToolTurnItem, ToolTurnOutcome, append_tool_history};
 use rove_core::{
     AgentKernelHost, KernelBeforeModelTurnItem, KernelFinalAction, KernelHook, KernelItem,
     KernelLimits, KernelModelTurnItem, KernelState, KernelTermination, KernelToolAction,
@@ -134,6 +132,7 @@ pub(crate) fn run_step<'a>(
         let active_instruction_target =
             ActiveInstructionTarget::from_text(&ctx, &step_prompt, "plan_step");
         let host = StepKernelHost {
+            window: TurnWindow::new(input.history.len(), &ctx.model_schemas()),
             ctx,
             step_prompt,
             working_memory: input
@@ -278,6 +277,7 @@ struct StepKernelOutput {
 }
 
 struct StepKernelHost<'a> {
+    window: TurnWindow,
     deadline_cancel: CancellationToken,
     ctx: LoopContext<'a>,
     step_prompt: String,
@@ -319,9 +319,11 @@ impl AgentKernelHost for StepKernelHost<'_> {
                     let accepted = AcceptedSteer {
                         id: steer.id.0.clone(),
                         unified_message: steer.unified_message,
+                        content_blocks: steer.content_blocks.clone(),
                     };
-                    self.working_memory
-                        .push(Message::user(steer.content.clone()));
+                    let mut message = Message::user(steer.user_message());
+                    message.content_blocks.clone_from(&steer.content_blocks);
+                    state.history.push(message);
                     if let Some(lifecycle) = self.ctx.steer_lifecycle.as_ref() {
                         lifecycle.accepted(accepted.clone()).await;
                     }
@@ -331,11 +333,11 @@ impl AgentKernelHost for StepKernelHost<'_> {
             }
 
             let scoped = scoped_prompt_for_target(&self.ctx, &self.active_instruction_target);
-            for event in scoped_prompt_events(
-                &self.ctx,
-                &self.active_instruction_target,
-                &scoped,
-            ) {
+            let overlays = scoped_prompt_events(&self.ctx, &self.active_instruction_target, &scoped);
+            if !overlays.is_empty() {
+                state.history.extend(scoped.messages.into_iter().map(|message| Message::user(message.content)));
+            }
+            for event in overlays {
                 yield KernelBeforeModelTurnItem::Event(event);
             }
             // Active memory invalidation before prompt assembly; see the
@@ -378,10 +380,9 @@ impl AgentKernelHost for StepKernelHost<'_> {
             // loop.
             let mut turn_working_memory = self.working_memory.clone();
             turn_working_memory.push(runtime_guidance(&self.ctx));
-            turn_working_memory.extend(scoped.messages);
             let mut pruning = PruningFacts::default();
-            let mut context = self.ctx.context_manager.build_with_required_history(
-                &self.step_prompt,
+            let mut context = self.ctx.context_manager.build_turn(
+                &self.window, Message::user(&self.step_prompt),
                 &turn_working_memory,
                 projected_summary.as_deref().or(self.compact_summary.as_deref()),
                 step_history,
@@ -403,11 +404,11 @@ impl AgentKernelHost for StepKernelHost<'_> {
                 // deleted memory must never reach the summary model, or every
                 // compaction re-copies them into fresh prose. With no shingles
                 // outstanding the projection returns the input unchanged.
-                let compaction_input = self.ctx.memory_guard.as_ref().map_or_else(
-                    || step_history[..compacted_count].to_vec(),
+                let mut compaction_input = self.ctx.memory_guard.as_ref().map_or_else(
+                    || step_history[self.window.compacted..self.window.compacted + compacted_count].to_vec(),
                     |guard| {
                         let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
-                        guard.project_compaction_input(&step_history[..compacted_count])
+                        guard.project_compaction_input(&step_history[self.window.compacted..self.window.compacted + compacted_count])
                     },
                 );
                 let mut flush_notes = Vec::new();
@@ -433,6 +434,9 @@ impl AgentKernelHost for StepKernelHost<'_> {
                     }
                 }
 
+                if let Some(previous) = projected_summary.as_deref().or(self.compact_summary.as_deref()) {
+                    compaction_input.insert(0, crate::context::compact_summary_message(previous));
+                }
                 let update = match maybe_compact_history(
                     self.compaction
                         .as_mut()
@@ -453,12 +457,16 @@ impl AgentKernelHost for StepKernelHost<'_> {
                     }
                     Err(_) => None,
                 };
-                if let Some(update) = update {
+                if let Some(mut update) = update {
                     state.usage.accumulate(&update.usage);
                     let usage = (update.usage != rove_models::Usage::default()).then_some(update.usage);
                     pruning = update.pruning.clone();
                     let summary_for_event = update.summary.clone();
                     if let Some(summary) = update.summary {
+                        self.window.compacted += compacted_count;
+                        let tail = (step_history.len() + kernel_history.len()).saturating_sub(self.window.compacted);
+                        let keep_goal = usize::from(self.window.compacted <= self.window.goal_position);
+                        update.state.retained_history_messages = Some((tail + keep_goal).saturating_sub(self.pending_steer_ids.len()));
                         self.compact_summary = Some(summary);
                     }
                     yield KernelBeforeModelTurnItem::Event(StreamEvent::PromptCompacted {
@@ -476,8 +484,8 @@ impl AgentKernelHost for StepKernelHost<'_> {
                         .as_deref()
                         .map(|summary| guard.project_erasure_text(summary))
                 });
-                context = self.ctx.context_manager.build_with_required_history(
-                    &self.step_prompt,
+                context = self.ctx.context_manager.build_turn(
+                    &self.window, Message::user(&self.step_prompt),
                     &turn_working_memory,
                     rebuilt_summary.as_deref().or(self.compact_summary.as_deref()),
                     step_history,
@@ -496,6 +504,7 @@ impl AgentKernelHost for StepKernelHost<'_> {
             }
 
             let tool_schemas = self.ctx.descriptors();
+            self.window.sent(&context.messages, &context.metadata.prompt_hash);
             let mut metadata = context.metadata.clone();
             metadata.apply_pruning(&pruning);
             yield KernelBeforeModelTurnItem::Event(StreamEvent::PromptBuilt {
@@ -529,10 +538,26 @@ impl AgentKernelHost for StepKernelHost<'_> {
     fn after_model_turn<'a>(
         &'a mut self,
         _state: &'a mut KernelState,
-        _turn: &'a crate::model_turn::ModelTurn,
+        turn: &'a crate::model_turn::ModelTurn,
         _cancel_token: CancellationToken,
     ) -> BoxFuture<'a, KernelHook<(), Self::Event, Self::Stop>> {
+        self.window.observe(turn.usage.prompt_tokens);
         Box::pin(async { KernelHook::continue_with(()) })
+    }
+
+    fn skipped_tool_event(call: &rove_core::ToolCallAction, reason: &str) -> Option<StreamEvent> {
+        Some(
+            crate::tool_turn::skip_call(
+                call.clone(),
+                reason.into(),
+                rove_foundation::events::ToolSkipStatus::Blocked,
+            )
+            .0,
+        )
+    }
+
+    fn tool_dispatch(event: &StreamEvent) -> Option<bool> {
+        Some(matches!(event, StreamEvent::ToolCallStarted { .. }))
     }
 
     fn tool_call_cost(&self, action: &KernelToolAction) -> u32 {
@@ -557,30 +582,12 @@ impl AgentKernelHost for StepKernelHost<'_> {
             KernelToolAction::Call(call) => ToolAction::Call(call),
             KernelToolAction::Batch(calls) => ToolAction::Batch(calls),
         };
-        let paths = scoped_paths_for_action(&self.ctx, &action);
-        let call_id = action.calls().first().map(|call| call.call_id);
-        let missing_shell_paths = shell_path_declaration_missing(&self.ctx, &action);
-        let needs_scoped_context = !paths.is_empty()
-            && !active_target_covers(&self.ctx, &self.active_instruction_target, &paths);
-        let inner: BoxStream<'a, ToolTurnItem> = if missing_shell_paths {
-            defer_tool_turn(
-                action,
-                "run_shell must declare bounded workspace-relative paths when nested AGENTS.md scopes exist"
-                    .to_string(),
-            )
-        } else if needs_scoped_context {
-            self.active_instruction_target = ActiveInstructionTarget::for_tool(paths, call_id);
-            defer_tool_turn(
-                action,
-                "path-scoped workspace instructions were activated; reconsider the call and retry if it remains appropriate"
-                    .to_string(),
-            )
-        } else {
-            if !paths.is_empty() {
-                self.active_instruction_target = ActiveInstructionTarget::for_tool(paths, call_id);
-            }
-            run_tool_turn(self.ctx.tool_turn_context(cancel_token), action)
-        };
+        let inner = crate::run_loop::scoped_tool_turn(
+            &self.ctx,
+            &mut self.active_instruction_target,
+            action,
+            cancel_token,
+        );
         Box::pin(stream! {
             let mut inner = inner;
             while let Some(item) = inner.next().await {
@@ -642,7 +649,7 @@ impl AgentKernelHost for StepKernelHost<'_> {
     }
 
     fn finish_output(&mut self, state: &KernelState) -> Self::Output {
-        let mut history = std::mem::take(&mut self.history);
+        let mut history = self.history.split_off(self.window.compacted);
         history.extend(state.history.iter().cloned());
         StepKernelOutput {
             history,

@@ -934,6 +934,7 @@ const zhCN = {
     panelWidthValue: "面板宽度 {{width}} 像素",
     sidebarWidth: "导航宽度（左右方向键、Home/End）",
     sidebarWidthValue: "导航宽度 {{width}} 像素",
+    rejectFeedback: "拒绝原因（可选）",
     ruleScope: "允许范围",
     scopeOnce: "仅本次",
     scopeSession: "本会话允许此工具",

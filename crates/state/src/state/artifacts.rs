@@ -43,6 +43,7 @@ pub struct RunArtifactRecorder {
     tool_calls: u32,
     tool_failures: u32,
     tool_mutations: Vec<ToolMutation>,
+    observed_files: Vec<rove_core::FileObservationFact>,
     tool_execution_metadata: Vec<ToolExecutionMetadata>,
     /// Artifact references seen this run, deduplicated by artifact and call.
     tool_artifacts: Vec<ToolArtifactRef>,
@@ -158,6 +159,10 @@ impl RunArtifactRecorder {
             tool_calls: 0,
             tool_failures: 0,
             tool_mutations: Vec::new(),
+            observed_files: resumed_execution
+                .and_then(|state| state.checkpoint.as_ref())
+                .map(|c| c.observed_files.clone())
+                .unwrap_or_default(),
             tool_execution_metadata: Vec::new(),
             tool_artifacts: Vec::new(),
             rejected_tool_artifacts: Vec::new(),
@@ -217,7 +222,15 @@ impl RunArtifactRecorder {
             .budget_usage
             .observe_model_usage(event);
         match event {
-            StreamEvent::RunStarted { .. } => {
+            StreamEvent::RunStarted { content_blocks, .. } => {
+                if !content_blocks.is_empty()
+                    && let Some(SessionEntry::User { content, .. }) =
+                        self.session.entries.last_mut()
+                {
+                    content.truncate(1);
+                    content.extend_from_slice(content_blocks);
+                    self.sync_history_from_session();
+                }
                 self.write_snapshot(state_store).await;
             }
             StreamEvent::ExecutionStrategySelected { policy } => {
@@ -313,16 +326,12 @@ impl RunArtifactRecorder {
             StreamEvent::SteerAccepted { id, content } => {
                 self.pending_steers.insert(id.clone(), content.clone());
             }
-            StreamEvent::SteerApplied { id } => {
+            StreamEvent::SteerApplied { id, content_blocks } => {
                 if let Some(content) = self.pending_steers.remove(id) {
-                    self.history.push(Message::user(content));
-                    let entry_id = format!("steer-{id}");
-                    if let Err(error) = self.session.append(SessionEntry::user(
-                        entry_id,
-                        self.history
-                            .last()
-                            .map(|m| m.content.clone())
-                            .unwrap_or_default(),
+                    if let Err(error) = self.session.append(SessionEntry::user_with_blocks(
+                        format!("steer-{id}"),
+                        content,
+                        content_blocks,
                     )) {
                         tracing::warn!(%error, "failed to append canonical steer");
                     }
@@ -342,13 +351,14 @@ impl RunArtifactRecorder {
                 self.record_message_delivery(id, "intervention_requested", None);
                 self.write_snapshot(state_store).await;
             }
-            StreamEvent::MessageAppliedCurrentRun { id } => {
+            StreamEvent::MessageAppliedCurrentRun { id, content_blocks } => {
                 self.record_message_delivery(id, "applied_current_run", None);
                 if let Some(content) = self.pending_messages.remove(id) {
-                    if let Err(error) = self
-                        .session
-                        .append(SessionEntry::user(format!("message-{id}"), content))
-                    {
+                    if let Err(error) = self.session.append(SessionEntry::user_with_blocks(
+                        format!("message-{id}"),
+                        content,
+                        content_blocks,
+                    )) {
                         tracing::warn!(%error, "failed to append unified message");
                     }
                     self.sync_history_from_session();
@@ -417,6 +427,15 @@ impl RunArtifactRecorder {
                 self.write_snapshot(state_store).await;
             }
             StreamEvent::ToolCallCompleted { call_id, result } => {
+                self.observed_files
+                    .retain(|old| !result.mutations.iter().any(|m| m.path == old.path));
+                for fact in &result.metadata.observed_files {
+                    self.observed_files
+                        .retain(|old| old.path != fact.path || old.version == fact.version);
+                    if !self.observed_files.contains(fact) {
+                        self.observed_files.push(fact.clone());
+                    }
+                }
                 self.tool_mutations.extend(result.mutations.clone());
                 self.tool_execution_metadata.push(result.metadata.clone());
                 // The completed envelope is authoritative for this call's
@@ -502,6 +521,41 @@ impl RunArtifactRecorder {
                 if !self.rejected_tool_artifacts.contains(&rejection) {
                     self.rejected_tool_artifacts.push(rejection);
                 }
+            }
+            StreamEvent::ToolCallSkipped {
+                hook: None,
+                call_id,
+                tool_use_id,
+                name,
+                reason,
+                status,
+            } => {
+                let matched = self.unassigned_tool_calls.iter().position(|call| {
+                    call.name == *name
+                        && call.wire_reference.as_ref().map(|r| &r.value) == tool_use_id.as_ref()
+                });
+                if let Some(index) = matched {
+                    let call = self.unassigned_tool_calls.remove(index);
+                    let result = CanonicalToolResult {
+                        internal_call_id: call.internal_call_id,
+                        tool_name: call.name,
+                        content: vec![ContentBlock::text(format!("Error: {reason}"))],
+                        status: if *status == rove_foundation::events::ToolSkipStatus::Rejected {
+                            rove_models::ToolResultStatus::Rejected
+                        } else {
+                            rove_models::ToolResultStatus::Error
+                        },
+                        error_code: Some("tool_call_skipped".into()),
+                    };
+                    if let Err(error) = self.session.append(SessionEntry::tool_result(
+                        format!("tool-result-{call_id}"),
+                        result,
+                    )) {
+                        tracing::warn!(%error, "failed to append skipped tool result");
+                    }
+                    self.sync_history_from_session();
+                }
+                self.write_snapshot(state_store).await;
             }
             StreamEvent::ToolCallFailed {
                 call_id,
@@ -673,6 +727,11 @@ impl RunArtifactRecorder {
             StreamEvent::PromptCompacted { summary, state, .. } => {
                 if let Some(summary) = summary.clone() {
                     self.summary = Some(summary);
+                    if let Some(retain) = state.retained_history_messages {
+                        self.session = self.session.suffix(retain);
+                        self.sync_history_from_session();
+                        self.history_pruned = true;
+                    }
                 }
                 self.compaction = state.clone();
                 self.write_snapshot(state_store).await;
@@ -875,6 +934,7 @@ impl RunArtifactRecorder {
                 .unwrap_or_default();
 
         PromptCheckpoint {
+            observed_files: self.observed_files.clone(),
             summary,
             preserved_tail,
             plan: self.plan.clone(),
@@ -1308,6 +1368,7 @@ mod tests {
         recorder
             .record_event(
                 &StreamEvent::SteerApplied {
+                    content_blocks: Vec::new(),
                     id: "steer-1".to_string(),
                 },
                 &state_store,

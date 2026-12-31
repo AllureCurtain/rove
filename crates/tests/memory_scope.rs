@@ -256,6 +256,7 @@ impl Tool for OperatorActTool {
             parameters: serde_json::json!({"type": "object", "properties": {}}),
             destructive: false,
             parallel_safe: false,
+            interactive: false,
             capability_id: None,
             capability: None,
         }

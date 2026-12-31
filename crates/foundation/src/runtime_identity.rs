@@ -295,6 +295,7 @@ mod tests {
             parameters: serde_json::json!({"type": "object"}),
             destructive: false,
             parallel_safe: true,
+            interactive: false,
             capability_id: None,
             capability: None,
         }]

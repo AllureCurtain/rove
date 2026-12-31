@@ -363,7 +363,7 @@ impl Drop for JobCompletionGuard {
 
 struct PendingApproval {
     request: ToolApprovalRequest,
-    tx: oneshot::Sender<ApprovalDecision>,
+    tx: oneshot::Sender<rove_foundation::types::ToolApprovalResolution>,
 }
 
 struct PendingPlanApproval {

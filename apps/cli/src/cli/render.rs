@@ -800,6 +800,7 @@ mod tests {
             super::repl_update_label(&RunViewUpdate::PromptCompacted {
                 summary: Some("short summary".to_string()),
                 state: PromptCompactionState {
+                    retained_history_messages: None,
                     mode: PromptCompactionMode::Deterministic,
                     auto_triggered: false,
                     degraded: false,
@@ -923,6 +924,7 @@ mod tests {
                 usage: None,
                 summary: Some("short summary".to_string()),
                 state: PromptCompactionState {
+                    retained_history_messages: None,
                     mode: PromptCompactionMode::Deterministic,
                     auto_triggered: false,
                     degraded: false,

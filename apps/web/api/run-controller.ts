@@ -69,7 +69,7 @@ export interface RunController {
   }>;
   attach(jobId: string, expectedRunId?: string | null): Promise<JobStateResponse>;
   cancel(jobId: string): Promise<boolean>;
-  approve(jobId: string, callId: string, decision: "approve" | "reject", expectedRunId?: string, rule?: ApprovalRuleChoice): Promise<void>;
+  approve(jobId: string, callId: string, decision: "approve" | "reject", expectedRunId?: string, rule?: ApprovalRuleChoice, feedback?: string): Promise<void>;
   approvePlan(jobId: string, approvalId: string, mode: string, expectedRunId?: string, review?: PlanReviewSubmission): Promise<boolean>;
   answer(jobId: string, inputId: string, answer: string): Promise<void>;
   /** Stop one delegated child under a parent `task` call id. */
@@ -322,7 +322,7 @@ export function createRunController(
       }
     },
 
-    async approve(jobId, callId, decision, expectedRunId, rule) {
+    async approve(jobId, callId, decision, expectedRunId, rule, feedback) {
       const expectedGeneration = generation;
       assertCurrent(expectedGeneration);
       if (!binding || binding.jobId !== jobId || !binding.runId ||
@@ -333,7 +333,7 @@ export function createRunController(
       if (approvalRequests.has(key)) return;
       approvalRequests.add(key);
       try {
-        const jobState = await approvalDeadline(submitApproval(jobId, callId, decision, rule));
+        const jobState = await approvalDeadline(submitApproval(jobId, callId, decision, rule, feedback));
         assertCurrent(expectedGeneration);
         // Only the server snapshot can confirm a tool decision.
         syncSnapshot(jobState);

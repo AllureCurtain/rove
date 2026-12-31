@@ -26,7 +26,7 @@
       "tool_name": "write_file",
       "capability_id": "workspace.fs.write",
       "arguments": {"path": "mutation.txt", "content": "must-not-exist"},
-      "commit_point": "failed",
+      "commit_point": "skipped",
       "response_status": "error:permission_denied",
       "evidence_ids": []
     }

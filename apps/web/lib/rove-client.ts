@@ -161,6 +161,7 @@ export async function submitApproval(
   callId: string,
   decision: ApprovalDecision,
   rule?: ApprovalRuleChoice,
+  feedback?: string,
 ): Promise<JobStateResponse> {
   const response = await apiFetch(
     apiUrl(`/jobs/${encodeURIComponent(jobId)}/approvals/${encodeURIComponent(callId)}`),
@@ -169,7 +170,7 @@ export async function submitApproval(
       headers: {
         "content-type": "application/json",
       },
-      body: JSON.stringify({ decision, ...(rule ? { rule } : {}) }),
+      body: JSON.stringify({ decision, rule, feedback: decision === "reject" ? feedback?.trim() || undefined : undefined }),
     },
   );
   return parseJson<JobStateResponse>(response);

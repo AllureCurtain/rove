@@ -9192,7 +9192,7 @@ async fn product_steer_route_is_idempotent_and_applies_after_an_input_safe_point
     assert!(state.events.iter().any(|stored| {
         matches!(
             &stored.event,
-            StreamEvent::SteerApplied { id } if id == first["id"].as_str().unwrap()
+            StreamEvent::SteerApplied { id, .. } if id == first["id"].as_str().unwrap()
         )
     }));
 }
@@ -9336,7 +9336,7 @@ async fn product_steer_submitted_during_generation_applies_after_the_tool_safe_p
     assert!(state.events.iter().any(|stored| {
         matches!(
             &stored.event,
-            StreamEvent::SteerApplied { id } if id == first["id"].as_str().unwrap()
+            StreamEvent::SteerApplied { id, .. } if id == first["id"].as_str().unwrap()
         )
     }));
 
@@ -14476,7 +14476,7 @@ async fn api_rejects_pending_destructive_tool_call() {
         .await
         .unwrap();
     let text = String::from_utf8(body.to_vec()).unwrap();
-    assert!(text.contains("event: tool_call_failed"));
+    assert!(text.contains("event: tool_call_skipped"));
 }
 
 #[tokio::test]
@@ -14538,8 +14538,8 @@ async fn api_planned_rejected_destructive_tool_does_not_replan_same_approval() {
     assert!(state.events.iter().any(|event| {
         matches!(
             &event.event,
-            StreamEvent::ToolCallFailed {
-                error: rove_core::ToolError::PermissionDenied { .. },
+            StreamEvent::ToolCallSkipped {
+                status: rove_foundation::events::ToolSkipStatus::Rejected,
                 ..
             }
         )
@@ -15444,8 +15444,7 @@ async fn product_mcp_crud_is_workspace_scoped_secret_free_and_used_by_product_jo
     let disabled_state = wait_for_done(app.clone(), disabled_job.job_id.to_string()).await;
     assert!(disabled_state.events.iter().any(|stored| matches!(
         &stored.event,
-        StreamEvent::ToolCallFailed { error, .. }
-            if error.to_string().contains("Unknown tool")
+        StreamEvent::ToolCallSkipped { reason, .. } if reason.contains("Unknown tool")
     )));
     assert!(!disabled_state.events.iter().any(|stored| matches!(
         &stored.event,

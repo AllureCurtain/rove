@@ -22,6 +22,7 @@ const MAX_MATCH_WORK: usize = 64 * 1024 * 1024;
 #[serde(deny_unknown_fields)]
 pub(crate) struct PatchInput {
     pub patch: String,
+    #[serde(default)]
     pub observations: Vec<FileObservation>,
 }
 
@@ -111,10 +112,14 @@ fn reserved_device_name(component: &str) -> bool {
         })
 }
 
+type Coverage = BTreeMap<String, Vec<std::ops::Range<usize>>>;
+
 pub(crate) async fn prepare(
     services: &RuntimeToolServices,
     input: PatchInput,
-) -> Result<ApplyOutcome, ToolError> {
+    reads: Option<&crate::file_reads::FileReadState>,
+) -> Result<(ApplyOutcome, Coverage), ToolError> {
+    let mut coverage = Coverage::new();
     let patch = parse(&input.patch)?;
     if input.observations.len() > 128 {
         return Err(invalid("patch exceeds 128 file observations"));
@@ -152,35 +157,43 @@ pub(crate) async fn prepare(
         if bytes > MAX_TOTAL_BYTES {
             return Err(invalid("patch input files exceed 8 MiB"));
         }
-        let references = observations.remove(path).ok_or_else(|| {
-            invalid("every existing patch file requires current read_file observations")
-        })?;
-        let mut ranges = Vec::new();
-        for reference in references {
-            let observation = coding::require_file_observation(
-                services,
-                path,
-                &reference.observation_id,
-                &reference.version,
-                &current,
-            )
-            .await?;
-            ranges.push((observation.start, observation.end));
+        if let Some(state) = reads {
+            coverage.insert(path.to_owned(), state.ranges(path, &current.version)?);
         }
-        ranges.sort_unstable();
-        let mut covered = 0;
-        for (start, end) in ranges {
-            if start > covered || end < start || end > current.bytes.len() {
+        let references = observations.remove(path).unwrap_or_default();
+        if !references.is_empty() || reads.is_none() {
+            if references.is_empty() {
+                return Err(invalid(
+                    "every existing patch file requires current read_file observations",
+                ));
+            }
+            let mut ranges = Vec::new();
+            for reference in references {
+                let observation = coding::require_file_observation(
+                    services,
+                    path,
+                    &reference.observation_id,
+                    &reference.version,
+                    &current,
+                )
+                .await?;
+                ranges.push((observation.start, observation.end));
+            }
+            ranges.sort_unstable();
+            let mut covered = 0;
+            for (start, end) in ranges {
+                if start > covered || end < start || end > current.bytes.len() {
+                    return Err(invalid(
+                        "patch observations must cover the entire current file without gaps",
+                    ));
+                }
+                covered = covered.max(end);
+            }
+            if covered != current.bytes.len() {
                 return Err(invalid(
                     "patch observations must cover the entire current file without gaps",
                 ));
             }
-            covered = covered.max(end);
-        }
-        if covered != current.bytes.len() {
-            return Err(invalid(
-                "patch observations must cover the entire current file without gaps",
-            ));
         }
         let content =
             String::from_utf8(current.bytes).map_err(|_| invalid("patch requires UTF-8 files"))?;
@@ -239,7 +252,14 @@ pub(crate) async fn prepare(
             return Err(invalid("patched file exceeds 1 MiB"));
         }
     }
-    Ok(outcome)
+    for change in &outcome.changes {
+        if let Some(ranges) = coverage.get_mut(&change.path) {
+            for (span, replacement) in &change.edits {
+                crate::file_reads::translate(ranges, span.clone(), *replacement)?;
+            }
+        }
+    }
+    Ok((outcome, coverage))
 }
 
 async fn require_absent(services: &RuntimeToolServices, path: &str) -> Result<(), ToolError> {

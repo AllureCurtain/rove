@@ -113,6 +113,12 @@ async fn engine_snapshots_builtin_delete_move_patch_and_shell_without_model_chec
         environment,
         registry,
         vec![
+            call("read_file", json!({"path":"delete.txt"})),
+            FakeTurn::ToolUse {
+                id: "read-move".into(),
+                name: "read_file".into(),
+                args: json!({"path":"move.txt"}),
+            },
             call(
                 "delete_path",
                 json!({"path":"delete.txt", "observation_id":delete["observation_id"], "version":delete["version"]}),

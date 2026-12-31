@@ -159,6 +159,8 @@ pub enum CreateJobWorkspaceKind {
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct SubmitApprovalRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<rove_foundation::approval_rules::ApprovalRuleChoice>,
     #[schema(value_type = String, example = "approve")]
     pub decision: ApprovalDecision,

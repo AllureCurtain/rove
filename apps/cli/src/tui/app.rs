@@ -2827,6 +2827,7 @@ mod tests {
             history: history.clone(),
             summary: Some("completed summary".to_string()),
             checkpoint: Some(PromptCheckpoint {
+                observed_files: Vec::new(),
                 summary: Some("checkpoint summary".to_string()),
                 preserved_tail: history.clone(),
                 session: None,

@@ -503,6 +503,7 @@ impl Tool for FakeDestructiveTool {
             }),
             destructive: true,
             parallel_safe: false,
+            interactive: false,
             capability_id: None,
             capability: None,
         }
@@ -536,6 +537,7 @@ impl Tool for CountingTool {
             }),
             destructive: false,
             parallel_safe: false,
+            interactive: false,
             capability_id: None,
             capability: None,
         }
@@ -565,6 +567,7 @@ impl Tool for NeverCompletesTool {
             }),
             destructive: false,
             parallel_safe: false,
+            interactive: false,
             capability_id: None,
             capability: None,
         }
@@ -619,6 +622,7 @@ impl Tool for ProbeTool {
             }),
             destructive: false,
             parallel_safe: self.parallel_safe,
+            interactive: false,
             capability_id: None,
             capability: None,
         }
@@ -796,6 +800,7 @@ impl Tool for PublicProviderInputTool {
             }),
             destructive: false,
             parallel_safe: false,
+            interactive: false,
             capability_id: None,
             capability: None,
         }
@@ -1228,13 +1233,16 @@ async fn command_hooks_keep_native_call_results_and_recovery_history_separate() 
             } = &event
             {
                 if let Some(hook) = hook {
-                    assert_eq!(Some(hook.parent_call_id), target_id);
+                    assert_eq!(
+                        *target_id.get_or_insert(hook.parent_call_id),
+                        hook.parent_call_id
+                    );
                     hook_ids.push(*call_id);
                     if cancel_post && hook.phase == CommandHookPhase::PostTool {
                         cancel.cancel();
                     }
                 } else if name == "echo" {
-                    target_id = Some(*call_id);
+                    assert_eq!(target_id, Some(*call_id));
                 }
             }
         }
@@ -1392,7 +1400,7 @@ async fn command_hooks_delegation_inherits_parent_capabilities() {
             "{events:#?}"
         );
         assert_eq!(workspace.root.join("hook-proof.txt").exists(), allow_shell);
-        assert_eq!(events.iter().any(|event| matches!(event, StreamEvent::SubagentEvent { event, .. } if matches!(event.as_ref(), StreamEvent::ToolCallFailed { .. }))), !allow_shell);
+        assert_eq!(events.iter().any(|event| matches!(event, StreamEvent::SubagentEvent { event, .. } if matches!(event.as_ref(), StreamEvent::ToolCallSkipped { hook: Some(_), .. }))), !allow_shell);
     }
 }
 
@@ -1723,7 +1731,7 @@ async fn unfinished_run_resume_uses_the_exact_saved_agent_snapshot_after_sources
 }
 
 #[tokio::test]
-async fn nested_workspace_instructions_defer_path_dispatch_until_the_model_sees_them() {
+async fn nested_workspace_instructions_allow_reads_and_append_the_overlay() {
     let tmp = tempfile::TempDir::new().unwrap();
     let workspace = Workspace::detect(tmp.path()).unwrap();
     std::fs::create_dir_all(workspace.root.join("apps/web")).unwrap();
@@ -1783,11 +1791,16 @@ async fn nested_workspace_instructions_defer_path_dispatch_until_the_model_sees_
             .count(),
         1
     );
-    assert!(events.iter().any(|event| matches!(
-        event,
-        StreamEvent::ToolCallFailed { error, .. }
-            if error.error_code() == "precondition_required"
-    )));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, StreamEvent::ToolCallSkipped { .. }))
+    );
+    assert!(
+        prompts[1]
+            .iter()
+            .any(|message| message.role == Role::Tool && message.content == "page")
+    );
     assert!(events.iter().any(|event| matches!(
         event,
         StreamEvent::ToolCallCompleted { result, .. } if result.output == "page"
@@ -1828,8 +1841,7 @@ async fn nested_workspace_instructions_reject_invalid_shell_path_declarations() 
     let events = collect_events(&engine, "run the requested check").await;
     assert!(events.iter().any(|event| matches!(
         event,
-        StreamEvent::ToolCallFailed { error, .. }
-            if error.error_code() == "precondition_required"
+        StreamEvent::ToolCallSkipped { name, reason, .. } if name == "run_shell" && reason.contains("paths")
     )));
     assert!(
         events
@@ -1936,8 +1948,8 @@ async fn engine_emits_approval_needed_before_blocking_destructive_tool() {
     assert!(events.iter().any(|event| {
         matches!(
             event,
-            StreamEvent::ToolCallFailed {
-                error: ToolError::PermissionDenied { .. },
+            StreamEvent::ToolCallSkipped {
+                status: rove_foundation::events::ToolSkipStatus::Rejected,
                 ..
             }
         )
@@ -1983,8 +1995,8 @@ async fn failed_approval_registration_emits_no_actionable_event_and_runs_no_tool
     assert!(events.iter().any(|event| {
         matches!(
             event,
-            StreamEvent::ToolCallFailed {
-                error: ToolError::PermissionDenied { .. },
+            StreamEvent::ToolCallSkipped {
+                status: rove_foundation::events::ToolSkipStatus::Rejected,
                 ..
             }
         )
@@ -2043,8 +2055,8 @@ async fn rejected_destructive_tool_does_not_run_when_policy_is_ask() {
     assert!(events.iter().any(|event| {
         matches!(
             event,
-            StreamEvent::ToolCallFailed {
-                error: ToolError::PermissionDenied { .. },
+            StreamEvent::ToolCallSkipped {
+                status: rove_foundation::events::ToolSkipStatus::Rejected,
                 ..
             }
         )
@@ -4091,6 +4103,7 @@ async fn planner_resume_checkpoint_does_not_repeat_completed_steps() {
             history: vec![Message::user("previous plan work")],
             summary: None,
             checkpoint: Some(PromptCheckpoint {
+                observed_files: Vec::new(),
                 summary: None,
                 preserved_tail: vec![Message::user("previous plan work")],
                 session: None,
@@ -4915,7 +4928,7 @@ async fn planned_step_survives_more_than_four_model_turns_by_default() {
 }
 
 #[tokio::test]
-async fn planned_permission_denial_emits_blocked_step_record() {
+async fn planned_explicit_rejection_emits_rejected_step_record() {
     let tmp = tempfile::TempDir::new().unwrap();
     let workspace = Workspace::detect(tmp.path()).unwrap();
     let model = Box::new(FakeModelClient::new(vec![
@@ -4940,11 +4953,11 @@ async fn planned_permission_denial_emits_blocked_step_record() {
             matches!(
                 event,
                 StreamEvent::StepResult { record }
-                    if record.status == StepRecordStatus::Blocked
-                        && record.error_code.as_deref() == Some("permission_denied")
+                    if record.status == StepRecordStatus::Rejected
+                        && record.error_code.as_deref() == Some("approval_rejected")
             )
         }),
-        "permission denial should produce a blocked terminal record"
+        "explicit refusal should produce a rejected terminal record"
     );
     assert_eq!(
         events
@@ -6190,6 +6203,7 @@ impl Tool for LargeTextTool {
             }),
             destructive: false,
             parallel_safe: true,
+            interactive: false,
             capability_id: Some("testing.large_text".to_string()),
             capability: None,
         }
@@ -6463,7 +6477,7 @@ async fn a_resumed_run_prunes_the_same_payload_as_the_live_run() {
             registry
         },
         ContextManager::with_max_history("You are a test agent.".to_string(), 2),
-        EngineConfig::new(2, false),
+        EngineConfig::new(2, false).with_max_model_turns(2),
         producer_workspace.clone(),
         ApprovalPolicy::Auto,
     )
@@ -7047,6 +7061,7 @@ async fn resumed_run_prefers_prompt_checkpoint_tail_and_summary() {
         history: vec![user_message("full history should not appear")],
         summary: None,
         checkpoint: Some(PromptCheckpoint {
+            observed_files: Vec::new(),
             summary: Some("checkpoint summary".to_string()),
             preserved_tail: vec![user_message("checkpoint tail")],
             session: None,
@@ -7907,8 +7922,8 @@ async fn engine_handles_unknown_tool() {
 
     let has_tool_failed = events
         .iter()
-        .any(|e| matches!(e, StreamEvent::ToolCallFailed { .. }));
-    assert!(has_tool_failed, "Missing ToolCallFailed event");
+        .any(|e| matches!(e, StreamEvent::ToolCallSkipped { name, .. } if name == "nonexistent"));
+    assert!(has_tool_failed, "Missing ToolCallSkipped event");
 }
 
 #[tokio::test]
@@ -8434,6 +8449,7 @@ async fn engine_resume_reprojects_canonical_openai_history_for_anthropic() {
         .unwrap();
     let old_openai_history = session.messages_for_provider("openai-completions").unwrap();
     let checkpoint = PromptCheckpoint {
+        observed_files: Vec::new(),
         summary: None,
         preserved_tail: old_openai_history.clone(),
         session: Some(session),
@@ -8570,6 +8586,7 @@ async fn engine_resume_projects_only_the_bounded_canonical_suffix_after_compacti
         ..Default::default()
     };
     let checkpoint = PromptCheckpoint {
+        observed_files: Vec::new(),
         summary: Some("bounded compact summary".to_string()),
         preserved_tail,
         session: Some(session),

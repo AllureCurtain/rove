@@ -749,3 +749,7 @@ An explicit execution resume keeps the original strategy and consumed budget und
 Keep the dispatch barrier on the durable trace path. Direct runners append and synchronize before advancing the tool stream. Supervised runners acknowledge each persisted tool-start ID once, including child tools and command hooks. A storage error cancels before dispatch and prevents successful terminal publication.
 
 Keep protocol metadata in `ModelTurnRequest` and put protocol normalization behind Core. Provider usage snapshots are cumulative within a request. Anthropic cache reads and writes both contribute to prompt tokens. A resume link and its cutoff are saved in the existing run identity header so replay cursors start at the same sequence. Segment-local reports use snapshot deltas, and benchmark aggregates walk the immutable trace chain.
+
+## 2026-12-31 Dispatch identity and observation ownership
+
+Every skipped model request closes its own wire ID. The execution fence describes entry into the executor after approval. This lets recovery distinguish a declined edit from an interrupted write. A kernel owns its file observations even when several kernels share a workspace adapter. Hunk matching exports exact spans so coverage checks and offset translation use the same match as application.

@@ -206,7 +206,7 @@ fn event_transition(
             ProductControlStatus::Pending,
             ProductControlStatus::Accepted,
         )),
-        StreamEvent::MessageAppliedCurrentRun { id } => Some((
+        StreamEvent::MessageAppliedCurrentRun { id, .. } => Some((
             id,
             ProductControlStatus::Accepted,
             ProductControlStatus::Applied,

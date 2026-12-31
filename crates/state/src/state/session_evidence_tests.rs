@@ -178,6 +178,7 @@ fn redaction_precedes_matching_and_only_conversation_text_is_projected() {
         .current
         .trace_writer
         .append_history(&HistoryItem::Compacted(rove_core::history::CompactedItem {
+            compacted_through_seq: None,
             summary: "Aurora summary-only".into(),
             covered_messages: 1,
         }))

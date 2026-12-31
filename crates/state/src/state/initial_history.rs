@@ -208,8 +208,10 @@ pub fn read_history_tail_from<R: std::io::Read + std::io::Seek>(
         ReverseJsonlScanner::new(source)?.with_max_record_bytes(MAX_TRACE_RECORD_BYTES);
     // Collected newest-first, reversed once at the end.
     let mut reversed = Vec::new();
+    let mut boundary = None;
+    let mut marker = None;
     loop {
-        if reversed.len() >= max_items {
+        if reversed.len() + usize::from(marker.is_some()) >= max_items {
             history.truncated = true;
             break;
         }
@@ -224,16 +226,22 @@ pub fn read_history_tail_from<R: std::io::Read + std::io::Seek>(
             }
         };
         history.through_seq = history.through_seq.max(line.seq);
+        if boundary.is_some_and(|cutoff| line.seq <= cutoff) {
+            break;
+        }
         match line.event {
-            TraceEntry::History(item) => {
-                let compacted = matches!(item, HistoryItem::Compacted(_));
-                reversed.push(item);
-                if compacted {
-                    // Everything older is already represented by this summary,
-                    // so the scan is finished rather than cut short.
-                    break;
+            TraceEntry::History(HistoryItem::Compacted(item)) => {
+                // A newer marker supersedes older summaries. Retained transactions
+                // precede the marker on disk but follow its summary in the prompt.
+                if marker.is_none() {
+                    boundary = item.compacted_through_seq;
+                    marker = Some(HistoryItem::Compacted(item));
+                    if boundary.is_none() {
+                        break;
+                    }
                 }
             }
+            TraceEntry::History(item) => reversed.push(item),
             // The source run was itself resumed. Recorded so a caller can walk
             // the chain further back; not followed here, because how much of an
             // ancestor to inherit is the caller's policy, not this reader's.
@@ -250,6 +258,7 @@ pub fn read_history_tail_from<R: std::io::Read + std::io::Seek>(
         }
     }
 
+    reversed.extend(marker);
     reversed.reverse();
     history.items = reversed;
     Ok(history)
@@ -586,6 +595,7 @@ mod tests {
         writer.append_history(&message("ancient")).unwrap();
         writer
             .append_history(&HistoryItem::Compacted(rove_core::history::CompactedItem {
+                compacted_through_seq: None,
                 summary: "earlier turns summarised".to_string(),
                 covered_messages: 1_u32,
             }))
@@ -735,6 +745,7 @@ mod tests {
         writer.append_resume_link(older, 1).unwrap();
         writer
             .append_history(&HistoryItem::Compacted(rove_core::history::CompactedItem {
+                compacted_through_seq: None,
                 summary: "everything so far".to_string(),
                 covered_messages: 1_u32,
             }))

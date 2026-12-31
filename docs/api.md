@@ -119,3 +119,7 @@ A live `run_completed` is published only after terminal artifacts are verified a
 `POST /jobs/{job_id}/approvals/{call_id}` accepts optional `rule: { scope: "session" | "project", command_prefix?: string }` only with `decision: "approve"` and a live rule-capable request. `pending_approvals[].supports_rules` indicates availability; live Web events reconcile the authoritative job snapshot before offering it. Unsupported/stale requests or invalid choices do not create grants; acceptance still awaits shared runtime resolution and canonical events.
 
 `GET /product/workspaces/{workspace_id}/approval-rules` lists active/inactive operator rules; `DELETE /product/workspaces/{workspace_id}/approval-rules/{rule_id}` returns whether that workspace's rule was removed. Both use the same bearer authentication and server-owned workspace resolution as other product routes. There is no standalone create-rule endpoint.
+
+## Tool dispatch and prompt recovery
+
+A rejection may include up to 4096 UTF-8 bytes of `feedback`. A pending call can resolve to `tool_call_skipped` with its call ID, wire ID, tool name, reason and status. A start event follows approval. Tool metadata may include `observed_files` with half-open byte ranges, size and version. Prompt compaction can specify retained history length. Message and steer application events preserve attachment blocks.

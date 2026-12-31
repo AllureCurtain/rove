@@ -164,6 +164,10 @@ impl HookRegistry {
         Self::default().with_post_run(Box::new(SessionMemoryHook))
     }
 
+    pub fn has_pre_tool_hooks(&self) -> bool {
+        !self.pre_tool.is_empty()
+    }
+
     pub fn with_pre_tool(mut self, hook: Box<dyn PreToolHook>) -> Self {
         self.register_pre_tool(hook);
         self

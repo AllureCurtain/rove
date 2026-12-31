@@ -1482,7 +1482,9 @@ impl Engine {
                     session_id, &resolved_agent.profile.profile_hash,
                     &rove_foundation::prompt_metadata::tool_signature(&run_descriptors),
                 ));
+                let observed = resume_checkpoint.filter(|_| resumes_execution).map(|c| c.observed_files.as_slice()).unwrap_or_default();
                 let loop_context = LoopContext {
+                    file_reads: Arc::new(rove_tools::file_reads::FileReadState::restore(observed)),
                     model: self.model.as_ref(),
                     model_shared: Some(Arc::clone(&self.model)),
                     registry: &run_registry,
@@ -1742,7 +1744,8 @@ fn append_trace(
     trace_writer.fence().append(&persisted)?;
     if !review_mode {
         for item in history_projector.project(event) {
-            trace_writer.append_history(&item)?;
+            let seq = trace_writer.append_history_with_seq(&item)?;
+            history_projector.recorded(&item, seq);
         }
     }
     Ok(())

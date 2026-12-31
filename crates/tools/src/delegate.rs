@@ -249,6 +249,7 @@ impl Tool for DelegateTool {
             // It spends the parent budget and can run other tools, so it must
             // never run inside a parallel batch.
             parallel_safe: false,
+            interactive: false,
             capability_id: Some("agent.delegate.task".to_string()),
             capability: None,
         }

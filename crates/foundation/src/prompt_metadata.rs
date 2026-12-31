@@ -121,6 +121,17 @@ pub fn estimate_message_tokens(message: &Message) -> usize {
 
     MESSAGE_OVERHEAD_TOKENS
         + estimate_text_tokens(&message.content)
+        + message
+            .content_blocks
+            .iter()
+            .map(|block| match block {
+                rove_models::ContentBlock::Image { .. } => 1_024,
+                rove_models::ContentBlock::Text { text } if message.content.is_empty() => {
+                    estimate_text_tokens(text)
+                }
+                _ => 0,
+            })
+            .sum::<usize>()
         + tool_call_tokens
         + tool_call_id_tokens
 }
@@ -131,8 +142,17 @@ pub fn message_bytes(message: &Message) -> usize {
         .unwrap_or_default()
 }
 
-fn estimate_text_tokens(text: &str) -> usize {
-    text.chars().count().div_ceil(CHARS_PER_TOKEN).max(1)
+pub fn estimate_text_tokens(text: &str) -> usize {
+    let mut ascii = 0usize;
+    let mut other = 0usize;
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            ascii += 1;
+        } else {
+            other += 1;
+        }
+    }
+    (ascii.div_ceil(CHARS_PER_TOKEN) + other).max(1)
 }
 
 pub fn tool_signature(tools: &[ToolDescriptor]) -> String {
@@ -189,6 +209,7 @@ mod tests {
             parameters: serde_json::json!({ "type": "object" }),
             destructive: false,
             parallel_safe: true,
+            interactive: false,
             capability_id: None,
             capability: None,
         };
@@ -198,6 +219,7 @@ mod tests {
             parameters: serde_json::json!({ "type": "object" }),
             destructive: true,
             parallel_safe: false,
+            interactive: false,
             capability_id: None,
             capability: None,
         };
@@ -218,6 +240,7 @@ mod tests {
             parameters: serde_json::json!({ "type": "object" }),
             destructive: false,
             parallel_safe: true,
+            interactive: false,
             capability_id: None,
             capability: None,
         }]);

@@ -109,6 +109,7 @@ impl SteerMessage {
 
 #[derive(Debug, Clone)]
 pub(crate) struct AcceptedSteer {
+    pub content_blocks: Vec<rove_models::ContentBlock>,
     pub id: String,
     pub unified_message: bool,
 }
@@ -127,10 +128,12 @@ pub(crate) fn steer_accepted_event(steer: SteerMessage) -> rove_foundation::even
 pub(crate) fn steer_applied_event(steer: &AcceptedSteer) -> rove_foundation::events::StreamEvent {
     if steer.unified_message {
         rove_foundation::events::StreamEvent::MessageAppliedCurrentRun {
+            content_blocks: steer.content_blocks.clone(),
             id: steer.id.clone(),
         }
     } else {
         rove_foundation::events::StreamEvent::SteerApplied {
+            content_blocks: steer.content_blocks.clone(),
             id: steer.id.clone(),
         }
     }

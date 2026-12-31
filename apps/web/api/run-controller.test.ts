@@ -430,7 +430,7 @@ describe("live scoped approval availability", () => {
     client.submitApproval.mockResolvedValue({ ...snapshot, event_count: 3 });
     const rule = { scope: "session" as const, command_prefix: "cargo test" };
     await controller.approve("job-1", "call-1", "approve", "run-1", rule);
-    expect(client.submitApproval).toHaveBeenCalledWith("job-1", "call-1", "approve", rule);
+    expect(client.submitApproval).toHaveBeenCalledWith("job-1", "call-1", "approve", rule, undefined);
   });
   it("discards live approval refresh after focus changes", async () => {
     client.fetchJobState.mockResolvedValue(snapshot);

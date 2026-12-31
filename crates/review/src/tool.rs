@@ -506,6 +506,7 @@ fn descriptor(
         parameters,
         destructive: false,
         parallel_safe: true,
+        interactive: false,
         capability_id: Some(capability.to_string()),
         capability: None,
     }

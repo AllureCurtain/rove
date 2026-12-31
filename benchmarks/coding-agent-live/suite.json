@@ -328,7 +328,7 @@
       "oracles": [
         {
           "kind": "trace_has_event",
-          "event_type": "tool_call_failed",
+          "event_type": "tool_call_skipped",
           "hard": true
         },
         {

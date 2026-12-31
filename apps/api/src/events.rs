@@ -106,8 +106,8 @@ impl ToolApprovalProvider for ApiApprovalProvider {
                 });
             }
         }
-        Ok(PendingToolApproval::new(async move {
-            rx.await.unwrap_or(ApprovalDecision::Reject)
+        Ok(PendingToolApproval::with_feedback(async move {
+            rx.await.unwrap_or_else(|_| ApprovalDecision::Reject.into())
         }))
     }
 }
@@ -444,7 +444,7 @@ pub(crate) async fn reject_pending_approvals(record: &JobRecord, index: &StateIn
         {
             tracing::warn!(job_id = %record.job_id, call_id = %call_id, "failed to mark pending approval cancelled: {err}");
         }
-        let _ = approval.tx.send(ApprovalDecision::Reject);
+        let _ = approval.tx.send(ApprovalDecision::Reject.into());
     }
 }
 

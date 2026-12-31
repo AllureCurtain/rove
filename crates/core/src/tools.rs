@@ -621,6 +621,7 @@ mod tests {
                 },
                 destructive: false,
                 parallel_safe: true,
+                interactive: false,
                 capability_id: self.capability_id.clone(),
                 capability: None,
             }

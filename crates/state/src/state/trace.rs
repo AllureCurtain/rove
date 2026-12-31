@@ -186,6 +186,13 @@ impl TraceWriter {
     /// high-water mark is still advanced so a writer restart cannot reuse a
     /// sequence number already written to the trace file.
     pub fn append_history(&self, item: &rove_core::history::HistoryItem) -> std::io::Result<()> {
+        self.append_history_with_seq(item).map(|_| ())
+    }
+
+    pub fn append_history_with_seq(
+        &self,
+        item: &rove_core::history::HistoryItem,
+    ) -> std::io::Result<u64> {
         let seq = self.next_seq.fetch_add(1, Ordering::SeqCst);
         let line = TraceLine {
             ts: now_rfc3339(),
@@ -196,7 +203,7 @@ impl TraceWriter {
         if let (Some(index), Some(run_id)) = (&self.index, self.run_id) {
             self.record_result(index.advance_event_seq(run_id, seq))?;
         }
-        Ok(())
+        Ok(seq)
     }
 
     /// Open a resumed run's trace with the run it continues.

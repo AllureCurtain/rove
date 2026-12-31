@@ -654,9 +654,17 @@ fn report_with_agent_output(report: &Value) -> Value {
 fn ledger_from_trace(trace: &[Value], truth: &FixtureTruth) -> Vec<FixtureLedgerEntry> {
     let mut ledger = Vec::new();
     let mut pending = BTreeMap::<String, usize>::new();
+    let mut requested = BTreeMap::new();
     for event in trace {
         match event.get("type").and_then(Value::as_str) {
-            Some("tool_call_started") => {
+            Some("llm_message") => {
+                requested.clear();
+                for call in event["tool_calls"].as_array().into_iter().flatten() {
+                    requested.insert(json_scalar(call.get("id")), call["args"].clone());
+                }
+            }
+            Some(kind @ ("tool_call_started" | "tool_call_skipped")) => {
+                let skipped = kind == "tool_call_skipped";
                 let internal_id = json_scalar(event.get("call_id"));
                 let call_id = event
                     .get("tool_use_id")
@@ -676,20 +684,34 @@ fn ledger_from_trace(trace: &[Value], truth: &FixtureTruth) -> Vec<FixtureLedger
                 let index = ledger.len();
                 ledger.push(FixtureLedgerEntry {
                     ordinal: (index + 1) as u64,
-                    call_id,
+                    call_id: call_id.clone(),
                     tool_name,
                     capability_id,
                     arguments: event
                         .get("args")
                         .cloned()
+                        .or_else(|| requested.remove(&call_id))
                         .unwrap_or_else(|| serde_json::json!({})),
-                    commit_point: "dispatched".to_string(),
-                    response_status: "pending".to_string(),
+                    commit_point: if skipped { "skipped" } else { "dispatched" }.into(),
+                    response_status: if !skipped {
+                        "pending"
+                    } else if event["status"] == "rejected"
+                        || event["reason"]
+                            .as_str()
+                            .is_some_and(|reason| reason.starts_with("Permission denied:"))
+                    {
+                        "error:permission_denied"
+                    } else {
+                        "skipped"
+                    }
+                    .into(),
                     mutation_key: None,
                     evidence_ids: Vec::new(),
                     session_id: None,
                 });
-                pending.insert(internal_id, index);
+                if !skipped {
+                    pending.insert(internal_id, index);
+                }
             }
             Some("tool_call_completed") => {
                 let internal_id = json_scalar(event.get("call_id"));

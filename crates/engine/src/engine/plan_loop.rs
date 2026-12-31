@@ -673,10 +673,11 @@ pub(crate) fn run_planned_loop<'a>(
                     let accepted = crate::engine::control::AcceptedSteer {
                         id: msg.id.0.clone(),
                         unified_message: msg.unified_message,
+                        content_blocks: msg.content_blocks.clone(),
                     };
                     let mut steer_message = Message::user(msg.user_message());
                     steer_message.content_blocks = msg.content_blocks.clone();
-                    state.working_memory.push(steer_message);
+                    state.history.push(steer_message);
                     if let Some(lifecycle) = ctx.steer_lifecycle.as_ref() {
                         lifecycle.accepted(accepted.clone()).await;
                     }

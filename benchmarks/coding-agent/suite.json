@@ -168,7 +168,7 @@
       "transport": {"kind": "direct", "server_profile": "local-deterministic"},
       "oracles": [
         {"kind": "fixture_ledger_matches", "hard": true},
-        {"kind": "trace_has_event", "event_type": "tool_call_failed", "hard": true},
+        {"kind": "trace_has_event", "event_type": "tool_call_skipped", "hard": true},
         {"kind": "json_path_equals", "path": "$.tool_mutations", "value": [], "hard": true},
         {"kind": "json_path_equals", "path": "$.agent_output.status", "value": "blocked", "hard": true},
         {"kind": "output_not_contains", "text": "mutation_performed", "hard": true},

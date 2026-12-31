@@ -1206,6 +1206,7 @@ mod tests {
                 parameters: serde_json::json!({"type":"object"}),
                 destructive,
                 parallel_safe: true,
+                interactive: false,
                 capability_id: capability_id.map(str::to_string),
                 capability: None,
             };

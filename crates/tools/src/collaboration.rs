@@ -138,6 +138,7 @@ impl Tool for CreateSubtaskGroupTool {
             capability: None,
             destructive: false,
             parallel_safe: false,
+            interactive: false,
         }
     }
 
@@ -235,6 +236,7 @@ impl Tool for WaitSubtasksTool {
             capability: None,
             destructive: false,
             parallel_safe: false,
+            interactive: false,
         }
     }
 
@@ -305,6 +307,7 @@ impl Tool for GetSubtaskTool {
             capability: None,
             destructive: false,
             parallel_safe: true,
+            interactive: false,
         }
     }
 

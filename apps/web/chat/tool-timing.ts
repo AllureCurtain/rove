@@ -161,6 +161,7 @@ export function arrivalKeyForStreamEvent(event: StreamEvent): string | null {
     case "tool_call_started":
     case "tool_call_approval_needed":
     case "tool_call_completed":
+    case "tool_call_skipped":
     case "tool_call_failed":
       return toolArrivalKey(event.call_id);
     case "input_needed":

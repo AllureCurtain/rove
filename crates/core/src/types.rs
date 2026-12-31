@@ -46,6 +46,8 @@ pub struct ToolDescriptor {
     pub parameters: serde_json::Value,
     pub destructive: bool,
     pub parallel_safe: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interactive: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -130,7 +132,18 @@ pub enum ToolRiskLevel {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+pub struct FileObservationFact {
+    pub path: String,
+    pub version: String,
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub total_bytes: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
 pub struct ToolExecutionMetadata {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub observed_files: Vec<FileObservationFact>,
     pub status: ToolExecutionStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
@@ -166,6 +179,7 @@ mod tests {
             parameters: serde_json::json!({"type":"object"}),
             destructive: true,
             parallel_safe: false,
+            interactive: false,
             capability_id: Some("workspace.fs.write".to_string()),
             capability: Some(ToolCapability {
                 status: "enabled".to_string(),

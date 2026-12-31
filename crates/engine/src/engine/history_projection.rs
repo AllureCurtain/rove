@@ -32,6 +32,7 @@ struct PendingTool {
 #[derive(Debug, Default)]
 pub(crate) struct HistoryProjector {
     user_message_emitted: bool,
+    message_sequences: Vec<u64>,
     pending_tools: HashMap<CallId, PendingTool>,
     pending_hooks: HashSet<CallId>,
     pending_steers: HashMap<String, String>,
@@ -41,6 +42,12 @@ pub(crate) struct HistoryProjector {
 impl HistoryProjector {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn recorded(&mut self, item: &HistoryItem, seq: u64) {
+        if matches!(item, HistoryItem::Message(_)) {
+            self.message_sequences.push(seq);
+        }
     }
 
     /// Project one event into zero or more model-visible history items.
@@ -59,6 +66,25 @@ impl HistoryProjector {
                 message.content_blocks = content_blocks.clone();
                 vec![HistoryItem::Message(message)]
             }
+            StreamEvent::PromptCompacted {
+                summary: Some(summary),
+                state,
+                ..
+            } => {
+                let Some(retain) = state.retained_history_messages else {
+                    return Vec::new();
+                };
+                let covered = self.message_sequences.len().saturating_sub(retain);
+                let cutoff = self.message_sequences[..covered]
+                    .last()
+                    .copied()
+                    .unwrap_or(0);
+                vec![HistoryItem::Compacted(rove_core::history::CompactedItem {
+                    compacted_through_seq: Some(cutoff),
+                    summary: summary.clone(),
+                    covered_messages: u32::try_from(state.source_message_count).unwrap_or(u32::MAX),
+                })]
+            }
             StreamEvent::LlmMessage {
                 full, tool_calls, ..
             } => {
@@ -70,17 +96,27 @@ impl HistoryProjector {
                 self.pending_steers.insert(id.clone(), content.clone());
                 Vec::new()
             }
-            StreamEvent::SteerApplied { id } => match self.pending_steers.remove(id) {
-                Some(content) => vec![HistoryItem::Message(Message::user(content))],
-                None => Vec::new(),
-            },
+            StreamEvent::SteerApplied { id, content_blocks } => {
+                match self.pending_steers.remove(id) {
+                    Some(content) => {
+                        let mut user = Message::user(content);
+                        user.content_blocks.clone_from(content_blocks);
+                        vec![HistoryItem::Message(user)]
+                    }
+                    None => Vec::new(),
+                }
+            }
             StreamEvent::MessageQueued { id, content } => {
                 self.pending_messages.insert(id.clone(), content.clone());
                 Vec::new()
             }
-            StreamEvent::MessageAppliedCurrentRun { id } => {
+            StreamEvent::MessageAppliedCurrentRun { id, content_blocks } => {
                 match self.pending_messages.remove(id) {
-                    Some(content) => vec![HistoryItem::Message(Message::user(content))],
+                    Some(content) => {
+                        let mut user = Message::user(content);
+                        user.content_blocks.clone_from(content_blocks);
+                        vec![HistoryItem::Message(user)]
+                    }
                     None => Vec::new(),
                 }
             }
@@ -123,6 +159,27 @@ impl HistoryProjector {
                     canonical_status(&result.metadata.status),
                 );
                 vec![HistoryItem::Message(message)]
+            }
+            StreamEvent::ToolCallSkipped {
+                hook: None,
+                call_id,
+                tool_use_id,
+                name,
+                reason,
+                status,
+            } => {
+                let status = if *status == rove_foundation::events::ToolSkipStatus::Rejected {
+                    ToolResultStatus::Rejected
+                } else {
+                    ToolResultStatus::Error
+                };
+                vec![HistoryItem::Message(Message::tool_with_status(
+                    format!("Error: {reason}"),
+                    tool_use_id.clone(),
+                    Some(internal_call_id_for(call_id)),
+                    Some(name.clone()),
+                    status,
+                ))]
             }
             StreamEvent::ToolCallFailed {
                 call_id,
@@ -296,6 +353,7 @@ mod tests {
                 .is_empty()
         );
         let applied = projector.project(&StreamEvent::SteerApplied {
+            content_blocks: Vec::new(),
             id: "s-1".to_string(),
         });
         assert_eq!(applied.len(), 1);

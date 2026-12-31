@@ -9,7 +9,7 @@ use crate::types::{JobId, RunId, SessionId, TaskState};
 use rove_core::CallId;
 use rove_foundation::events::StreamEvent;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 9;
+pub const CURRENT_SCHEMA_VERSION: i64 = 10;
 const DEFAULT_BUSY_TIMEOUT_MS: u64 = 5_000;
 /// Upper bound on the durable events one `run_event_snapshot` read returns.
 ///
@@ -477,6 +477,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
     (7, "workspace_knowledge_wiki", MIGRATION_007),
     (8, "knowledge_pending_links", MIGRATION_008),
     (9, "knowledge_watch_directories", MIGRATION_009),
+    (
+        10,
+        "approval_feedback",
+        "ALTER TABLE pending_approvals ADD COLUMN feedback TEXT;",
+    ),
 ];
 
 #[derive(Debug, Clone)]
@@ -644,6 +649,7 @@ pub struct ApprovalHistoryEntry {
     pub reason: String,
     pub status: String,
     pub decided_via: Option<String>,
+    pub feedback: Option<String>,
     pub requested_at: String,
     pub updated_at: String,
 }
@@ -2085,6 +2091,21 @@ impl StateIndex {
         self.mark_pending_status("pending_approvals", "call_id", call_id, status)
     }
 
+    pub async fn record_approval_resolution_async(
+        &self,
+        call_id: CallId,
+        status: String,
+        decided_via: String,
+        feedback: Option<String>,
+    ) -> std::io::Result<()> {
+        let index = self.clone();
+        tokio::task::spawn_blocking(move || {
+            index.record_resolution(call_id, &status, &decided_via, feedback.as_deref())
+        })
+        .await
+        .map_err(std::io::Error::other)?
+    }
+
     pub async fn record_approval_decision_async(
         &self,
         call_id: CallId,
@@ -2109,15 +2130,25 @@ impl StateIndex {
         status: &str,
         decided_via: &str,
     ) -> std::io::Result<()> {
+        self.record_resolution(call_id, status, decided_via, None)
+    }
+
+    fn record_resolution(
+        &self,
+        call_id: CallId,
+        status: &str,
+        decided_via: &str,
+        feedback: Option<&str>,
+    ) -> std::io::Result<()> {
         let conn = self.connect()?;
         let now = now_rfc3339();
         conn.execute(
             r#"
             UPDATE pending_approvals
-            SET status = ?2, decided_via = ?3, updated_at = ?4
+            SET status = ?2, decided_via = ?3, updated_at = ?4, feedback = ?5
             WHERE call_id = ?1
             "#,
-            params![call_id.to_string(), status, decided_via, now],
+            params![call_id.to_string(), status, decided_via, now, feedback],
         )
         .map_err(io_other)?;
         Ok(())
@@ -2159,7 +2190,7 @@ impl StateIndex {
         let sql = format!(
             r#"
             SELECT call_id, job_id, run_id, name, args_json, reason, status,
-                   decided_via, created_at, updated_at
+                   decided_via, created_at, updated_at, feedback
             FROM pending_approvals
             WHERE run_id IN ({placeholders})
             ORDER BY updated_at DESC, call_id DESC
@@ -2183,6 +2214,7 @@ impl StateIndex {
                     reason: row.get(5)?,
                     status: row.get(6)?,
                     decided_via: row.get(7)?,
+                    feedback: row.get(10)?,
                     requested_at: row.get(8)?,
                     updated_at: row.get(9)?,
                 })
@@ -2234,7 +2266,7 @@ impl StateIndex {
             SELECT run_id, seq, event_name, event_json
             FROM events
             WHERE run_id IN ({placeholders})
-                AND event_name IN ('tool_call_completed', 'tool_call_failed')
+                AND event_name IN ('tool_call_completed', 'tool_call_failed', 'tool_call_skipped')
             ORDER BY run_id ASC, seq ASC
             LIMIT ?
             "#
@@ -3075,7 +3107,12 @@ fn apply_one_migration(
         transaction.commit().map_err(io_other)?;
         return Ok(());
     }
-    transaction.execute_batch(sql).map_err(io_other)?;
+    let existing_feedback = version == 10 && transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('pending_approvals') WHERE name='feedback')", [], |row| row.get::<_,bool>(0),
+    ).map_err(io_other)?;
+    if !existing_feedback {
+        transaction.execute_batch(sql).map_err(io_other)?;
+    }
     transaction
         .execute(
             "INSERT INTO schema_migrations(version, name, applied_at) VALUES (?1, ?2, ?3)",

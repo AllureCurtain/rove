@@ -271,14 +271,14 @@ export function RoveWorkbench() {
     }
   }
 
-  async function handleApproval(tool: ToolCallView, decision: "approve" | "reject", rule?: ApprovalRuleChoice) {
+  async function handleApproval(tool: ToolCallView, decision: "approve" | "reject", rule?: ApprovalRuleChoice, feedback?: string) {
     if (!state.activeJobId || approvalBusy || !tool.pendingApproval) {
       return;
     }
 
     setApprovalBusy(tool.id);
     try {
-      const jobState = await submitApproval(state.activeJobId, tool.id, decision, rule);
+      const jobState = await submitApproval(state.activeJobId, tool.id, decision, rule, feedback);
       dispatch({
         type: "approval_decision",
         callId: tool.id,

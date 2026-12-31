@@ -261,6 +261,7 @@ impl Tool for GatedProbe {
             }),
             destructive: true,
             parallel_safe: false,
+            interactive: false,
             capability_id: None,
             capability: None,
         }
@@ -1459,8 +1460,10 @@ async fn an_approval_gated_tool_call_inside_the_recovery_turn_is_still_gated() {
     assert!(
         events.iter().any(|event| matches!(
             event,
-            StreamEvent::ToolCallFailed { error, .. }
-                if error.to_string().contains("requires explicit approval")
+            StreamEvent::ToolCallSkipped {
+                status: rove_foundation::events::ToolSkipStatus::Rejected,
+                ..
+            }
         )),
         "the refusal must be typed and visible: {events:?}"
     );

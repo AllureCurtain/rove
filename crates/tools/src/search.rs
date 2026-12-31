@@ -179,6 +179,7 @@ impl Tool for SearchCodeTool {
             }),
             destructive: false,
             parallel_safe: true,
+            interactive: false,
             capability_id: Some("workspace.search.text".to_string()),
             capability: None,
         }

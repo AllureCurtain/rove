@@ -4223,7 +4223,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, crate::state::index::CURRENT_SCHEMA_VERSION);
         let count: i64 = connection
             .query_row(
                 "SELECT COUNT(*) FROM knowledge_pages_fts WHERE knowledge_pages_fts MATCH ?1",
