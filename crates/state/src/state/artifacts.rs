@@ -216,11 +216,24 @@ impl RunArtifactRecorder {
 
     pub async fn record_event(&mut self, event: &StreamEvent, state_store: &StateStore) {
         self.refresh_last_event_seq(state_store).await;
+        self.execution_lifecycle.last_active_at_ms = Some(chrono::Utc::now().timestamp_millis());
         self.segment_usage.observe_model_usage(event);
         let observed_usage = self
             .execution_lifecycle
             .budget_usage
             .observe_model_usage(event);
+        let observed_evidence = match self.execution_lifecycle.evidence.as_mut() {
+            Some(evidence) => evidence.observe(event),
+            None => {
+                let mut ledger = rove_foundation::execution::RunEvidenceLedger::default();
+                if ledger.observe(event) {
+                    self.execution_lifecycle.evidence = Some(ledger);
+                    true
+                } else {
+                    false
+                }
+            }
+        };
         match event {
             StreamEvent::RunStarted { content_blocks, .. } => {
                 if !content_blocks.is_empty()
@@ -754,7 +767,7 @@ impl RunArtifactRecorder {
                 }
                 self.write_snapshot(state_store).await;
             }
-            _ if observed_usage => self.write_snapshot(state_store).await,
+            _ if observed_usage || observed_evidence => self.write_snapshot(state_store).await,
             _ => {}
         }
     }

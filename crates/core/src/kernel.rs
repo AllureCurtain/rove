@@ -212,6 +212,14 @@ pub trait AgentKernelHost: Send {
         cancel_token: CancellationToken,
     ) -> BoxFuture<'a, KernelHook<KernelFinalAction, Self::Event, Self::Stop>>;
 
+    fn completion_checks<'a>(
+        &'a mut self,
+        _state: &'a mut KernelState,
+        _cancel_token: CancellationToken,
+    ) -> BoxStream<'a, KernelToolTurnItem<Self::Event, KernelFinalAction>> {
+        Box::pin(futures::stream::empty())
+    }
+
     fn malformed_retry_message(&self, reason: &str) -> String {
         format!("Your previous output could not be parsed: {reason}. Please try again.")
     }
@@ -235,6 +243,7 @@ where
     H::Output: 'a,
 {
     Box::pin(async_stream::stream! {
+        let mut truncated_tool_retries: u8 = 0;
         loop {
             if cancel_token.is_cancelled() {
                 yield finished_item(&mut host, state, KernelTermination::Cancelled);
@@ -390,6 +399,35 @@ where
                             }
                             match value {
                                 KernelFinalAction::Complete => {
+                                    let next_action = {
+                                        let mut checks = host.completion_checks(
+                                            &mut state,
+                                            cancel_token.clone(),
+                                        );
+                                        loop {
+                                            match checks.next().await {
+                                                Some(KernelToolTurnItem::Event(event)) => {
+                                                    yield KernelItem::Event(event);
+                                                }
+                                                Some(KernelToolTurnItem::Cancelled) => {
+                                                    drop(checks);
+                                                    yield finished_item(
+                                                        &mut host,
+                                                        state,
+                                                        KernelTermination::Cancelled,
+                                                    );
+                                                    return;
+                                                }
+                                                Some(KernelToolTurnItem::Finished(action)) => {
+                                                    break Some(action);
+                                                }
+                                                None => break None,
+                                            }
+                                        }
+                                    };
+                                    if matches!(next_action, Some(KernelFinalAction::Continue)) {
+                                        continue;
+                                    }
                                     yield finished_item(
                                         &mut host,
                                         state,
@@ -453,11 +491,11 @@ where
                 let (events, history) = skipped_tools::<H>(&tool_action, &turn, reason);
                 state.history.extend(history);
                 for event in events { yield KernelItem::Event(event); }
-                if limits.max_repairs.is_some_and(|limit| state.repairs >= limit) {
+                if truncated_tool_retries >= 2 {
                     yield finished_item(&mut host, state, KernelTermination::RepairLimit);
                     return;
                 }
-                state.repairs = state.repairs.saturating_add(1);
+                truncated_tool_retries += 1;
                 continue;
             }
             let call_count = host.tool_call_cost(&tool_action).max(tool_action.call_count());
@@ -499,6 +537,13 @@ where
                         Some(KernelToolTurnItem::Finished(outcome)) => break outcome,
                         Some(KernelToolTurnItem::Cancelled) => {
                             drop(tool_stream);
+                            let unexecuted = call_count.saturating_sub(dispatched.unwrap_or(0));
+                            if unexecuted > 0 {
+                                state.tool_calls = state.tool_calls.saturating_sub(unexecuted);
+                                if let Some(budget) = host.shared_tool_budget() {
+                                    budget.release_unexecuted(unexecuted);
+                                }
+                            }
                             yield finished_item(
                                 &mut host,
                                 state,
@@ -604,4 +649,310 @@ fn finished_item<H: AgentKernelHost>(
 
 fn add_usage(total: &mut Usage, current: &Usage) {
     total.accumulate(current);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+
+    use super::*;
+    use crate::CallId;
+    use rove_models::{AssistantTurn, StopReason, ToolCallRef};
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum TestEvent {
+        Dispatched(String),
+        Skipped(String),
+        CheckRan(String),
+    }
+
+    struct StubHost {
+        turns: VecDeque<ModelTurn>,
+        tool_stream_items: Vec<Vec<KernelToolTurnItem<TestEvent, ()>>>,
+        completion_check_items: VecDeque<Vec<KernelToolTurnItem<TestEvent, KernelFinalAction>>>,
+        shared_budget: Option<SharedToolBudget>,
+        executed_tools: u32,
+    }
+
+    impl StubHost {
+        fn new(turns: Vec<ModelTurn>) -> Self {
+            Self {
+                turns: turns.into(),
+                tool_stream_items: Vec::new(),
+                completion_check_items: VecDeque::new(),
+                shared_budget: None,
+                executed_tools: 0,
+            }
+        }
+    }
+
+    impl AgentKernelHost for StubHost {
+        type Event = TestEvent;
+        type Stop = ();
+        type ToolOutcome = ();
+        type Output = u32;
+
+        fn before_model_turn<'a>(
+            &'a mut self,
+            state: &'a mut KernelState,
+            _cancel_token: CancellationToken,
+        ) -> BoxStream<'a, KernelBeforeModelTurnItem<Self::Event, Self::Stop>> {
+            let messages = state.history.clone();
+            Box::pin(futures::stream::once(async move {
+                KernelBeforeModelTurnItem::Ready(messages)
+            }))
+        }
+
+        fn model_turn<'a>(
+            &'a mut self,
+            _messages: Vec<Message>,
+            _cancel_token: CancellationToken,
+        ) -> BoxStream<'a, KernelModelTurnItem<Self::Event>> {
+            let turn = self.turns.pop_front().expect("unexpected model turn");
+            Box::pin(futures::stream::once(async move {
+                KernelModelTurnItem::Finished(turn)
+            }))
+        }
+
+        fn after_model_turn<'a>(
+            &'a mut self,
+            _state: &'a mut KernelState,
+            _turn: &'a ModelTurn,
+            _cancel_token: CancellationToken,
+        ) -> BoxFuture<'a, KernelHook<(), Self::Event, Self::Stop>> {
+            Box::pin(async { KernelHook::continue_with(()) })
+        }
+
+        fn skipped_tool_event(call: &ToolCallAction, _reason: &str) -> Option<Self::Event> {
+            Some(TestEvent::Skipped(call.name.clone()))
+        }
+
+        fn tool_dispatch(event: &Self::Event) -> Option<bool> {
+            matches!(event, TestEvent::Dispatched(_)).then_some(true)
+        }
+
+        fn shared_tool_budget(&self) -> Option<&SharedToolBudget> {
+            self.shared_budget.as_ref()
+        }
+
+        fn tool_turn<'a>(
+            &'a mut self,
+            _action: KernelToolAction,
+            _cancel_token: CancellationToken,
+        ) -> BoxStream<'a, KernelToolTurnItem<Self::Event, Self::ToolOutcome>> {
+            self.executed_tools += 1;
+            let items = if self.tool_stream_items.is_empty() {
+                vec![KernelToolTurnItem::Finished(())]
+            } else {
+                self.tool_stream_items.remove(0)
+            };
+            Box::pin(futures::stream::iter(items))
+        }
+
+        fn tool_history(
+            &mut self,
+            _full_response: &str,
+            _outcome: &Self::ToolOutcome,
+        ) -> Vec<Message> {
+            Vec::new()
+        }
+
+        fn after_tool_turn<'a>(
+            &'a mut self,
+            _state: &'a mut KernelState,
+            _outcome: &'a Self::ToolOutcome,
+            _cancel_token: CancellationToken,
+        ) -> BoxFuture<'a, KernelHook<(), Self::Event, Self::Stop>> {
+            Box::pin(async { KernelHook::continue_with(()) })
+        }
+
+        fn after_final<'a>(
+            &'a mut self,
+            _state: &'a mut KernelState,
+            _output: &'a str,
+            _cancel_token: CancellationToken,
+        ) -> BoxFuture<'a, KernelHook<KernelFinalAction, Self::Event, Self::Stop>> {
+            Box::pin(async { KernelHook::continue_with(KernelFinalAction::Complete) })
+        }
+
+        fn completion_checks<'a>(
+            &'a mut self,
+            _state: &'a mut KernelState,
+            _cancel_token: CancellationToken,
+        ) -> BoxStream<'a, KernelToolTurnItem<Self::Event, KernelFinalAction>> {
+            let items = self.completion_check_items.pop_front().unwrap_or_default();
+            Box::pin(futures::stream::iter(items))
+        }
+
+        fn finish_output(&mut self, _state: &KernelState) -> Self::Output {
+            self.executed_tools
+        }
+    }
+
+    fn truncated_tool_turn(name: &str) -> ModelTurn {
+        let call_id = CallId::new();
+        ModelTurn {
+            full_response: String::new(),
+            action: Action::ToolCall {
+                call_id,
+                tool_use_id: Some("tu-1".to_string()),
+                name: name.to_string(),
+                args: serde_json::json!({}),
+            },
+            usage: Usage::default(),
+            tool_calls: vec![ToolCallRef {
+                id: "tu-1".to_string(),
+                name: name.to_string(),
+                args: serde_json::json!({}),
+            }],
+            assistant_turn: Box::new(AssistantTurn::default()),
+            stop_reason: StopReason::MaxTokens,
+        }
+    }
+
+    fn final_turn(text: &str) -> ModelTurn {
+        ModelTurn {
+            full_response: text.to_string(),
+            action: Action::Final {
+                text: text.to_string(),
+            },
+            usage: Usage::default(),
+            tool_calls: Vec::new(),
+            assistant_turn: Box::new(AssistantTurn::default()),
+            stop_reason: StopReason::EndTurn,
+        }
+    }
+
+    #[tokio::test]
+    async fn max_tokens_tool_calls_allow_two_retries_without_charging_repairs() {
+        let host = StubHost::new(vec![
+            truncated_tool_turn("read_file"),
+            truncated_tool_turn("read_file"),
+            truncated_tool_turn("read_file"),
+        ]);
+        let limits = KernelLimits {
+            max_repairs: Some(1),
+            ..KernelLimits::default()
+        };
+        let items: Vec<_> = run_agent_kernel(
+            host,
+            KernelState::new(vec![Message::user("hi")]),
+            limits,
+            CancellationToken::new(),
+        )
+        .collect()
+        .await;
+
+        let skipped_count = items
+            .iter()
+            .filter(|item| matches!(item, KernelItem::Event(TestEvent::Skipped(_))))
+            .count();
+        assert_eq!(skipped_count, 3);
+
+        let finished = items
+            .into_iter()
+            .find_map(|item| match item {
+                KernelItem::Finished(result) => Some(result),
+                _ => None,
+            })
+            .unwrap();
+        assert!(matches!(
+            finished.termination,
+            KernelTermination::RepairLimit
+        ));
+        assert_eq!(finished.state.model_turns, 3);
+        assert_eq!(finished.state.repairs, 0);
+        assert_eq!(finished.extension, 0);
+    }
+
+    #[tokio::test]
+    async fn cancelled_tool_turn_refunds_unexecuted_reserved_tool_calls() {
+        let calls = (0..3)
+            .map(|idx| ToolCallAction {
+                call_id: CallId::new(),
+                tool_use_id: Some(format!("tu-{idx}")),
+                name: format!("tool_{idx}"),
+                args: serde_json::json!({}),
+            })
+            .collect();
+        let turn = ModelTurn {
+            full_response: String::new(),
+            action: Action::ToolBatch { calls },
+            usage: Usage::default(),
+            tool_calls: Vec::new(),
+            assistant_turn: Box::new(AssistantTurn::default()),
+            stop_reason: StopReason::ToolUse,
+        };
+        let shared = SharedToolBudget::new(Some(10));
+        let mut host = StubHost::new(vec![turn]);
+        host.shared_budget = Some(shared.clone());
+        host.tool_stream_items.push(vec![
+            KernelToolTurnItem::Event(TestEvent::Dispatched("tool_0".to_string())),
+            KernelToolTurnItem::Cancelled,
+        ]);
+
+        let items: Vec<_> = run_agent_kernel(
+            host,
+            KernelState::new(vec![Message::user("run batch")]),
+            KernelLimits::default(),
+            CancellationToken::new(),
+        )
+        .collect()
+        .await;
+
+        let finished = items
+            .into_iter()
+            .find_map(|item| match item {
+                KernelItem::Finished(result) => Some(result),
+                _ => None,
+            })
+            .unwrap();
+        assert!(matches!(finished.termination, KernelTermination::Cancelled));
+        assert_eq!(finished.state.tool_calls, 1);
+        assert_eq!(shared.consumed(), 1);
+    }
+
+    #[tokio::test]
+    async fn completion_checks_can_continue_then_complete() {
+        let mut host = StubHost::new(vec![final_turn("draft 1"), final_turn("final answer")]);
+        host.completion_check_items.push_back(vec![
+            KernelToolTurnItem::Event(TestEvent::CheckRan("stop-hook-continue".to_string())),
+            KernelToolTurnItem::Finished(KernelFinalAction::Continue),
+        ]);
+        host.completion_check_items.push_back(vec![
+            KernelToolTurnItem::Event(TestEvent::CheckRan("stop-hook-pass".to_string())),
+            KernelToolTurnItem::Finished(KernelFinalAction::Complete),
+        ]);
+
+        let items: Vec<_> = run_agent_kernel(
+            host,
+            KernelState::new(vec![Message::user("go")]),
+            KernelLimits::default(),
+            CancellationToken::new(),
+        )
+        .collect()
+        .await;
+
+        let checks: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                KernelItem::Event(TestEvent::CheckRan(label)) => Some(label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(checks, vec!["stop-hook-continue", "stop-hook-pass"]);
+
+        let finished = items
+            .into_iter()
+            .find_map(|item| match item {
+                KernelItem::Finished(result) => Some(result),
+                _ => None,
+            })
+            .unwrap();
+        assert!(matches!(
+            finished.termination,
+            KernelTermination::Final { ref output } if output == "final answer"
+        ));
+        assert_eq!(finished.state.model_turns, 2);
+    }
 }

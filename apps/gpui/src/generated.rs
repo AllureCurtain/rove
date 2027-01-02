@@ -858,6 +858,8 @@ pub struct ToolExecutionMetadata {
     pub r#security_event_type: Option<Option<String>>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub r#status: ToolExecutionStatus,
+    #[serde(default, deserialize_with = "present")]
+    pub r#verification_exit_code: Option<Option<i64>>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub r#workspace_changed: bool,
 }
@@ -1040,6 +1042,8 @@ pub struct FinalizationRecord {
     pub r#budget_before: Option<ExecutionBudgetUsage>,
     #[serde(default, deserialize_with = "present")]
     pub r#completed_at: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#evidence: Option<Option<RunEvidenceLedger>>,
     #[serde(default, deserialize_with = "present")]
     pub r#evidence_refs: Option<Vec<String>>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
@@ -1364,6 +1368,8 @@ pub struct AgentSelector {
 #[derive(Deserialize)]
 pub struct ExecutionBudgetLimits {
     #[serde(default, deserialize_with = "present")]
+    pub r#max_active_time_ms: Option<Option<u64>>,
+    #[serde(default, deserialize_with = "present")]
     pub r#max_cost_microunits: Option<Option<u64>>,
     #[serde(default, deserialize_with = "present")]
     pub r#max_finalization_turns: Option<Option<u64>>,
@@ -1492,21 +1498,35 @@ pub enum ProcedureDeviationReason {
 #[derive(Deserialize)]
 pub struct ExecutionBudgetUsage {
     #[serde(default, deserialize_with = "present")]
+    pub r#active_execution_ms: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
     pub r#cache_creation_tokens: Option<u64>,
     #[serde(default, deserialize_with = "present")]
     pub r#cached_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#compaction_turns: Option<u64>,
     #[serde(default, deserialize_with = "present")]
     pub r#completion_tokens: Option<u64>,
     #[serde(default, deserialize_with = "present")]
     pub r#cost_microunits: Option<u64>,
     #[serde(default, deserialize_with = "present")]
+    pub r#cost_unknown: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#dispatched_tool_calls: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
     pub r#evaluator_turns: Option<u64>,
     #[serde(default, deserialize_with = "present")]
+    pub r#failed_tool_calls: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
     pub r#finalization_turns: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#model_attempts: Option<u64>,
     #[serde(default, deserialize_with = "present")]
     pub r#model_repairs: Option<u64>,
     #[serde(default, deserialize_with = "present")]
     pub r#model_turns: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#offline_gap_ms: Option<u64>,
     #[serde(default, deserialize_with = "present")]
     pub r#plan_revisions: Option<u64>,
     #[serde(default, deserialize_with = "present")]
@@ -1518,11 +1538,23 @@ pub struct ExecutionBudgetUsage {
     #[serde(default, deserialize_with = "present")]
     pub r#replanner_turns: Option<u64>,
     #[serde(default, deserialize_with = "present")]
+    pub r#requested_tool_calls: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#skipped_tool_calls: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
     pub r#step_attempts: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#subagent_turns: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#succeeded_tool_calls: Option<u64>,
     #[serde(default, deserialize_with = "present")]
     pub r#tool_calls: Option<u64>,
     #[serde(default, deserialize_with = "present")]
     pub r#total_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#usage_incomplete: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#user_wait_ms: Option<u64>,
     #[serde(default, deserialize_with = "present")]
     pub r#wall_time_ms: Option<u64>,
 }
@@ -1584,6 +1616,8 @@ pub enum CommandHookPhase {
     PreTool,
     #[serde(rename = "post_tool")]
     PostTool,
+    #[serde(rename = "stop")]
+    Stop,
 }
 #[derive(Deserialize)]
 pub struct ToolOutputEnvelope {
@@ -1779,6 +1813,23 @@ pub enum PlanDecisionSource {
     Model,
     #[serde(rename = "safe_fallback")]
     SafeFallback,
+}
+#[derive(Deserialize)]
+pub struct RunEvidenceLedger {
+    #[serde(default, deserialize_with = "present")]
+    pub r#changes: Option<Vec<ToolMutation>>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#checks: Option<Vec<VerificationReceipt>>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#degradations: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#failures: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#permission_denials: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#skipped: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#unknown_effects: Option<u64>,
 }
 #[derive(Deserialize)]
 pub enum PlanFinishReason {
@@ -2047,6 +2098,8 @@ pub enum ExecutionBudgetDimension {
     FinalizationTurns,
     #[serde(rename = "wall_time")]
     WallTime,
+    #[serde(rename = "active_time")]
+    ActiveTime,
     #[serde(rename = "total_tokens")]
     TotalTokens,
     #[serde(rename = "cost")]
@@ -2217,6 +2270,15 @@ pub enum PlanDecisionKind {
     ReplaceRemaining,
     #[serde(rename = "finish")]
     Finish,
+}
+#[derive(Deserialize)]
+pub struct VerificationReceipt {
+    #[serde(default, deserialize_with = "present")]
+    pub r#call_id: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#exit_code: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#status: Option<String>,
 }
 #[derive(Deserialize)]
 pub enum ProductTranscriptFallbackSource {

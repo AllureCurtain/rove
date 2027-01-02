@@ -108,6 +108,10 @@ impl<'a> Executor<'a> {
         let mut metadata = completion_metadata(&schema, &output.mutations, output.outcome());
         metadata.observed_files =
             std::mem::take(&mut *facts.0.lock().expect("invocation observations"));
+        if name == "run_shell" {
+            metadata.verification_exit_code =
+                extract_verification_exit_code(&args, &output.content);
+        }
 
         // Step 6: result wrapping
         let result = ToolResult {
@@ -288,7 +292,96 @@ fn completion_metadata(
             .iter()
             .map(|mutation| format!("{:?}: {}", mutation.operation, mutation.path))
             .collect(),
+        verification_exit_code: None,
     }
+}
+
+fn extract_verification_exit_code(args: &serde_json::Value, content: &str) -> Option<i32> {
+    let parsed = serde_json::from_str::<serde_json::Value>(content).ok()?;
+    let command = args
+        .get("command")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| parsed.get("command").and_then(serde_json::Value::as_str))?;
+    if !is_verification_command(command) {
+        return None;
+    }
+    parsed
+        .get("exit_code")
+        .and_then(serde_json::Value::as_i64)
+        .and_then(|code| i32::try_from(code).ok())
+}
+
+fn is_verification_command(command: &str) -> bool {
+    for segment in command.split(['\n', ';', '|']) {
+        for part in segment.split("&&").flat_map(|s| s.split("||")) {
+            let tokens: Vec<String> = part
+                .split_whitespace()
+                .map(|raw| {
+                    raw.trim_matches(|c| c == '"' || c == '\'')
+                        .to_ascii_lowercase()
+                })
+                .filter(|tok| !tok.is_empty())
+                .collect();
+            let mut non_env = tokens
+                .iter()
+                .skip_while(|tok| tok.contains('=') && !tok.starts_with('-'));
+            let Some(first) = non_env.next() else {
+                continue;
+            };
+            let cmd = first.rsplit('/').next().unwrap_or(first.as_str());
+            if matches!(
+                cmd,
+                "echo" | "printf" | "cat" | "ls" | "rm" | "mkdir" | "touch"
+            ) {
+                continue;
+            }
+            if matches!(
+                cmd,
+                "pytest"
+                    | "unittest"
+                    | "vitest"
+                    | "jest"
+                    | "tsc"
+                    | "typecheck"
+                    | "lint"
+                    | "eslint"
+                    | "ruff"
+                    | "mypy"
+                    | "rspec"
+                    | "make"
+            ) {
+                return true;
+            }
+            if tokens.windows(2).any(|pair| {
+                pair[0].rsplit('/').next().unwrap_or(&pair[0]) == "go" && pair[1] == "test"
+            }) {
+                return true;
+            }
+            if non_env.any(|tok| {
+                matches!(
+                    tok.as_str(),
+                    "test"
+                        | "check"
+                        | "clippy"
+                        | "build"
+                        | "pytest"
+                        | "unittest"
+                        | "vitest"
+                        | "jest"
+                        | "tsc"
+                        | "typecheck"
+                        | "lint"
+                        | "eslint"
+                        | "ruff"
+                        | "mypy"
+                        | "rspec"
+                )
+            }) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -526,6 +619,56 @@ mod tests {
         assert_eq!(
             local_tool_output_sensitivity("token is discussed here"),
             Sensitivity::Normal
+        );
+    }
+
+    #[test]
+    fn verification_command_detection_and_exit_code_extraction() {
+        use super::{extract_verification_exit_code, is_verification_command};
+
+        for cmd in [
+            "cargo test -p rove-core",
+            "cargo clippy --workspace",
+            "cargo check",
+            "cargo build",
+            "cd apps/web && pnpm test",
+            "npm run typecheck",
+            "pytest -q",
+            "python -m unittest discover",
+            "npx vitest run",
+            "jest",
+            "npx tsc --noEmit",
+            "eslint src/",
+            "ruff check .",
+            "mypy src",
+            "rspec spec/",
+            "make test",
+            "go test ./...",
+        ] {
+            assert!(is_verification_command(cmd), "expected verification: {cmd}");
+        }
+
+        for cmd in ["echo hello", "ls -la", "cat README.md", "rm -rf build"] {
+            assert!(
+                !is_verification_command(cmd),
+                "unexpected verification match: {cmd}"
+            );
+        }
+
+        let content = serde_json::json!({
+            "command": "cargo test",
+            "exit_code": 101,
+            "stdout": "",
+            "stderr": "failed"
+        })
+        .to_string();
+        assert_eq!(
+            extract_verification_exit_code(&serde_json::json!({"command": "cargo test"}), &content),
+            Some(101)
+        );
+        assert_eq!(
+            extract_verification_exit_code(&serde_json::json!({"command": "echo hi"}), &content),
+            None
         );
     }
 }

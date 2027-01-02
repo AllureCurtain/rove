@@ -1523,6 +1523,8 @@ impl Engine {
                         rove_tools::delegate::SubUsageLedger::default(),
                     )),
                     tool_budget: rove_core::SharedToolBudget::default(),
+                    shared: crate::engine::budget::SharedRunBudget::default(),
+                    deadline_cancel: CancellationToken::new(),
                     subagents: self.subagents.clone(),
                     memory_guard: Some(memory_guard),
                     memory_visibility,

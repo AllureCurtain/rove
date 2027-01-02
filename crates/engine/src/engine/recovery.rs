@@ -285,18 +285,16 @@ pub struct SilentTurnObservation {
 }
 
 impl SilentTurnObservation {
-    /// A run is silent only when **all** of these hold:
+    /// A run is silent when **all** of these hold:
     ///
-    /// 1. it produced no visible text — neither a model message nor the final
-    ///    answer carried any;
-    /// 2. no tool call started, because a run that did tool work already made
-    ///    progress the user can inspect;
-    /// 3. it answered a real user message rather than a runtime-injected turn.
+    /// 1. the final answer carried no visible text;
+    /// 2. it answered a real user message rather than a runtime-injected turn;
+    /// 3. either no model message carried visible text during the run, or a tool
+    ///    call started (so an empty final answer after tool work is recovered).
     pub fn is_silent(&self) -> bool {
-        !self.model_text_seen
-            && self.final_output_empty
-            && !self.tool_call_started
+        self.final_output_empty
             && self.user_message_present
+            && (!self.model_text_seen || self.tool_call_started)
     }
 }
 
@@ -516,10 +514,15 @@ mod tests {
         redacted.record_model_message("[review model output omitted]");
         assert!(!redacted.observe("", "review this").is_silent());
 
-        // Rule 2: a run that used tools is not silent, whatever it answered.
+        // Rule 2: a run that used tools and ended with an empty final answer
+        // is silent (even if an earlier turn produced preamble text), whereas
+        // a non-empty final answer after tool work is not silent.
         let mut worked = SilentTurnEvidence::default();
         worked.record_tool_call_started();
-        assert!(!worked.observe("", "do the task").is_silent());
+        assert!(worked.observe("", "do the task").is_silent());
+        assert!(!worked.observe("done", "do the task").is_silent());
+        worked.record_model_message("calling tool");
+        assert!(worked.observe("", "do the task").is_silent());
 
         // Rule 3: a runtime-injected turn is not a real user message.
         assert!(!evidence.observe("", "   ").is_silent());

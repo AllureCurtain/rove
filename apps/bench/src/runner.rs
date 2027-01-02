@@ -926,6 +926,17 @@ pub(crate) async fn merge_run_reports(
             replanner_turns,
             finalization_turns,
             wall_time_ms,
+            active_execution_ms,
+            user_wait_ms,
+            offline_gap_ms,
+            model_attempts,
+            compaction_turns,
+            subagent_turns,
+            requested_tool_calls,
+            dispatched_tool_calls,
+            skipped_tool_calls,
+            succeeded_tool_calls,
+            failed_tool_calls,
             cost_microunits,
             prompt_tokens,
             completion_tokens,
@@ -933,6 +944,8 @@ pub(crate) async fn merge_run_reports(
             cached_tokens,
             cache_creation_tokens
         );
+        budget.cost_unknown |= segment.cost_unknown;
+        budget.usage_incomplete |= segment.usage_incomplete;
         budget.plan_steps = segment.plan_steps;
     }
     report.total_usage = budget.token_usage();

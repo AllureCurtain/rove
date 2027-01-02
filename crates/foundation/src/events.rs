@@ -31,6 +31,7 @@ pub struct CommandHookInvocation {
 pub enum CommandHookPhase {
     PreTool,
     PostTool,
+    Stop,
 }
 
 /// A request closed before dispatch, with its original provider identity.
@@ -1159,6 +1160,7 @@ fn redact_finalization_record(record: &FinalizationRecord) -> FinalizationRecord
         .as_ref()
         .map(|_| "[review finalization output omitted]".to_string());
     record.evidence_refs.clear();
+    record.evidence = None;
     record
 }
 
@@ -1289,6 +1291,7 @@ mod tests {
                     incomplete_step_ids: Vec::new(),
                     budget_before: ExecutionBudgetUsage::default(),
                     budget_after: ExecutionBudgetUsage::default(),
+                    evidence: None,
                 }),
             },
         ];

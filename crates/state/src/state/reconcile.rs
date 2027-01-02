@@ -329,6 +329,18 @@ fn apply_event(state: &mut TaskState, event: &StreamEvent) -> bool {
         .execution_lifecycle
         .budget_usage
         .observe_model_usage(event);
+    let evidence_changed = match state.execution_lifecycle.evidence.as_mut() {
+        Some(evidence) => evidence.observe(event),
+        None => {
+            let mut ledger = rove_foundation::execution::RunEvidenceLedger::default();
+            if ledger.observe(event) {
+                state.execution_lifecycle.evidence = Some(ledger);
+                true
+            } else {
+                false
+            }
+        }
+    };
     let changed = match event {
         StreamEvent::ExecutionStrategySelected { policy } => {
             let next = Some(policy.clone());
@@ -359,10 +371,11 @@ fn apply_event(state: &mut TaskState, event: &StreamEvent) -> bool {
                 .iter()
                 .any(|saved| saved.degradation_id == record.degradation_id)
             {
-                return false;
+                false
+            } else {
+                state.execution_lifecycle.degradations.push(record.clone());
+                true
             }
-            state.execution_lifecycle.degradations.push(record.clone());
-            true
         }
         StreamEvent::ProcedureApplied { application } => {
             if state
@@ -371,13 +384,14 @@ fn apply_event(state: &mut TaskState, event: &StreamEvent) -> bool {
                 .iter()
                 .any(|saved| saved.application_id == application.application_id)
             {
-                return false;
+                false
+            } else {
+                state
+                    .execution_lifecycle
+                    .procedure_applications
+                    .push(application.as_ref().clone());
+                true
             }
-            state
-                .execution_lifecycle
-                .procedure_applications
-                .push(application.as_ref().clone());
-            true
         }
         StreamEvent::ProcedureDeviation { deviation, .. } => {
             if state
@@ -386,13 +400,14 @@ fn apply_event(state: &mut TaskState, event: &StreamEvent) -> bool {
                 .iter()
                 .any(|saved| saved.deviation_id == deviation.deviation_id)
             {
-                return false;
+                false
+            } else {
+                state
+                    .execution_lifecycle
+                    .procedure_deviations
+                    .push(deviation.as_ref().clone());
+                true
             }
-            state
-                .execution_lifecycle
-                .procedure_deviations
-                .push(deviation.as_ref().clone());
-            true
         }
         StreamEvent::FinalizationStarted { record }
         | StreamEvent::FinalizationCompleted { record } => {
@@ -422,14 +437,15 @@ fn apply_event(state: &mut TaskState, event: &StreamEvent) -> bool {
         }
         StreamEvent::PlanStepStarted { attempt, .. } => {
             if !attempt.is_complete() {
-                return false;
+                false
+            } else {
+                // An in-flight attempt is recorded so a crash mid-step can be
+                // closed conservatively instead of silently retried.
+                replace_if_changed(
+                    &mut state.step_ledger.active_step_attempt,
+                    Some(attempt.clone()),
+                )
             }
-            // An in-flight attempt is recorded so a crash mid-step can be
-            // closed conservatively instead of silently retried.
-            replace_if_changed(
-                &mut state.step_ledger.active_step_attempt,
-                Some(attempt.clone()),
-            )
         }
         StreamEvent::StepResult { record } => {
             if state
@@ -438,23 +454,24 @@ fn apply_event(state: &mut TaskState, event: &StreamEvent) -> bool {
                 .iter()
                 .any(|saved| saved.record_id == record.record_id)
             {
-                return false;
+                false
+            } else {
+                state.step_ledger.step_records.push(record.as_ref().clone());
+                // The terminal fact for an attempt clears the in-flight marker for
+                // that same attempt only.
+                if state
+                    .step_ledger
+                    .active_step_attempt
+                    .as_ref()
+                    .is_some_and(|active| {
+                        active.step_id == record.step_id && active.attempt == record.attempt
+                    })
+                {
+                    state.step_ledger.active_step_attempt = None;
+                }
+                mark_plan_step_done(state, record.step_id.as_str(), record.status);
+                true
             }
-            state.step_ledger.step_records.push(record.as_ref().clone());
-            // The terminal fact for an attempt clears the in-flight marker for
-            // that same attempt only.
-            if state
-                .step_ledger
-                .active_step_attempt
-                .as_ref()
-                .is_some_and(|active| {
-                    active.step_id == record.step_id && active.attempt == record.attempt
-                })
-            {
-                state.step_ledger.active_step_attempt = None;
-            }
-            mark_plan_step_done(state, record.step_id.as_str(), record.status);
-            true
         }
         StreamEvent::PlanDecision { record } => {
             // `push_decision` is itself idempotent on decision and trigger
@@ -543,7 +560,7 @@ fn apply_event(state: &mut TaskState, event: &StreamEvent) -> bool {
         StreamEvent::ToolArtifactStored { .. } | StreamEvent::ToolArtifactRejected { .. } => false,
         _ => false,
     };
-    changed || observed_usage
+    changed || observed_usage || evidence_changed
 }
 
 /// Finalization is single-authority and monotonic: a `completed` record
@@ -981,6 +998,7 @@ mod tests {
             incomplete_step_ids: Vec::new(),
             budget_before: Default::default(),
             budget_after: Default::default(),
+            evidence: None,
         };
         let started = FinalizationRecord {
             phase: FinalizationPhase::Started,
@@ -1635,5 +1653,94 @@ mod tests {
             snapshot.checkpoint.as_ref().unwrap().observed_files,
             vec![new_fact, extra_fact]
         );
+    }
+
+    #[tokio::test]
+    async fn trace_reconciliation_rebuilds_run_evidence_ledger() {
+        use rove_core::{
+            CallId, ToolExecutionMetadata, ToolMutation, ToolMutationOperation, ToolResult,
+        };
+        use rove_foundation::events::ToolSkipStatus;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let check_call = CallId::new();
+        let edit_call = CallId::new();
+        let skip_call = CallId::new();
+
+        write_trace(
+            tmp.path(),
+            &[
+                StreamEvent::ToolCallCompleted {
+                    call_id: check_call,
+                    result: ToolResult {
+                        call_id: check_call,
+                        output: "ok".to_string(),
+                        mutations: Vec::new(),
+                        metadata: ToolExecutionMetadata {
+                            verification_exit_code: Some(0),
+                            ..ToolExecutionMetadata::default()
+                        },
+                        envelope: None,
+                    },
+                },
+                StreamEvent::ToolCallCompleted {
+                    call_id: edit_call,
+                    result: ToolResult {
+                        call_id: edit_call,
+                        output: "edited".to_string(),
+                        mutations: vec![ToolMutation {
+                            path: "src/lib.rs".to_string(),
+                            operation: ToolMutationOperation::Update,
+                            diff: Some("+new".to_string()),
+                            before_version: None,
+                            after_version: None,
+                        }],
+                        metadata: ToolExecutionMetadata::default(),
+                        envelope: None,
+                    },
+                },
+                StreamEvent::ToolCallSkipped {
+                    call_id: skip_call,
+                    tool_use_id: None,
+                    name: "run_shell".to_string(),
+                    reason: "denied by policy".to_string(),
+                    status: ToolSkipStatus::Blocked,
+                    hook: None,
+                },
+                StreamEvent::ExecutionDegraded {
+                    record: ExecutionDegradation {
+                        degradation_id: "deg-1".to_string(),
+                        phase: ExecutionPhase::Finalizer,
+                        code: "fallback".to_string(),
+                        safe_summary: "deterministic".to_string(),
+                        occurred_at: "2026-08-08T00:00:00Z".to_string(),
+                    },
+                },
+            ],
+        )
+        .await;
+
+        let mut snapshot = state(None);
+        let outcome = reconcile_task_state_with_trace(tmp.path(), &mut snapshot)
+            .await
+            .unwrap();
+
+        assert!(outcome.changed);
+        let evidence = snapshot
+            .execution_lifecycle
+            .evidence
+            .as_ref()
+            .expect("evidence ledger should be rebuilt from trace");
+        assert_eq!(evidence.checks.len(), 1);
+        assert_eq!(evidence.checks[0].status, "stale");
+        assert_eq!(evidence.changes.len(), 1);
+        assert_eq!(evidence.changes[0].path, "src/lib.rs");
+        assert!(evidence.changes[0].diff.is_none());
+        assert_eq!(evidence.skipped, 1);
+        assert_eq!(
+            evidence.permission_denials,
+            vec!["run_shell: denied by policy"]
+        );
+        assert_eq!(evidence.degradations, 1);
     }
 }

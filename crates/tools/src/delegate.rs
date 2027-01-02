@@ -43,6 +43,8 @@ pub struct SubRunRequest {
     pub agent: Option<String>,
     /// Optional cap on the child's model turns. Clamped to `MAX_TURNS_LIMIT`.
     pub max_turns: Option<u32>,
+    /// Restrict the subagent to read-only non-interactive tools.
+    pub read_only: bool,
 }
 
 /// What the parent engine needs back: the child's final answer for the tool
@@ -240,6 +242,10 @@ impl Tool for DelegateTool {
                     "max_turns": {
                         "type": "integer",
                         "description": "Optional cap on the subagent's model turns"
+                    },
+                    "read_only": {
+                        "type": "boolean",
+                        "description": "Restrict the subagent to read-only non-interactive tools so independent research subtasks can run concurrently (up to 3)."
                     }
                 },
                 "required": ["prompt"],
@@ -273,6 +279,10 @@ impl Tool for DelegateTool {
             .get("max_turns")
             .and_then(|value| value.as_u64())
             .and_then(|value| u32::try_from(value).ok());
+        let read_only = args
+            .get("read_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
 
         let Some(spawner) = ctx.extension::<Arc<dyn SubRunSpawn>>() else {
             return Err(ToolError::ExecutionFailed {
@@ -286,6 +296,7 @@ impl Tool for DelegateTool {
                     prompt,
                     agent,
                     max_turns,
+                    read_only,
                 },
                 &ctx.cancel_token,
             )
@@ -361,5 +372,63 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, rove_core::ToolError::InvalidArgs { .. }));
+    }
+
+    #[tokio::test]
+    async fn delegate_tool_passes_read_only_flag_in_subrun_request() {
+        use std::sync::Mutex;
+
+        struct RecordingSpawner(Mutex<Vec<super::SubRunRequest>>);
+
+        impl super::SubRunSpawn for RecordingSpawner {
+            fn run<'a>(
+                &'a self,
+                request: super::SubRunRequest,
+                _parent_token: &'a CancellationToken,
+            ) -> super::BoxFuture<'a, Result<super::SubRunOutcome, super::SubRunError>>
+            {
+                self.0.lock().unwrap().push(request);
+                Box::pin(async {
+                    Ok(super::SubRunOutcome {
+                        output: Some("ok".to_string()),
+                        usage: super::Usage::default(),
+                        model_turns: 1,
+                        tool_calls: 0,
+                        repairs: 0,
+                    })
+                })
+            }
+
+            fn child_token_for(&self, parent: &CancellationToken) -> CancellationToken {
+                parent.child_token()
+            }
+        }
+
+        let spawner = std::sync::Arc::new(RecordingSpawner(Mutex::new(Vec::new())));
+        let spawner_dyn: std::sync::Arc<dyn super::SubRunSpawn> = spawner.clone();
+        let ctx = ToolContext::new(CallId::new(), CancellationToken::new())
+            .with_extension(std::sync::Arc::new(spawner_dyn));
+
+        DelegateTool::new()
+            .execute(serde_json::json!({"prompt": "inspect code"}), &ctx)
+            .await
+            .unwrap();
+        DelegateTool::new()
+            .execute(
+                serde_json::json!({"prompt": "research only", "read_only": true}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+
+        let recorded = spawner.0.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        assert!(!recorded[0].read_only);
+        assert!(recorded[1].read_only);
+        let schema = DelegateTool::new().schema();
+        assert_eq!(
+            schema.parameters["properties"]["read_only"]["type"],
+            "boolean"
+        );
     }
 }

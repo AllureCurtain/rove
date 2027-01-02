@@ -8,11 +8,14 @@ use serde::{Deserialize, Serialize};
 pub struct CommandHookConfig {
     pub pre_tool: Vec<CommandHook>,
     pub post_tool: Vec<CommandHook>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop: Vec<CommandHook>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CommandHook {
+    #[serde(default)]
     pub tools: Vec<String>,
     pub command: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -23,31 +26,25 @@ impl CommandHookConfig {
     pub fn validate(&self) -> Result<(), ToolError> {
         let invalid = || {
             ToolError::InvalidInput {
-            reason: "hooks require at most 32 commands, each with 1–32 exact tool names (1–128 ASCII identifier bytes), a nonempty command of at most 32768 bytes without NUL, and an optional timeout of 1–3600000 ms".to_string(),
+            reason: "hooks require at most 32 commands, each with 1–32 exact tool names (1–128 ASCII identifier bytes, optional for stop hooks), a nonempty command of at most 32768 bytes without NUL, and an optional timeout of 1–3600000 ms".to_string(),
         }
         };
-        if self.pre_tool.len().saturating_add(self.post_tool.len()) > 32 {
+        let total = self
+            .pre_tool
+            .len()
+            .saturating_add(self.post_tool.len())
+            .saturating_add(self.stop.len());
+        if total > 32 {
             return Err(invalid());
         }
-        for hook in self.pre_tool.iter().chain(&self.post_tool) {
-            if hook.tools.is_empty()
-                || hook.tools.len() > 32
-                || hook.tools.iter().any(|name| {
-                    name.is_empty()
-                        || name.len() > 128
-                        || !name.bytes().all(|byte| {
-                            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
-                        })
-                })
-                || hook.command.trim().is_empty()
-                || hook.command.len() > 32768
-                || hook.command.contains('\0')
-                || hook
-                    .timeout_ms
-                    .is_some_and(|timeout| !(1..=3_600_000).contains(&timeout))
-            {
-                return Err(invalid());
-            }
+        if self
+            .pre_tool
+            .iter()
+            .chain(&self.post_tool)
+            .any(|hook| !is_valid_hook(hook, true))
+            || self.stop.iter().any(|hook| !is_valid_hook(hook, false))
+        {
+            return Err(invalid());
         }
         Ok(())
     }
@@ -75,6 +72,24 @@ impl CommandHook {
         }
         args
     }
+}
+
+fn is_valid_hook(hook: &CommandHook, require_tools: bool) -> bool {
+    (!require_tools || !hook.tools.is_empty())
+        && hook.tools.len() <= 32
+        && hook.tools.iter().all(|name| {
+            !name.is_empty()
+                && name.len() <= 128
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+        })
+        && !hook.command.trim().is_empty()
+        && hook.command.len() <= 32768
+        && !hook.command.contains('\0')
+        && hook
+            .timeout_ms
+            .is_none_or(|timeout| (1..=3_600_000).contains(&timeout))
 }
 
 #[cfg(test)]
@@ -125,7 +140,8 @@ mod tests {
             assert!(
                 CommandHookConfig {
                     pre_tool: vec![invalid],
-                    post_tool: vec![]
+                    post_tool: vec![],
+                    stop: vec![],
                 }
                 .validate()
                 .is_err()
@@ -134,11 +150,58 @@ mod tests {
         assert!(
             CommandHookConfig {
                 pre_tool: vec![valid; 33],
-                post_tool: vec![]
+                post_tool: vec![],
+                stop: vec![],
             }
             .validate()
             .is_err()
         );
         assert!(serde_json::from_value::<CommandHookConfig>(serde_json::json!({"pre_tool":[{"tools":["read_file"],"command":"echo hi","ignore_approval":true}]})).is_err());
+    }
+
+    #[test]
+    fn stop_hooks_allow_empty_tools_and_enforce_bounds() {
+        let decoded: CommandHookConfig = serde_json::from_value(serde_json::json!({
+            "stop": [{"command": "cargo test --quiet", "timeout_ms": 5000}]
+        }))
+        .unwrap();
+        assert_eq!(decoded.stop.len(), 1);
+        assert!(decoded.stop[0].tools.is_empty());
+        decoded.validate().unwrap();
+
+        let invalid_stop = CommandHook {
+            tools: vec![],
+            command: "   ".to_string(),
+            timeout_ms: None,
+        };
+        assert!(
+            CommandHookConfig {
+                pre_tool: vec![],
+                post_tool: vec![],
+                stop: vec![invalid_stop],
+            }
+            .validate()
+            .is_err()
+        );
+
+        let tool_hook = CommandHook {
+            tools: vec!["write_file".to_string()],
+            command: "echo ok".to_string(),
+            timeout_ms: None,
+        };
+        let stop_hook = CommandHook {
+            tools: vec![],
+            command: "echo stop".to_string(),
+            timeout_ms: None,
+        };
+        assert!(
+            CommandHookConfig {
+                pre_tool: vec![tool_hook; 32],
+                post_tool: vec![],
+                stop: vec![stop_hook],
+            }
+            .validate()
+            .is_err()
+        );
     }
 }

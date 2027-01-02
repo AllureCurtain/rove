@@ -119,8 +119,13 @@ pub(crate) fn run_step<'a>(
     Box::pin(stream! {
         let max_model_turns = input.max_model_turns;
         let max_tool_calls = input.max_tool_calls;
-        let tool_budget = SharedToolBudget::new(Some(max_tool_calls));
-        ctx.tool_budget = tool_budget.clone();
+        ctx.deadline_cancel = deadline_cancel.clone();
+        // Enforce the per-step tool ceiling across parent + inline children;
+        // `max_tool_calls` already accounts for the remaining run-wide cap.
+        let run_tool_budget = SharedToolBudget::new(Some(max_tool_calls));
+        ctx.tool_budget = run_tool_budget.clone();
+        let shared_run_budget = ctx.shared.clone();
+        let start_tool_calls = 0;
         let mut budget_snapshot = input.budget;
         let initial_tool_calls = budget_snapshot.consumed.tool_calls;
         let mut published_tool_reservations = 0;
@@ -152,6 +157,7 @@ pub(crate) fn run_step<'a>(
             active_instruction_target,
             deadline_cancel,
             pending_cache_break_reason: None,
+            next_max_output_tokens: None,
         };
         let mut metrics = StepRunMetrics::default();
         let mut kernel = run_agent_kernel(
@@ -169,9 +175,15 @@ pub(crate) fn run_step<'a>(
             match item {
                 KernelItem::Event(event) => {
                     budget_snapshot.consumed.observe_model_usage(&event);
-                    let reserved = tool_budget.consumed();
+                    let reserved = run_tool_budget.consumed().saturating_sub(start_tool_calls);
                     if reserved != published_tool_reservations {
-                        budget_snapshot.consumed.tool_calls = initial_tool_calls.saturating_add(reserved);
+                        let shared_usage = shared_run_budget.snapshot();
+                        budget_snapshot.consumed.tool_calls =
+                            initial_tool_calls.saturating_add(reserved);
+                        budget_snapshot.consumed.active_execution_ms =
+                            shared_usage.active_execution_ms;
+                        budget_snapshot.consumed.user_wait_ms = shared_usage.user_wait_ms;
+                        budget_snapshot.consumed.offline_gap_ms = shared_usage.offline_gap_ms;
                         yield StepRunnerItem::Event(StreamEvent::ExecutionBudgetUpdated {
                             phase: ExecutionPhase::Step,
                             snapshot: Box::new(budget_snapshot.clone()),
@@ -243,6 +255,24 @@ pub(crate) fn run_step<'a>(
                             }),
                         },
                         KernelTermination::Extension {
+                            reason: StepKernelStop::TimeLimit(dimension),
+                            output,
+                        } => StepRunnerOutcome::BudgetExhausted {
+                            dimension,
+                            reason: output.unwrap_or_else(|| {
+                                "execution time budget exhausted".to_string()
+                            }),
+                        },
+                        KernelTermination::Extension {
+                            reason: StepKernelStop::TurnLimit,
+                            output,
+                        } => StepRunnerOutcome::BudgetExhausted {
+                            dimension: ExecutionBudgetDimension::ModelTurns,
+                            reason: output.unwrap_or_else(|| {
+                                "global model-turn budget exhausted".to_string()
+                            }),
+                        },
+                        KernelTermination::Extension {
                             reason: StepKernelStop::ToolFailure { replan },
                             output,
                         } => StepRunnerOutcome::Failed {
@@ -258,7 +288,9 @@ pub(crate) fn run_step<'a>(
                         compact_summary: extension.compact_summary,
                         compaction: extension.compaction,
                         metrics,
-                        reserved_tool_calls: tool_budget.consumed(),
+                        reserved_tool_calls: extension
+                            .total_reserved_tools
+                            .saturating_sub(start_tool_calls),
                     });
                     return;
                 }
@@ -271,13 +303,33 @@ pub(crate) fn run_step<'a>(
 enum StepKernelStop {
     TokenLimit,
     GlobalTokenBudget,
+    TimeLimit(ExecutionBudgetDimension),
+    TurnLimit,
     ToolFailure { replan: bool },
+}
+
+fn map_step_budget_stop(dimension: ExecutionBudgetDimension) -> (StepKernelStop, String) {
+    match dimension {
+        ExecutionBudgetDimension::TotalTokens | ExecutionBudgetDimension::Cost => (
+            StepKernelStop::GlobalTokenBudget,
+            "global model token budget exhausted".to_string(),
+        ),
+        ExecutionBudgetDimension::ActiveTime | ExecutionBudgetDimension::WallTime => (
+            StepKernelStop::TimeLimit(dimension),
+            "execution time budget exhausted".to_string(),
+        ),
+        _ => (
+            StepKernelStop::TurnLimit,
+            "global model-turn budget exhausted".to_string(),
+        ),
+    }
 }
 
 struct StepKernelOutput {
     history: Vec<Message>,
     compact_summary: Option<String>,
     compaction: crate::context::compaction::CompactionRuntime,
+    total_reserved_tools: u32,
 }
 
 struct StepKernelHost<'a> {
@@ -294,6 +346,7 @@ struct StepKernelHost<'a> {
     max_total_tokens: Option<u64>,
     active_instruction_target: ActiveInstructionTarget,
     pending_cache_break_reason: Option<String>,
+    next_max_output_tokens: Option<u32>,
 }
 
 impl AgentKernelHost for StepKernelHost<'_> {
@@ -308,6 +361,14 @@ impl AgentKernelHost for StepKernelHost<'_> {
         cancel_token: CancellationToken,
     ) -> BoxStream<'a, KernelBeforeModelTurnItem<Self::Event, Self::Stop>> {
         Box::pin(stream! {
+            if let Err(dim) = self.ctx.shared.check_available() {
+                let (reason, output) = map_step_budget_stop(dim);
+                yield KernelBeforeModelTurnItem::Stop {
+                    reason,
+                    output: Some(output),
+                };
+                return;
+            }
             if self
                 .max_total_tokens
                 .is_some_and(|limit| u64::from(state.usage.total_tokens) >= limit)
@@ -500,6 +561,16 @@ impl AgentKernelHost for StepKernelHost<'_> {
                             .with_cache_anchor(compaction.cache_key_anchor.clone()),
                     );
                 }
+                if compaction.enabled && compaction.automatic_probe_allowed(chrono::Utc::now())
+                    && let Err(dim) = self.ctx.shared.reserve(false, true)
+                {
+                    let (reason, output) = map_step_budget_stop(dim);
+                    yield KernelBeforeModelTurnItem::Stop {
+                        reason,
+                        output: Some(output),
+                    };
+                    return;
+                }
                 let update = match maybe_compact_history(
                     compaction,
                     self.ctx.model,
@@ -511,9 +582,13 @@ impl AgentKernelHost for StepKernelHost<'_> {
                 )
                 .await
                 {
-                    Ok(update) => Some(update),
+                    Ok(update) => {
+                        self.ctx.shared.charge(&update.usage);
+                        Some(update)
+                    }
                     Err(CompactionDecline::Cancelled(usage)) => {
                         state.usage.accumulate(&usage);
+                        self.ctx.shared.charge(&usage);
                         return;
                     }
                     Err(_) => None,
@@ -540,6 +615,14 @@ impl AgentKernelHost for StepKernelHost<'_> {
                         summary: summary_for_event,
                         state: update.state,
                     });
+                    if let Err(dim) = self.ctx.shared.check_available() {
+                        let (reason, output) = map_step_budget_stop(dim);
+                        yield KernelBeforeModelTurnItem::Stop {
+                            reason,
+                            output: Some(output),
+                        };
+                        return;
+                    }
                 }
 
                 // The summary may be brand new this turn; it re-projects
@@ -570,6 +653,14 @@ impl AgentKernelHost for StepKernelHost<'_> {
                 }
             }
 
+            if let Err(dim) = self.ctx.shared.reserve(false, false) {
+                let (reason, output) = map_step_budget_stop(dim);
+                yield KernelBeforeModelTurnItem::Stop {
+                    reason,
+                    output: Some(output),
+                };
+                return;
+            }
             let tool_schemas = self.ctx.descriptors();
             self.window.sent(&context.messages, &context.metadata.prompt_hash);
             let mut metadata = enrich_prompt_metadata(&self.ctx, context.metadata.clone(), &tool_schemas);
@@ -589,7 +680,8 @@ impl AgentKernelHost for StepKernelHost<'_> {
         messages: Vec<Message>,
         cancel_token: CancellationToken,
     ) -> BoxStream<'a, KernelModelTurnItem<Self::Event>> {
-        run_kernel_model_turn(
+        let shared = self.ctx.shared.clone();
+        let mut inner = run_kernel_model_turn(
             self.ctx.model,
             self.ctx.model_schemas(),
             messages,
@@ -602,8 +694,21 @@ impl AgentKernelHost for StepKernelHost<'_> {
                 retry_policy: self.ctx.provider_retry.clone(),
                 deadline_cancel: self.deadline_cancel.clone(),
                 ptl_trimmed: None,
+                max_output_tokens: self.next_max_output_tokens.take(),
+                live_usage: None,
             },
-        )
+        );
+        Box::pin(stream! {
+            while let Some(item) = inner.next().await {
+                match &item {
+                    KernelModelTurnItem::Finished(turn) => shared.charge(&turn.usage),
+                    KernelModelTurnItem::Cancelled(usage)
+                    | KernelModelTurnItem::Failed(_, usage) => shared.charge(usage),
+                    KernelModelTurnItem::Event(_) => {}
+                }
+                yield item;
+            }
+        })
     }
 
     fn after_model_turn<'a>(
@@ -613,6 +718,18 @@ impl AgentKernelHost for StepKernelHost<'_> {
         _cancel_token: CancellationToken,
     ) -> BoxFuture<'a, KernelHook<(), Self::Event, Self::Stop>> {
         self.window.observe(turn.usage.prompt_tokens);
+        if turn.stop_reason == rove_models::StopReason::MaxTokens {
+            self.next_max_output_tokens = Some(16_384);
+        }
+        match &turn.action {
+            rove_core::Action::ToolCall { .. } => self.ctx.shared.record_requested_tools(1),
+            rove_core::Action::ToolBatch { calls } => {
+                self.ctx
+                    .shared
+                    .record_requested_tools(u32::try_from(calls.len()).unwrap_or(u32::MAX));
+            }
+            rove_core::Action::Final { .. } | rove_core::Action::Malformed { .. } => {}
+        }
         Box::pin(async { KernelHook::continue_with(()) })
     }
 
@@ -731,6 +848,7 @@ impl AgentKernelHost for StepKernelHost<'_> {
                 .compaction
                 .take()
                 .expect("step compaction state should be present"),
+            total_reserved_tools: self.ctx.tool_budget.consumed(),
         }
     }
 }

@@ -1,6 +1,8 @@
 //! Durable Engine facade and run/plan coordination loops.
 
+mod budget;
 pub mod control;
+mod convergence;
 pub mod facade;
 pub(crate) mod history_projection;
 pub(crate) mod model_turn;

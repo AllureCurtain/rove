@@ -156,6 +156,8 @@ pub struct ToolExecutionMetadata {
     pub workspace_changed: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diff_summary: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_exit_code: Option<i32>,
 }
 
 #[cfg(test)]

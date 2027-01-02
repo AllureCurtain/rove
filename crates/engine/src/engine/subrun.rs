@@ -30,11 +30,15 @@ use rove_tools::delegate::{
 };
 use rove_tools::runtime_context::RuntimeToolServices;
 
-use crate::engine::model_turn::{ModelTurnItem, run_model_turn};
+use crate::context::window::{TurnWindow, shrink_rejected_prompt};
+use crate::engine::budget::SharedRunBudget;
+use crate::engine::recovery::ProviderRetryPolicy;
 use crate::engine::tool_turn::{
     ToolAction, ToolTurnContext, ToolTurnItem, ToolTurnOutcome, append_tool_history, run_tool_turn,
 };
 use rove_foundation::events::StreamEvent;
+use rove_foundation::execution::ExecutionBudgetDimension;
+use rove_foundation::prompt_metadata::estimate_messages_tokens;
 
 /// Internal transport acknowledgement, never a second lifecycle contract.
 /// Tool starts cannot advance until the parent publishes their reservation
@@ -106,6 +110,9 @@ pub(crate) struct SubRunSpawner {
     /// loop drains it when it charges its own budget.
     usage_ledger: Arc<std::sync::Mutex<SubUsageLedger>>,
     tool_budget: rove_core::SharedToolBudget,
+    shared: SharedRunBudget,
+    retry_policy: ProviderRetryPolicy,
+    deadline_cancel: CancellationToken,
     /// Registry this sub-run publishes its child token under `parent_call_id`
     /// into while it runs, so an embedding's per-subagent stop can find and
     /// cancel exactly this child without touching the parent run.
@@ -129,6 +136,9 @@ impl SubRunSpawner {
         depth: u8,
         usage_ledger: Arc<std::sync::Mutex<SubUsageLedger>>,
         tool_budget: rove_core::SharedToolBudget,
+        shared: SharedRunBudget,
+        retry_policy: ProviderRetryPolicy,
+        deadline_cancel: CancellationToken,
         subagents: SubagentRegistry,
         memory_visibility: rove_state::memory::durable::ScopeVisibility,
     ) -> Self {
@@ -143,6 +153,9 @@ impl SubRunSpawner {
             depth,
             usage_ledger,
             tool_budget,
+            shared,
+            retry_policy,
+            deadline_cancel,
             subagents,
             memory_visibility,
         }
@@ -213,26 +226,39 @@ impl SubRunSpawner {
         // tool context is built without a model or side-channel, so a nested
         // `task` call cannot be offered to the model and would fail through
         // `DelegateTool`'s absent-spawner error even if emitted.
+        let child_registry = self.registry.snapshot();
+        if request.read_only {
+            child_registry.retain_tools(|descriptor| {
+                !descriptor.destructive
+                    && !descriptor.interactive
+                    && descriptor.name != DELEGATE_TOOL_NAME
+            });
+        }
+        let tool_schemas: Vec<ModelToolSchema> = child_registry
+            .model_schemas()
+            .into_iter()
+            .filter(|schema| schema.name != DELEGATE_TOOL_NAME)
+            .collect();
+        let window = TurnWindow::new(Some(1), &tool_schemas);
         let host = SubagentKernelHost {
             file_reads: Default::default(),
+            window,
             model: Arc::clone(&self.model),
-            tool_schemas: self
-                .registry
-                .model_schemas()
-                .into_iter()
-                .filter(|schema| schema.name != DELEGATE_TOOL_NAME)
-                .collect(),
-            registry: self.registry.clone(),
+            tool_schemas,
+            registry: child_registry,
             agent_profile: self.agent_profile.clone(),
             services: self.services.clone(),
             approval: self.approval.clone(),
             depth: self.depth,
             subagents: self.subagents.clone(),
             tool_budget: self.tool_budget.clone(),
+            shared: self.shared.clone(),
+            retry_policy: self.retry_policy.clone(),
+            deadline_cancel: self.deadline_cancel.clone(),
             accounting: SubRunAccounting {
                 ledger: Arc::clone(&self.usage_ledger),
                 prior_usage: Usage::default(),
-                in_flight_usage: Usage::default(),
+                in_flight_usage: Arc::new(Mutex::new(Usage::default())),
                 model_turns: 0,
                 tool_calls: 0,
                 repairs: 0,
@@ -320,7 +346,8 @@ impl SubRunSpawner {
             repairs: result.state.repairs,
         };
         match result.termination {
-            KernelTermination::Final { .. } | KernelTermination::Extension { .. } => Ok(outcome),
+            KernelTermination::Final { .. } => Ok(outcome),
+            KernelTermination::Extension { reason, .. } => Err(reason),
             KernelTermination::Cancelled => Err(SubRunError::Cancelled),
             KernelTermination::ModelFailed(error) => {
                 Err(SubRunError::ModelFailed(error.to_string()))
@@ -362,7 +389,7 @@ fn subagent_system_prompt(services: &RuntimeToolServices) -> String {
 struct SubRunAccounting {
     ledger: Arc<Mutex<SubUsageLedger>>,
     prior_usage: Usage,
-    in_flight_usage: Usage,
+    in_flight_usage: Arc<Mutex<Usage>>,
     model_turns: u32,
     tool_calls: u32,
     repairs: u32,
@@ -371,7 +398,10 @@ struct SubRunAccounting {
 impl SubRunAccounting {
     fn checkpoint(&mut self, state: &KernelState) {
         self.prior_usage.clone_from(&state.usage);
-        self.in_flight_usage = Usage::default();
+        *self
+            .in_flight_usage
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Usage::default();
         self.model_turns = state.model_turns;
         self.tool_calls = state.tool_calls;
         self.repairs = state.repairs;
@@ -380,7 +410,12 @@ impl SubRunAccounting {
 
 impl Drop for SubRunAccounting {
     fn drop(&mut self) {
-        self.prior_usage.accumulate(&self.in_flight_usage);
+        let in_flight = self
+            .in_flight_usage
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        self.prior_usage.accumulate(&in_flight);
         self.ledger
             .lock()
             .expect("the subagent usage ledger lock is poisoned")
@@ -401,6 +436,7 @@ impl Drop for SubRunAccounting {
 /// turn, so approval, boundary, and artifact rules match a top-level run.
 struct SubagentKernelHost {
     file_reads: Arc<rove_tools::file_reads::FileReadState>,
+    window: TurnWindow,
     model: Arc<dyn ModelClient>,
     tool_schemas: Vec<ModelToolSchema>,
     /// Owned snapshot the borrowed `ToolTurnContext` points into; the context
@@ -419,6 +455,9 @@ struct SubagentKernelHost {
     /// though a child can never reach the spawn path.
     subagents: SubagentRegistry,
     tool_budget: rove_core::SharedToolBudget,
+    shared: SharedRunBudget,
+    retry_policy: ProviderRetryPolicy,
+    deadline_cancel: CancellationToken,
     accounting: SubRunAccounting,
     /// Per-child invalidation state: children are short and bounded, but a
     /// deleted topic must leave their next prompt all the same.
@@ -456,6 +495,9 @@ impl SubagentKernelHost {
             subagent_depth: self.depth,
             subagent_usage_ledger: Arc::new(std::sync::Mutex::new(SubUsageLedger::default())),
             tool_budget: self.tool_budget.clone(),
+            shared: self.shared.clone(),
+            retry_policy: self.retry_policy.clone(),
+            deadline_cancel: self.deadline_cancel.clone(),
             subagents: self.subagents.clone(),
         }
     }
@@ -478,6 +520,22 @@ impl AgentKernelHost for SubagentKernelHost {
         // same invalidation projection applies to memory tool results quoted
         // into the child's history.
         Box::pin(stream! {
+            if let Err(dim) = self.shared.reserve(true, false) {
+                let stop = match dim {
+                    ExecutionBudgetDimension::ActiveTime | ExecutionBudgetDimension::WallTime => {
+                        SubRunError::Cancelled
+                    }
+                    ExecutionBudgetDimension::TotalTokens | ExecutionBudgetDimension::Cost => {
+                        SubRunError::ModelFailed("shared token budget exhausted".to_string())
+                    }
+                    _ => SubRunError::TurnLimit,
+                };
+                yield KernelBeforeModelTurnItem::Stop {
+                    reason: stop,
+                    output: None,
+                };
+                return;
+            }
             let application = crate::context::memory_invalidation::project_memory_invalidation(
                 &mut self.memory_guard,
                 &[&state.history],
@@ -488,10 +546,18 @@ impl AgentKernelHost for SubagentKernelHost {
                     message: crate::run_loop::memory_invalidation_message(&application.report),
                 });
             }
-            let history = match application.projected_histories.into_iter().next().flatten() {
+            let mut history = match application.projected_histories.into_iter().next().flatten() {
                 Some(projected) => projected,
                 None => state.history.clone(),
             };
+            self.window.microcompact(&mut history, 0, 64_000);
+            let mut shrinks = 0u8;
+            while estimate_messages_tokens(&history) > 64_000
+                && shrinks < 8
+                && shrink_rejected_prompt(&mut history)
+            {
+                shrinks += 1;
+            }
             yield KernelBeforeModelTurnItem::Ready(history);
         })
     }
@@ -501,42 +567,64 @@ impl AgentKernelHost for SubagentKernelHost {
         messages: Vec<Message>,
         cancel_token: CancellationToken,
     ) -> BoxStream<'a, KernelModelTurnItem<Self::Event>> {
-        let model = Arc::clone(&self.model);
-        let schemas = self.tool_schemas.clone();
         let anchor = self.approval.session_id.map(|session| {
             let profile = self
                 .agent_profile
                 .as_ref()
                 .map_or("", |profile| profile.profile_hash.as_str());
             let signature = rove_foundation::prompt_metadata::stable_hash(
-                &serde_json::to_string(&schemas).unwrap_or_default(),
+                &serde_json::to_string(&self.tool_schemas).unwrap_or_default(),
             );
             rove_foundation::prompt_metadata::session_cache_anchor(session, profile, &signature)
         });
         self.accounting.model_turns = self.accounting.model_turns.saturating_add(1);
+        let shared = self.shared.clone();
+        let accounting_usage = Arc::clone(&self.accounting.in_flight_usage);
+        let mut inner = crate::run_loop::run_kernel_model_turn(
+            self.model.as_ref(),
+            self.tool_schemas.clone(),
+            messages,
+            cancel_token,
+            Vec::new(),
+            None,
+            crate::run_loop::ModelTurnOptions {
+                cache_key_anchor: anchor,
+                run_mode: self.approval.run_mode,
+                retry_policy: self.retry_policy.clone(),
+                deadline_cancel: self.deadline_cancel.clone(),
+                ptl_trimmed: None,
+                max_output_tokens: None,
+                live_usage: Some(Arc::clone(&accounting_usage)),
+            },
+        );
         Box::pin(stream! {
-            let mut inner = run_model_turn(
-                model.as_ref(),
-                rove_models::ModelTurnRequest::new(messages, schemas).with_cache_anchor(anchor),
-                cancel_token,
-                CancellationToken::new(),
-                rove_foundation::types::RunMode::Normal,
-            );
             while let Some(item) = inner.next().await {
                 match item {
-                    ModelTurnItem::Event(event) => {
+                    KernelModelTurnItem::Event(event) => {
                         yield KernelModelTurnItem::Event(event);
                     }
-                    ModelTurnItem::Usage(usage) => self.accounting.in_flight_usage = usage,
-                    ModelTurnItem::Finished(turn) => {
+                    KernelModelTurnItem::Finished(turn) => {
+                        *accounting_usage
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                            turn.usage.clone();
+                        shared.charge(&turn.usage);
                         yield KernelModelTurnItem::Finished(turn);
                         return;
                     }
-                    ModelTurnItem::Cancelled(usage) => {
+                    KernelModelTurnItem::Cancelled(usage) => {
+                        *accounting_usage
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = usage.clone();
+                        shared.charge(&usage);
                         yield KernelModelTurnItem::Cancelled(usage);
                         return;
                     }
-                    ModelTurnItem::Failed(error, usage) => {
+                    KernelModelTurnItem::Failed(error, usage) => {
+                        *accounting_usage
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = usage.clone();
+                        shared.charge(&usage);
                         yield KernelModelTurnItem::Failed(error, usage);
                         return;
                     }
@@ -548,9 +636,18 @@ impl AgentKernelHost for SubagentKernelHost {
     fn after_model_turn<'a>(
         &'a mut self,
         _state: &'a mut KernelState,
-        _turn: &'a rove_core::model_turn::ModelTurn,
+        turn: &'a rove_core::model_turn::ModelTurn,
         _cancel_token: CancellationToken,
     ) -> BoxFuture<'a, KernelHook<(), Self::Event, Self::Stop>> {
+        self.window.observe(turn.usage.prompt_tokens);
+        match &turn.action {
+            rove_core::Action::ToolCall { .. } => self.shared.record_requested_tools(1),
+            rove_core::Action::ToolBatch { calls } => {
+                self.shared
+                    .record_requested_tools(u32::try_from(calls.len()).unwrap_or(u32::MAX));
+            }
+            rove_core::Action::Final { .. } | rove_core::Action::Malformed { .. } => {}
+        }
         Box::pin(async { KernelHook::continue_with(()) })
     }
 
@@ -722,6 +819,9 @@ mod tests {
             depth,
             Arc::clone(&ledger),
             rove_core::SharedToolBudget::default(),
+            crate::engine::budget::SharedRunBudget::default(),
+            crate::engine::recovery::ProviderRetryPolicy::default(),
+            CancellationToken::new(),
             subagents.clone(),
             Default::default(),
         );
@@ -770,6 +870,7 @@ mod tests {
                     prompt: "write the child file".into(),
                     agent: None,
                     max_turns: None,
+                    read_only: false,
                 },
                 &cancel,
             )
@@ -824,6 +925,7 @@ mod tests {
                 prompt: "go deeper".to_string(),
                 agent: None,
                 max_turns: None,
+                read_only: false,
             },
             &CancellationToken::new(),
         )
@@ -865,6 +967,7 @@ mod tests {
                 prompt: "say hi via echo".to_string(),
                 agent: None,
                 max_turns: Some(8),
+                read_only: false,
             },
             &CancellationToken::new(),
         )
@@ -998,6 +1101,7 @@ mod tests {
                         prompt: "hold".to_string(),
                         agent: None,
                         max_turns: Some(4),
+                        read_only: false,
                     },
                     &parent_token,
                 )
@@ -1047,6 +1151,7 @@ mod tests {
                 prompt: "finish".to_string(),
                 agent: None,
                 max_turns: Some(4),
+                read_only: false,
             },
             &CancellationToken::new(),
         )

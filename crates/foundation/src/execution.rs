@@ -124,6 +124,9 @@ pub struct ExecutionBudgetLimits {
     pub max_model_repairs: Option<u32>,
     pub max_finalization_turns: Option<u32>,
     pub max_wall_time_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(schema_with = <Option<u64>>::schema)]
+    pub max_active_time_ms: Option<u64>,
     pub max_total_tokens: Option<u64>,
     /// Cost enforcement is deferred until provider price metadata exists.
     pub max_cost_microunits: Option<u64>,
@@ -219,9 +222,52 @@ pub struct ExecutionBudgetUsage {
     #[schema(schema_with = u32::schema)]
     pub cache_creation_tokens: u32,
     pub cost_microunits: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    #[schema(schema_with = u64::schema)]
+    pub active_execution_ms: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    #[schema(schema_with = u64::schema)]
+    pub user_wait_ms: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    #[schema(schema_with = u64::schema)]
+    pub offline_gap_ms: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[schema(schema_with = u32::schema)]
+    pub model_attempts: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[schema(schema_with = u32::schema)]
+    pub compaction_turns: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[schema(schema_with = u32::schema)]
+    pub subagent_turns: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[schema(schema_with = u32::schema)]
+    pub requested_tool_calls: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[schema(schema_with = u32::schema)]
+    pub dispatched_tool_calls: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[schema(schema_with = u32::schema)]
+    pub skipped_tool_calls: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[schema(schema_with = u32::schema)]
+    pub succeeded_tool_calls: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[schema(schema_with = u32::schema)]
+    pub failed_tool_calls: u32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[schema(schema_with = bool::schema)]
+    pub cost_unknown: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[schema(schema_with = bool::schema)]
+    pub usage_incomplete: bool,
 }
 
 impl ExecutionBudgetUsage {
+    pub fn is_zero(&self) -> bool {
+        *self == Self::default()
+    }
+
     /// Reconcile events observed so far with the segment's share of a cumulative snapshot.
     pub fn reconcile_segment(&mut self, current: &Self, baseline: &Self) {
         macro_rules! reconcile {
@@ -240,6 +286,17 @@ impl ExecutionBudgetUsage {
             replanner_turns,
             finalization_turns,
             wall_time_ms,
+            active_execution_ms,
+            user_wait_ms,
+            offline_gap_ms,
+            model_attempts,
+            compaction_turns,
+            subagent_turns,
+            requested_tool_calls,
+            dispatched_tool_calls,
+            skipped_tool_calls,
+            succeeded_tool_calls,
+            failed_tool_calls,
             cost_microunits,
             prompt_tokens,
             completion_tokens,
@@ -247,6 +304,8 @@ impl ExecutionBudgetUsage {
             cached_tokens,
             cache_creation_tokens
         );
+        self.cost_unknown |= current.cost_unknown;
+        self.usage_incomplete |= current.usage_incomplete;
         self.plan_steps = current.plan_steps;
     }
 
@@ -304,6 +363,10 @@ fn is_zero_u32(value: &u32) -> bool {
 
 fn is_zero_u64(value: &u64) -> bool {
     *value == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// A resolved, inspectable execution policy.
@@ -375,6 +438,7 @@ pub enum ExecutionBudgetDimension {
     ModelRepairs,
     FinalizationTurns,
     WallTime,
+    ActiveTime,
     TotalTokens,
     Cost,
 }
@@ -699,6 +763,37 @@ impl ExecutionBudgetTracker {
 
     pub fn mark_exhausted(&mut self, exhaustion: ExecutionBudgetExhaustion) {
         self.exhausted = Some(exhaustion);
+    }
+
+    pub fn record_runtime_metrics(&mut self, measured: &ExecutionBudgetUsage) {
+        macro_rules! merge_max {
+            ($($field:ident),+ $(,)?) => {$(
+                self.usage.$field = self.usage.$field.max(measured.$field);
+            )+};
+        }
+        merge_max!(
+            model_turns,
+            wall_time_ms,
+            active_execution_ms,
+            user_wait_ms,
+            offline_gap_ms,
+            model_attempts,
+            compaction_turns,
+            subagent_turns,
+            requested_tool_calls,
+            dispatched_tool_calls,
+            skipped_tool_calls,
+            succeeded_tool_calls,
+            failed_tool_calls,
+        );
+        self.usage.cost_unknown |= measured.cost_unknown;
+        self.usage.usage_incomplete |= measured.usage_incomplete;
+    }
+
+    pub fn exhaust_active_time(&mut self, phase: ExecutionPhase) -> ExecutionBudgetExhaustion {
+        let limit = self.limits.max_active_time_ms.unwrap_or(0);
+        let consumed = self.usage.active_execution_ms;
+        self.exhaustion(ExecutionBudgetDimension::ActiveTime, phase, limit, consumed)
     }
 
     fn check_limit(
@@ -1418,6 +1513,128 @@ pub enum FinalizationPhase {
     Completed,
 }
 
+/// Receipt for a shell verification command observed during a run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(default)]
+pub struct VerificationReceipt {
+    pub call_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// `"fresh"`, `"stale"`, or `"failed"`.
+    pub status: String,
+}
+
+/// Append-only projection of verifiable runtime facts observed during a run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(default)]
+pub struct RunEvidenceLedger {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<ToolMutation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<VerificationReceipt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permission_denials: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[schema(schema_with = u32::schema)]
+    pub skipped: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[schema(schema_with = u32::schema)]
+    pub failures: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[schema(schema_with = u32::schema)]
+    pub unknown_effects: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[schema(schema_with = u32::schema)]
+    pub degradations: u32,
+}
+
+impl RunEvidenceLedger {
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty()
+            && self.checks.is_empty()
+            && self.permission_denials.is_empty()
+            && self.skipped == 0
+            && self.failures == 0
+            && self.unknown_effects == 0
+            && self.degradations == 0
+    }
+
+    /// Observe one canonical event and return `true` if any ledger state was recorded.
+    pub fn observe(&mut self, event: &crate::events::StreamEvent) -> bool {
+        use crate::events::{StreamEvent, ToolSkipStatus};
+        match event {
+            StreamEvent::SubagentEvent { event, .. } => self.observe(event),
+            StreamEvent::ToolCallCompleted { call_id, result } => {
+                let mut recorded = false;
+                if !result.mutations.is_empty() {
+                    for check in &mut self.checks {
+                        if check.status == "fresh" {
+                            check.status = "stale".to_string();
+                        }
+                    }
+                    for mutation in &result.mutations {
+                        if self.changes.len() >= 128 {
+                            break;
+                        }
+                        let mut stripped = mutation.clone();
+                        stripped.diff = None;
+                        self.changes.push(stripped);
+                    }
+                    recorded = true;
+                }
+                if let Some(code) = result.metadata.verification_exit_code {
+                    if self.checks.len() < 64 {
+                        self.checks.push(VerificationReceipt {
+                            call_id: call_id.to_string(),
+                            exit_code: Some(code),
+                            status: if code == 0 { "fresh" } else { "failed" }.to_string(),
+                        });
+                    }
+                    recorded = true;
+                }
+                let is_unknown_effect = result
+                    .envelope
+                    .as_deref()
+                    .is_some_and(rove_core::ToolOutputEnvelope::is_indeterminate)
+                    || result.metadata.error_code.as_deref() == Some("tool_indeterminate_effect");
+                if is_unknown_effect {
+                    self.unknown_effects = self.unknown_effects.saturating_add(1);
+                    recorded = true;
+                } else if result.metadata.status != rove_core::ToolExecutionStatus::Ok {
+                    self.failures = self.failures.saturating_add(1);
+                    recorded = true;
+                }
+                recorded
+            }
+            StreamEvent::ToolCallSkipped {
+                hook: None,
+                name,
+                reason,
+                status,
+                ..
+            } => {
+                self.skipped = self.skipped.saturating_add(1);
+                if matches!(status, ToolSkipStatus::Rejected | ToolSkipStatus::Blocked)
+                    && self.permission_denials.len() < 32
+                {
+                    let summary: String = reason.chars().take(160).collect();
+                    self.permission_denials.push(format!("{name}: {summary}"));
+                }
+                true
+            }
+            StreamEvent::ToolCallFailed { .. } => {
+                self.failures = self.failures.saturating_add(1);
+                true
+            }
+            StreamEvent::ExecutionDegraded { .. } => {
+                self.degradations = self.degradations.saturating_add(1);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Durable finalization record. The output is bounded before persistence by
 /// the Finalizer and contains only user-visible synthesis, never hidden model
 /// reasoning.
@@ -1442,6 +1659,8 @@ pub struct FinalizationRecord {
     pub budget_before: ExecutionBudgetUsage,
     #[serde(default)]
     pub budget_after: ExecutionBudgetUsage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<RunEvidenceLedger>,
 }
 
 /// Explicit, safe degradation fact. Fallbacks are never silent and do not
@@ -1472,17 +1691,23 @@ pub struct ExecutionLifecycleState {
     pub procedure_applications: Vec<ProcedureApplication>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub procedure_deviations: Vec<ProcedureDeviation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<RunEvidenceLedger>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_active_at_ms: Option<i64>,
 }
 
 impl ExecutionLifecycleState {
     pub fn is_empty(&self) -> bool {
         self.policy.is_none()
-            && self.budget_usage == ExecutionBudgetUsage::default()
+            && self.budget_usage.is_zero()
             && self.budget_exhaustion.is_none()
             && self.finalization.is_none()
             && self.degradations.is_empty()
             && self.procedure_applications.is_empty()
             && self.procedure_deviations.is_empty()
+            && self.evidence.is_none()
+            && self.last_active_at_ms.is_none()
     }
 
     pub fn checkpoint(&self) -> ExecutionLifecycleCheckpoint {
@@ -1700,5 +1925,132 @@ mod tests {
                 kind: "replace_remaining"
             })
         );
+    }
+
+    #[test]
+    fn evidence_ledger_tracks_checks_mutations_denials_unknown_effects_and_subagents() {
+        use crate::events::{StreamEvent, ToolSkipStatus};
+        use rove_core::{
+            ToolExecutionMetadata, ToolExecutionStatus, ToolMutation, ToolMutationOperation,
+            ToolOutputEnvelope, ToolResult, ToolResultOutcome,
+        };
+
+        let mut ledger = RunEvidenceLedger::default();
+        assert!(ledger.is_empty());
+
+        // Trivial read completion records nothing.
+        let read_call = CallId::new();
+        assert!(!ledger.observe(&StreamEvent::ToolCallCompleted {
+            call_id: read_call,
+            result: ToolResult {
+                call_id: read_call,
+                output: "ok".to_string(),
+                mutations: Vec::new(),
+                metadata: ToolExecutionMetadata::default(),
+                envelope: None,
+            },
+        }));
+        assert!(ledger.is_empty());
+
+        // Passing verification receipt is recorded as fresh.
+        let test_pass_call = CallId::new();
+        assert!(ledger.observe(&StreamEvent::ToolCallCompleted {
+            call_id: test_pass_call,
+            result: ToolResult {
+                call_id: test_pass_call,
+                output: "passed".to_string(),
+                mutations: Vec::new(),
+                metadata: ToolExecutionMetadata {
+                    verification_exit_code: Some(0),
+                    ..ToolExecutionMetadata::default()
+                },
+                envelope: None,
+            },
+        }));
+        assert_eq!(ledger.checks.len(), 1);
+        assert_eq!(ledger.checks[0].status, "fresh");
+        assert_eq!(ledger.checks[0].exit_code, Some(0));
+
+        // Subsequent file mutation turns fresh check stale and strips diff.
+        let edit_call = CallId::new();
+        assert!(ledger.observe(&StreamEvent::ToolCallCompleted {
+            call_id: edit_call,
+            result: ToolResult {
+                call_id: edit_call,
+                output: "edited".to_string(),
+                mutations: vec![ToolMutation {
+                    path: "src/lib.rs".to_string(),
+                    operation: ToolMutationOperation::Update,
+                    diff: Some("+line\n-old".to_string()),
+                    before_version: Some("v1".to_string()),
+                    after_version: Some("v2".to_string()),
+                }],
+                metadata: ToolExecutionMetadata::default(),
+                envelope: None,
+            },
+        }));
+        assert_eq!(ledger.checks[0].status, "stale");
+        assert_eq!(ledger.changes.len(), 1);
+        assert!(ledger.changes[0].diff.is_none());
+        assert_eq!(ledger.changes[0].path, "src/lib.rs");
+
+        // Failing verification receipt inside a SubagentEvent is unwrapped and marked failed.
+        let test_fail_call = CallId::new();
+        assert!(ledger.observe(&StreamEvent::SubagentEvent {
+            parent_call_id: CallId::new(),
+            event: Box::new(StreamEvent::ToolCallCompleted {
+                call_id: test_fail_call,
+                result: ToolResult {
+                    call_id: test_fail_call,
+                    output: "failed".to_string(),
+                    mutations: Vec::new(),
+                    metadata: ToolExecutionMetadata {
+                        verification_exit_code: Some(101),
+                        ..ToolExecutionMetadata::default()
+                    },
+                    envelope: None,
+                },
+            }),
+        }));
+        assert_eq!(ledger.checks.len(), 2);
+        assert_eq!(ledger.checks[1].status, "failed");
+        assert_eq!(ledger.checks[1].exit_code, Some(101));
+
+        // Permission denial via skipped tool call.
+        assert!(ledger.observe(&StreamEvent::ToolCallSkipped {
+            call_id: CallId::new(),
+            tool_use_id: None,
+            name: "run_shell".to_string(),
+            reason: "policy rejected".to_string(),
+            status: ToolSkipStatus::Rejected,
+            hook: None,
+        }));
+        assert_eq!(ledger.skipped, 1);
+        assert_eq!(
+            ledger.permission_denials,
+            vec!["run_shell: policy rejected"]
+        );
+
+        // Indeterminate / unknown effect tool outcome increments unknown_effects without incrementing failures.
+        let unknown_call = CallId::new();
+        assert!(ledger.observe(&StreamEvent::ToolCallCompleted {
+            call_id: unknown_call,
+            result: ToolResult {
+                call_id: unknown_call,
+                output: "timed out after send".to_string(),
+                mutations: Vec::new(),
+                metadata: ToolExecutionMetadata {
+                    status: ToolExecutionStatus::Error,
+                    error_code: Some("tool_indeterminate_effect".to_string()),
+                    ..ToolExecutionMetadata::default()
+                },
+                envelope: Some(Box::new(ToolOutputEnvelope {
+                    outcome: ToolResultOutcome::Indeterminate,
+                    ..ToolOutputEnvelope::default()
+                })),
+            },
+        }));
+        assert_eq!(ledger.unknown_effects, 1);
+        assert_eq!(ledger.failures, 0);
     }
 }
