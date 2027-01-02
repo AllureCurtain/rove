@@ -753,3 +753,9 @@ Keep protocol metadata in `ModelTurnRequest` and put protocol normalization behi
 ## 2026-12-31 Dispatch identity and observation ownership
 
 Every skipped model request closes its own wire ID. The execution fence describes entry into the executor after approval. This lets recovery distinguish a declined edit from an interrupted write. A kernel owns its file observations even when several kernels share a workspace adapter. Hunk matching exports exact spans so coverage checks and offset translation use the same match as application.
+
+## 2027-01-02 New runs default to the shared React loop
+
+All new runs across CLI, API, Web, Desktop, and GPUI default to the shared React loop with an 80-turn default (`[runtime.execution].strategy` defaults to `react`), and interactive planning uses shared-loop Plan Mode (`/plan`). Setting `[runtime.execution].strategy = "plan_react"` (or declaring `strategy = "plan_react"` in an Agent manifest or Bench scenario) opts back into the legacy planned loop and its independent step-attempt budget. In legacy `plan_loop`, the pre-execution plan-approval gate is guarded to `ApprovalPolicy::Ask` so `Auto` and `Never` sessions do not block or offer `[Ask, Auto]` even though `PlanApprovalProvider` is mounted for shared-loop Plan Mode. An execution resume uses the saved policy and applies current operator limits as tighter caps, so changing the default only affects new work.
+
+Plan approval feedback and per-step comments are bounded at the API boundary and known credentials are redacted before they enter the decision stream, trace, report or live job state. Comment IDs must identify a step in the pending plan.

@@ -1486,6 +1486,223 @@ async fn agent_react_strategy_skips_planning_and_uses_one_model_request() {
 }
 
 #[tokio::test]
+async fn first_party_default_uses_react_and_explicit_plan_react_keeps_legacy_routing() {
+    // 1. Default assembly (`builtin:legacy` / no selector) defaults to React;
+    //    explicit `[runtime.execution] strategy = "plan_react"` opts back into PlanReact.
+    for (configured_strategy, expected_strategy, expected_requests) in [
+        (
+            None,
+            rove_foundation::execution::ExecutionStrategy::React,
+            1,
+        ),
+        (
+            Some(rove_foundation::execution::ExecutionStrategy::PlanReact),
+            rove_foundation::execution::ExecutionStrategy::PlanReact,
+            2,
+        ),
+    ] {
+        let temp = tempfile::TempDir::new().unwrap();
+        let workspace = Workspace::detect(temp.path()).unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let responses = if expected_strategy == rove_foundation::execution::ExecutionStrategy::React
+        {
+            vec!["done".to_owned()]
+        } else {
+            vec![
+                r#"{"goal":"answer","steps":[{"id":"1","title":"answer"}]}"#.to_owned(),
+                "done".to_owned(),
+            ]
+        };
+        let mut config = AppConfig::default();
+        config.runtime.execution.strategy = configured_strategy;
+        let engine = rove_app_bootstrap::build_engine_with_registry(
+            rove_app_bootstrap::EngineOptions {
+                model: Box::new(CapturingFakeModelClient::new(responses, captured.clone())),
+                workspace: &workspace,
+                config: &config,
+                max_steps: 20,
+                agent_selector: None,
+                approval_policy: ApprovalPolicy::Never,
+                input_provider: None,
+                approval_provider: None,
+                plan_approval_provider: None,
+                environment: None,
+                run_model_snapshot: None,
+            },
+            {
+                let mut registry = ToolRegistry::new();
+                registry.register(Box::new(FsReadTool::new(workspace.root.clone())));
+                registry
+            },
+        )
+        .unwrap();
+        let events = collect_events(&engine, "Say hello").await;
+        assert!(events.iter().any(|event| matches!(
+            event,
+            StreamEvent::ExecutionStrategySelected { policy } if policy.strategy == expected_strategy
+        )));
+        assert_eq!(captured.lock().unwrap().len(), expected_requests);
+        assert_eq!(
+            events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::PlanCreated { .. })),
+            expected_strategy == rove_foundation::execution::ExecutionStrategy::PlanReact
+        );
+    }
+
+    // 2. First-party Agent profiles with no declared strategy also use React,
+    //    while `strategy = "plan_react"` retains planned execution.
+    for (strategy, expected_strategy, expected_requests) in [
+        (
+            None,
+            rove_foundation::execution::ExecutionStrategy::React,
+            1,
+        ),
+        (
+            Some("plan_react"),
+            rove_foundation::execution::ExecutionStrategy::PlanReact,
+            2,
+        ),
+    ] {
+        let temp = tempfile::TempDir::new().unwrap();
+        let workspace = Workspace::detect(temp.path()).unwrap();
+        write_agent_definition_fixture(&workspace.root);
+        if let Some(strategy) = strategy {
+            let manifest = workspace.root.join("agents/ops/agent.toml");
+            let mut source = std::fs::read_to_string(&manifest).unwrap();
+            source.push_str(&format!(
+                "\n[execution_defaults]\nstrategy = \"{strategy}\"\n"
+            ));
+            std::fs::write(manifest, source).unwrap();
+        }
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let responses = if expected_strategy == rove_foundation::execution::ExecutionStrategy::React
+        {
+            vec!["done".to_owned()]
+        } else {
+            vec![
+                r#"{"goal":"answer","steps":[{"id":"1","title":"answer"}]}"#.to_owned(),
+                "done".to_owned(),
+            ]
+        };
+        let config = AppConfig::default();
+        let engine = rove_app_bootstrap::build_engine_with_registry(
+            rove_app_bootstrap::EngineOptions {
+                model: Box::new(CapturingFakeModelClient::new(responses, captured.clone())),
+                workspace: &workspace,
+                config: &config,
+                max_steps: 20,
+                agent_selector: Some("workspace:ops".to_owned()),
+                approval_policy: ApprovalPolicy::Never,
+                input_provider: None,
+                approval_provider: None,
+                plan_approval_provider: None,
+                environment: None,
+                run_model_snapshot: None,
+            },
+            {
+                let mut registry = ToolRegistry::new();
+                registry.register(Box::new(FsReadTool::new(workspace.root.clone())));
+                registry
+            },
+        )
+        .unwrap();
+        let events = collect_events(&engine, "Say hello").await;
+        assert!(events.iter().any(|event| matches!(
+            event,
+            StreamEvent::ExecutionStrategySelected { policy } if policy.strategy == expected_strategy
+        )));
+        assert_eq!(captured.lock().unwrap().len(), expected_requests);
+        assert_eq!(
+            events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::PlanCreated { .. })),
+            expected_strategy == rove_foundation::execution::ExecutionStrategy::PlanReact
+        );
+    }
+}
+
+#[tokio::test]
+async fn interrupted_plan_react_execution_resumes_with_saved_strategy_after_default_switch() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let workspace = Workspace::detect(temp.path()).unwrap();
+    let session_id = SessionId::new();
+    let job_id = JobId::new();
+    let previous_run_id = RunId::new();
+    let mut saved_policy = ExecutionPolicy::from_max_steps_and_plan_flag(4, true);
+    saved_policy.selection_source = rove_foundation::execution::StrategySelectionSource::Request;
+    let saved = TaskState {
+        schema_version: 1,
+        session_id,
+        job_id,
+        run_id: previous_run_id,
+        goal: "resume the planned task".to_owned(),
+        step: 0,
+        history: Vec::new(),
+        summary: None,
+        checkpoint: None,
+        plan: None,
+        runtime_identity: None,
+        agent_profile: None,
+        step_ledger: Default::default(),
+        execution_lifecycle: rove_foundation::execution::ExecutionLifecycleState {
+            policy: Some(saved_policy.clone()),
+            ..Default::default()
+        },
+    };
+    let config = AppConfig::default();
+    let engine = rove_app_bootstrap::build_engine_with_registry(
+        rove_app_bootstrap::EngineOptions {
+            model: Box::new(FakeModelClient::new(vec![
+                r#"{"goal":"resume","steps":[{"id":"1","title":"answer"}]}"#.to_owned(),
+                "done".to_owned(),
+            ])),
+            workspace: &workspace,
+            config: &config,
+            max_steps: 20,
+            agent_selector: None,
+            approval_policy: ApprovalPolicy::Never,
+            input_provider: None,
+            approval_provider: None,
+            plan_approval_provider: None,
+            environment: None,
+            run_model_snapshot: None,
+        },
+        ToolRegistry::new(),
+    )
+    .unwrap();
+    let events: Vec<_> = engine
+        .resume_with_cancel(
+            RunRequest {
+                session_id,
+                job_id,
+                run_id: RunId::new(),
+                user_message: "resume the planned task".to_owned(),
+                content_blocks: Vec::new(),
+                resume_state: Some(saved),
+                start_in_plan_mode: false,
+            },
+            None,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .collect()
+        .await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        StreamEvent::ExecutionStrategySelected { policy }
+            if policy.strategy == saved_policy.strategy
+                && policy.budgets.max_step_attempts == saved_policy.budgets.max_step_attempts
+                && policy.budgets.max_model_turns
+                    == Some(rove_foundation::execution::DEFAULT_MAX_MODEL_TURNS)
+    )));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, StreamEvent::PlanCreated { .. }))
+    );
+}
+
+#[tokio::test]
 async fn credential_in_agent_instructions_refuses_run_before_model_or_tool_execution() {
     let tmp = tempfile::TempDir::new().unwrap();
     let workspace = Workspace::detect(tmp.path()).unwrap();
@@ -8893,10 +9110,32 @@ impl rove_foundation::types::PlanApprovalProvider for TestPlanApprovalProvider {
     }
 }
 
+fn build_ask_planner_test_engine(responses: Vec<String>) -> Engine {
+    let model = Box::new(FakeModelClient::new(responses));
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(EchoTool));
+    let context_manager = ContextManager::new("You are a test agent.".to_string());
+    let config = EngineConfig::new(5, true);
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let workspace = Workspace::detect(&cwd).unwrap_or_else(|_| Workspace {
+        root: cwd.clone(),
+        kind: rove_foundation::root::WorkspaceKind::Folder,
+        state_dir: cwd.join(".rove"),
+    });
+    Engine::with_workspace(
+        model,
+        registry,
+        context_manager,
+        config,
+        workspace,
+        ApprovalPolicy::Ask,
+    )
+}
+
 #[tokio::test]
 async fn plan_gate_approves_with_mode_and_runs_plan() {
     let seen = Arc::new(Mutex::new(None));
-    let engine = build_planner_test_engine(vec![
+    let engine = build_ask_planner_test_engine(vec![
         r#"{"goal":"fix docs","steps":[{"id":"1","title":"inspect docs"}]}"#.to_string(),
         "step 1 done".to_string(),
     ])
@@ -8934,7 +9173,7 @@ async fn plan_gate_approves_with_mode_and_runs_plan() {
 
 #[tokio::test]
 async fn plan_gate_rejects_plan_and_runs_no_steps() {
-    let engine = build_planner_test_engine(vec![
+    let engine = build_ask_planner_test_engine(vec![
         r#"{"goal":"fix docs","steps":[{"id":"1","title":"inspect docs"}]}"#.to_string(),
         "unreachable".to_string(),
     ])
@@ -8968,7 +9207,7 @@ async fn plan_gate_rejects_plan_and_runs_no_steps() {
 
 #[tokio::test]
 async fn plan_gate_reject_with_feedback_lands_on_resolved_event() {
-    let engine = build_planner_test_engine(vec![
+    let engine = build_ask_planner_test_engine(vec![
         r#"{"goal":"fix docs","steps":[{"id":"1","title":"inspect docs"}]}"#.to_string(),
         "unreachable".to_string(),
     ])
@@ -9007,6 +9246,51 @@ async fn plan_gate_reject_with_feedback_lands_on_resolved_event() {
         events.last(),
         Some(StreamEvent::RunCompleted { .. })
     ));
+}
+
+#[tokio::test]
+async fn legacy_plan_gate_is_skipped_under_auto_and_never_even_with_provider() {
+    for policy in [ApprovalPolicy::Auto, ApprovalPolicy::Never] {
+        let seen = Arc::new(Mutex::new(None));
+        let temp = tempfile::TempDir::new().unwrap();
+        let workspace = Workspace::detect(temp.path()).unwrap();
+        let model = Box::new(FakeModelClient::new(vec![
+            r#"{"goal":"fix docs","steps":[{"id":"1","title":"inspect docs"}]}"#.to_string(),
+            "step 1 done".to_string(),
+        ]));
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(EchoTool));
+        let engine = Engine::with_workspace(
+            model,
+            registry,
+            ContextManager::new("You are a test agent.".to_string()),
+            EngineConfig::new(5, true),
+            workspace,
+            policy,
+        )
+        .with_plan_approval_provider(Arc::new(TestPlanApprovalProvider {
+            decision: rove_foundation::types::PlanApprovalDecision::Reject(None),
+            seen: seen.clone(),
+        }));
+
+        let events = collect_events(&engine, "fix the docs").await;
+        assert!(
+            seen.lock().unwrap().is_none(),
+            "legacy plan gate must not fire under {policy:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .all(|event| !matches!(event, StreamEvent::PlanApprovalNeeded { .. }))
+        );
+        assert!(matches!(
+            events.last(),
+            Some(StreamEvent::RunCompleted {
+                reason: TerminationReason::Final,
+                ..
+            })
+        ));
+    }
 }
 
 #[tokio::test]

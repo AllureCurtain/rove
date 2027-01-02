@@ -1660,11 +1660,17 @@ fn execution_policy_for_agent(
             "plan_react" => ExecutionStrategy::PlanReact,
             _ => policy.strategy,
         };
+    } else if !profile.is_legacy() {
+        policy.strategy = ExecutionStrategy::React;
     }
-    if policy.strategy == ExecutionStrategy::PlanReact
-        && let Some(limit) = profile.max_steps.effective
-    {
-        clamp_optional(&mut policy.budgets.max_step_attempts, limit);
+    if policy.strategy == ExecutionStrategy::PlanReact {
+        if let Some(limit) = profile.max_steps.effective {
+            clamp_optional(&mut policy.budgets.max_step_attempts, limit);
+        }
+        policy
+            .budgets
+            .max_model_turns_per_step
+            .get_or_insert(rove_foundation::execution::DEFAULT_MAX_MODEL_TURNS_PER_STEP);
     }
     if let Some(limit) = profile.max_model_turns.effective {
         clamp_optional(&mut policy.budgets.max_model_turns, limit);

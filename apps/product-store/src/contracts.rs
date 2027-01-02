@@ -4437,8 +4437,9 @@ mod tests {
         let legacy = ProductTranscriptEventContract::parse("1").expect("version 1 is valid");
         let pre_thinking = ProductTranscriptEventContract::parse("2").expect("version 2 is valid");
         let pre_subagent = ProductTranscriptEventContract::parse("3").expect("version 3 is valid");
+        let pre_plan_mode = ProductTranscriptEventContract::parse("4").expect("version 4 is valid");
         let current =
-            ProductTranscriptEventContract::parse("4").expect("version 4 is the current contract");
+            ProductTranscriptEventContract::parse("5").expect("version 5 is the current contract");
 
         assert_eq!(legacy.version(), 1);
         assert!(legacy.accepts("run_started"));
@@ -4456,9 +4457,15 @@ mod tests {
             !pre_subagent.accepts("subagent_event"),
             "a client on the pre-delegation contract must not be offered the subagent row"
         );
+        assert!(pre_plan_mode.accepts("subagent_event"));
+        assert!(
+            !pre_plan_mode.accepts("plan_mode_updated"),
+            "a client on the pre-plan-mode contract must not be offered the plan_mode_updated row"
+        );
         assert!(current.accepts("provider_retry"));
         assert!(current.accepts("thinking_delta"));
         assert!(current.accepts("subagent_event"));
+        assert!(current.accepts("plan_mode_updated"));
         assert!(current.accepts("run_started"));
         assert!(
             !current.accepts("a_kind_this_build_never_defined"),

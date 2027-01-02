@@ -391,6 +391,7 @@ async fn product_default_approval_is_honored_for_product_turns() {
     let folder = tempfile::TempDir::new().unwrap();
     let mut config = test_config();
     config.state.state_dir = "api-state".into();
+    config.runtime.execution.max_model_turns = Some(2);
     let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
     let workspace = create_product_workspace(&app, folder.path()).await;
     let workspace_id = workspace["id"].as_str().unwrap();
@@ -468,14 +469,56 @@ async fn product_default_approval_is_honored_for_product_turns() {
     .await;
     assert_eq!(server_policy_job.status(), StatusCode::OK);
     let server_policy_job: CreateJobResponse = decode_json(server_policy_job).await;
-    let server_policy_state = wait_for_status(
-        app.clone(),
-        server_policy_job.job_id.to_string(),
-        RunStatus::Error,
-    )
-    .await;
-    assert_eq!(server_policy_state.status, RunStatus::Error);
+    let server_policy_state =
+        wait_for_done(app.clone(), server_policy_job.job_id.to_string()).await;
+    assert_eq!(server_policy_state.status, RunStatus::Done);
+    assert!(server_policy_state.events.iter().any(|stored| matches!(
+        &stored.event,
+        StreamEvent::ToolCallSkipped {
+            status: rove_foundation::events::ToolSkipStatus::Blocked,
+            reason,
+            ..
+        } if reason.contains("blocked by policy")
+    )));
     assert!(!folder.path().join("explicit-auto.txt").exists());
+}
+
+#[tokio::test]
+async fn product_explicit_plan_react_gates_ask_and_skips_auto_and_never() {
+    let server = tempfile::TempDir::new().unwrap();
+    let folder = tempfile::TempDir::new().unwrap();
+    let mut config = test_config();
+    config.state.state_dir = "api-state".into();
+    config.runtime.execution.strategy =
+        Some(rove_foundation::execution::ExecutionStrategy::PlanReact);
+    let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
+    let workspace = create_product_workspace(&app, folder.path()).await;
+    let workspace_id = workspace["id"].as_str().unwrap();
+
+    // Under `ask`, explicit `plan_react` raises the legacy plan-approval gate.
+    let ask_session = create_product_session(&app, workspace_id, "Legacy plan ask").await;
+    let ask_session_id = ask_session["id"].as_str().unwrap();
+    configure_product_session_model(&app, ask_session_id, "fake", 1).await;
+    let ask_job = create_product_job(&app, ask_session_id, "plan under ask").await;
+    approve_pending_plan(&app, &ask_job.job_id.to_string(), "auto").await;
+    let ask_state = wait_for_done(app.clone(), ask_job.job_id.to_string()).await;
+    assert_eq!(ask_state.status, RunStatus::Done);
+
+    // Under `auto`, explicit `plan_react` skips the legacy plan gate even
+    // though `ApiPlanApprovalProvider` is mounted for shared-loop `/plan`.
+    set_product_default_approval_auto(&app).await;
+    let auto_session = create_product_session(&app, workspace_id, "Legacy plan auto").await;
+    let auto_session_id = auto_session["id"].as_str().unwrap();
+    configure_product_session_model(&app, auto_session_id, "fake", 1).await;
+    let auto_job = create_product_job(&app, auto_session_id, "plan under auto").await;
+    let auto_state = wait_for_done(app.clone(), auto_job.job_id.to_string()).await;
+    assert_eq!(auto_state.status, RunStatus::Done);
+    assert!(
+        auto_state
+            .events
+            .iter()
+            .all(|event| !matches!(event.event, StreamEvent::PlanApprovalNeeded { .. }))
+    );
 }
 
 /// Acceptance, end to end: the catalog is a cache.
@@ -8816,9 +8859,9 @@ async fn product_cancel_after_streaming_marks_job_state_and_the_transcript() {
     let folder = tempfile::TempDir::new().unwrap();
     // A selected provider profile is the only route that reaches the factory on
     // a product turn, so the script is declared where a real profile would
-    // declare it: in the user configuration the provider catalog loads. The
-    // first turn answers the planner (the step budget plans by default) and the
-    // second streams the answer and then stays in flight.
+    // declare it: in the user configuration the provider catalog loads. Under
+    // the default React loop, the first turn streams the answer and stays in
+    // flight until cancelled.
     let user_config = server.path().join("user/config.toml");
     std::fs::create_dir_all(user_config.parent().unwrap()).unwrap();
     std::fs::write(
@@ -8829,10 +8872,7 @@ async fn product_cancel_after_streaming_marks_job_state_and_the_transcript() {
             "provider_type = \"fake\"\n",
             "base_url = \"\"\n",
             "model = \"scripted-fake\"\n",
-            "protocol_options = { turns = [",
-            "{ text = '{\"goal\":\"answer this\",\"steps\":[{\"id\":\"1\",",
-            "\"title\":\"answer the request\"}]}' }, ",
-            "{ hold = \"half an answer\" }] }\n",
+            "protocol_options = { turns = [{ hold = \"half an answer\" }] }\n",
         ),
     )
     .unwrap();
@@ -13097,18 +13137,12 @@ async fn api_writes_run_artifacts_for_completed_job() {
     assert_eq!(report["job_id"], created.job_id.to_string());
     assert_eq!(report["run_id"], created.run_id.to_string());
     assert_eq!(report["status"], "success");
-    // A planned run's final answer comes from the independent finalizer, which
-    // synthesizes an evidence-grounded answer rather than forwarding the last
-    // model message verbatim. The model's conclusion is retained as the step
-    // summary so no answer content is lost.
+    // Under the default shared React loop, a clean answer finalizes directly
+    // with the model's response text while still recording `final_outcome`.
     let output = report["output"].as_str().expect("report output");
-    assert!(
-        output.contains("fake response: artifact api"),
-        "finalized output must retain the step conclusion: {output}"
-    );
-    assert!(
-        output.contains("outcome: success"),
-        "finalized output must state the resolved outcome: {output}"
+    assert_eq!(
+        output, "fake response: artifact api",
+        "direct finalization should preserve the model conclusion: {output}"
     );
     assert_eq!(report["final_outcome"], "success");
     assert_eq!(
@@ -13246,6 +13280,8 @@ async fn api_lists_step_limited_tool_runs_as_done_not_interrupted() {
     let tmp = tempfile::TempDir::new().unwrap();
     let workspace = Workspace::detect(tmp.path()).unwrap();
     let mut config = test_config();
+    config.runtime.execution.strategy =
+        Some(rove_foundation::execution::ExecutionStrategy::PlanReact);
     config.runtime.execution.max_model_turns_per_step = Some(2);
     let app = router(ApiState::new(workspace, config).unwrap());
 
@@ -13792,7 +13828,10 @@ async fn api_restart_marks_pending_approval_interrupted_without_replaying_unknow
     let crashed_workspace = workspace.clone();
     let (created, pending) = crash_api_runtime(move || async move {
         let crashed_store = StateStore::new(&crashed_workspace.state_dir);
-        let app = router(ApiState::new(crashed_workspace.clone(), test_config()).unwrap());
+        let mut config = test_config();
+        config.runtime.execution.strategy =
+            Some(rove_foundation::execution::ExecutionStrategy::PlanReact);
+        let app = router(ApiState::new(crashed_workspace.clone(), config).unwrap());
 
         let create = app
             .clone()
@@ -14191,7 +14230,10 @@ async fn api_planned_tool_step_completes_after_successful_tool_call() {
     let workspace = Workspace::detect(tmp.path()).unwrap();
     std::fs::write(workspace.root.join("note.txt"), "planned tool done").unwrap();
     let run_store = rove_state::state::store::StateStore::new(&workspace.state_dir).run_store;
-    let app = router(ApiState::new(workspace, test_config()).unwrap());
+    let mut config = test_config();
+    config.runtime.execution.strategy =
+        Some(rove_foundation::execution::ExecutionStrategy::PlanReact);
+    let app = router(ApiState::new(workspace, config).unwrap());
 
     let create = app
         .clone()
@@ -14415,7 +14457,9 @@ async fn api_rejects_pending_destructive_tool_call() {
     let tmp = tempfile::TempDir::new().unwrap();
     let workspace = Workspace::detect(tmp.path()).unwrap();
     let output_path = workspace.root.join("rejected.txt");
-    let app = router(ApiState::new(workspace, test_config()).unwrap());
+    let mut config = test_config();
+    config.runtime.execution.max_model_turns = Some(1);
+    let app = router(ApiState::new(workspace, config).unwrap());
 
     let create = app
         .clone()
@@ -14458,8 +14502,15 @@ async fn api_rejects_pending_destructive_tool_call() {
         .unwrap();
     assert_eq!(reject.status(), StatusCode::OK);
 
-    let state = wait_for_status(app.clone(), created.job_id.to_string(), RunStatus::Error).await;
-    assert_eq!(state.status, RunStatus::Error);
+    let state = wait_for_done(app.clone(), created.job_id.to_string()).await;
+    assert_eq!(state.status, RunStatus::Done);
+    assert!(state.events.iter().any(|stored| matches!(
+        &stored.event,
+        StreamEvent::ToolCallSkipped {
+            status: rove_foundation::events::ToolSkipStatus::Rejected,
+            ..
+        }
+    )));
     assert!(!output_path.exists(), "rejected tool should not run");
 
     let events = app
@@ -14483,7 +14534,10 @@ async fn api_rejects_pending_destructive_tool_call() {
 async fn api_planned_rejected_destructive_tool_does_not_replan_same_approval() {
     let tmp = tempfile::TempDir::new().unwrap();
     let workspace = Workspace::detect(tmp.path()).unwrap();
-    let app = router(ApiState::new(workspace, test_config()).unwrap());
+    let mut config = test_config();
+    config.runtime.execution.strategy =
+        Some(rove_foundation::execution::ExecutionStrategy::PlanReact);
+    let app = router(ApiState::new(workspace, config).unwrap());
 
     let create = app
         .clone()
@@ -15154,6 +15208,7 @@ async fn product_mcp_crud_is_workspace_scoped_secret_free_and_used_by_product_jo
     let folder_a = tempfile::TempDir::new().unwrap();
     let folder_b = tempfile::TempDir::new().unwrap();
     let mut config = test_config();
+    config.runtime.execution.max_model_turns = Some(2);
     config.runtime.execution.max_model_turns_per_step = Some(2);
     config.state.state_dir = "api-state".into();
     let app = router(ApiState::new(Workspace::detect(server.path()).unwrap(), config).unwrap());
@@ -15358,9 +15413,6 @@ async fn product_mcp_crud_is_workspace_scoped_secret_free_and_used_by_product_jo
     })
     .to_string();
     let job = create_product_job(&app, session_id, &message).await;
-    // Under `ask` the drafted plan waits behind its own gate first (issue #30);
-    // approving it keeps `ask` so the MCP tool call still needs its approval.
-    approve_pending_plan(&app, &job.job_id.to_string(), "ask").await;
     let approval_state = wait_for_pending_approval(app.clone(), job.job_id.to_string()).await;
     let approval = approval_state.pending_approvals.first().unwrap();
     assert_eq!(approval.name, "mcp__mock_server__echo_remote");
@@ -15436,11 +15488,6 @@ async fn product_mcp_crud_is_workspace_scoped_secret_free_and_used_by_product_jo
     let disabled_session_id = disabled_session["id"].as_str().unwrap();
     configure_product_session_model(&app, disabled_session_id, "fake-raw", 1).await;
     let disabled_job = create_product_job(&app, disabled_session_id, &message).await;
-    // This session's first turn drafts a fresh plan, so it also waits behind
-    // the plan gate under `ask` (issue #30). The disabled server leaves the
-    // tool unregistered, so no tool approval follows — the call fails
-    // directly.
-    approve_pending_plan(&app, &disabled_job.job_id.to_string(), "ask").await;
     let disabled_state = wait_for_done(app.clone(), disabled_job.job_id.to_string()).await;
     assert!(disabled_state.events.iter().any(|stored| matches!(
         &stored.event,
@@ -15475,7 +15522,6 @@ async fn product_mcp_crud_is_workspace_scoped_secret_free_and_used_by_product_jo
     let optional_session_id = optional_session["id"].as_str().unwrap();
     configure_product_session_model(&app, optional_session_id, "fake", 1).await;
     let optional_job = create_product_job(&app, optional_session_id, "inspect safely").await;
-    approve_pending_plan(&app, &optional_job.job_id.to_string(), "auto").await;
     let optional_state = wait_for_done(app.clone(), optional_job.job_id.to_string()).await;
     assert_eq!(optional_state.status, RunStatus::Done);
 
@@ -17265,9 +17311,6 @@ async fn product_mutation_revert_uses_exact_real_tool_bytes_and_refuses_active_t
             serde_json::json!({"tool":"write_file","args":{"path":path,"content":content}})
                 .to_string();
         let created = create_product_job(&app, session_id, &message).await;
-        // Under `ask` the drafted plan waits behind its own gate first
-        // (issue #30); approving it keeps `ask` so the write still pends.
-        approve_pending_plan(&app, &created.job_id.to_string(), "ask").await;
         let pending = wait_for_approval_event(app.clone(), created.job_id.to_string()).await;
         let endpoint = format!("/product/sessions/{session_id}/mutations/revert");
         let blocked = post_json(&app, &endpoint, serde_json::json!({"path":path})).await;
@@ -17337,14 +17380,20 @@ async fn product_mutation_revert_restores_real_overwrites_with_exact_line_ending
         let session = create_product_session(&app, workspace_id, "Exact overwrite").await;
         let session_id = session["id"].as_str().unwrap();
         configure_product_session_model(&app, session_id, "fake-raw", 1).await;
-        let message = serde_json::json!({"tool":"write_file","args":{
-            "path":format!("./{path}"), "content":after, "mode":"overwrite"
-        }})
+        // Under the default React loop, overwriting an existing file requires
+        // reading it first (`FileReadState` precondition); issue `read_file`
+        // followed by `write_file` in one mixed batch so the read populates
+        // `FileReadState` before the approved overwrite executes.
+        let message = serde_json::json!({
+            "tool_calls": [
+                {"tool": "read_file", "args": {"path": format!("./{path}")}},
+                {"tool": "write_file", "args": {
+                    "path": format!("./{path}"), "content": after, "mode": "overwrite"
+                }}
+            ]
+        })
         .to_string();
         let created = create_product_job(&app, session_id, &message).await;
-        // Under `ask` the drafted plan waits behind its own gate first
-        // (issue #30); approving it keeps `ask` so the write still pends.
-        approve_pending_plan(&app, &created.job_id.to_string(), "ask").await;
         let pending = wait_for_approval_event(app.clone(), created.job_id.to_string()).await;
         let approval = &pending.pending_approvals[0];
         let approved = post_json(
@@ -19286,9 +19335,6 @@ async fn product_session_compaction_refuses_a_session_with_an_active_turn() {
         r#"{"tool":"write_file","args":{"path":"compaction-busy.txt","content":"ok"}}"#,
     )
     .await;
-    // The drafted plan waits behind its own gate first (issue #30); approving
-    // it with `ask` keeps the tool-call approval the test wants to hold on.
-    approve_pending_plan(&fixture.app, &busy.job_id.to_string(), "ask").await;
     let pending = wait_for_approval_event(fixture.app.clone(), busy.job_id.to_string()).await;
     let approval = pending
         .pending_approvals
@@ -22019,9 +22065,6 @@ async fn product_session_authorizations_project_request_and_decision_side() {
         r#"{"tool":"write_file","args":{"path":"auth-approved.txt","content":"ok"}}"#,
     )
     .await;
-    // Under `ask` the drafted plan waits behind its own gate first (issue #30);
-    // approving it keeps `ask` so the write still raises a pending approval.
-    approve_pending_plan(&app, &created.job_id.to_string(), "ask").await;
     let pending = wait_for_approval_event(app.clone(), created.job_id.to_string()).await;
     let approval = pending.pending_approvals.first().unwrap().clone();
 
