@@ -1086,6 +1086,12 @@ pub struct PromptCompactionState {
 }
 #[derive(Deserialize)]
 pub struct PromptBuildMetadata {
+    #[serde(default, deserialize_with = "present")]
+    pub r#cache_break_reason: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#cache_key_anchor: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#compact_boundary_seq: Option<Option<u64>>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub r#dropped_history_messages: u64,
     #[serde(default, deserialize_with = "present")]

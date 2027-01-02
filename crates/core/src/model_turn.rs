@@ -57,6 +57,10 @@ pub fn run_model_turn<'a>(
             yield ModelTurnItem::Failed(error, Usage::default());
             return;
         }
+        if let Err(error) = capabilities.validate_messages(&request.messages) {
+            yield ModelTurnItem::Failed(error, Usage::default());
+            return;
+        }
         let mut full_response = String::new();
         let mut assembler = TurnAssembler::new();
         let requires_terminal_event = model.requires_terminal_event();
@@ -616,6 +620,37 @@ mod tests {
                 _
             ))
         ));
+        assert_eq!(dispatches.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn unsupported_image_message_fails_before_model_dispatch() {
+        let dispatches = Arc::new(AtomicUsize::new(0));
+        let model = DispatchCountingModel {
+            dispatches: dispatches.clone(),
+        };
+        let mut message = Message::user("look at this");
+        message.content_blocks = vec![rove_models::ContentBlock::Image {
+            mime_type: "image/png".to_string(),
+            data: "aW1hZ2U=".to_string(),
+        }];
+        let stream = run_model_turn(
+            &model,
+            rove_models::ModelTurnRequest::new(vec![message], Vec::new()),
+            CancellationToken::new(),
+        );
+
+        let items = stream.collect::<Vec<_>>().await;
+        assert_eq!(items.len(), 1);
+        assert!(matches!(
+            &items[0],
+            ModelTurnItem::Failed(ModelError::InvalidConfiguration(_), _)
+        ));
+        assert!(
+            !items
+                .iter()
+                .any(|item| matches!(item, ModelTurnItem::Event(AgentEvent::ModelStatus { .. })))
+        );
         assert_eq!(dispatches.load(Ordering::SeqCst), 0);
     }
 

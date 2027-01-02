@@ -130,6 +130,10 @@ impl WireProtocol for OpenAiResponsesProtocol {
                 );
             }
         }
+        if input.turn.is_some_and(|t| t.disable_continuation) {
+            body.insert("store".to_string(), serde_json::Value::Bool(false));
+            body.remove("previous_response_id");
+        }
 
         Ok(WireRequest {
             method: Method::POST,
@@ -1208,5 +1212,30 @@ mod tests {
         assert!(events.iter().any(|event| matches!(event, ModelEvent::ToolUseDone { args, .. } if args["path"] == "Cargo.toml")));
         assert!(events.iter().any(|event| matches!(event, ModelEvent::Usage { usage } if usage.total_tokens == 15 && usage.cached_tokens == 4)));
         assert!(events.iter().any(|event| matches!(event, ModelEvent::Done)));
+    }
+
+    #[test]
+    fn disable_continuation_keeps_prompt_cache_and_forces_store_false() {
+        let protocol =
+            OpenAiResponsesProtocol::new().with_prompt_cache(true, Some("24h".to_string()));
+        let mut turn = crate::ModelTurnRequest::new(messages(), tools())
+            .with_cache_anchor(Some("session-anchor".into()));
+        turn.disable_continuation = true;
+
+        let request = protocol
+            .build_request(&WireRequestInput {
+                turn: Some(&turn),
+                model: "gpt-test",
+                messages: &turn.messages,
+                tools: &turn.tools,
+                options: &options(),
+                protocol_options: &serde_json::json!({}),
+            })
+            .unwrap();
+
+        assert_eq!(request.body["store"], serde_json::Value::Bool(false));
+        assert!(request.body.get("previous_response_id").is_none());
+        assert_eq!(request.body["prompt_cache_key"], "session-anchor");
+        assert_eq!(request.body["prompt_cache_retention"], "24h");
     }
 }

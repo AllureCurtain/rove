@@ -11728,6 +11728,26 @@
       },
       "PromptBuildMetadata": {
         "properties": {
+          "cache_break_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cache_key_anchor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "compact_boundary_seq": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "dropped_history_messages": {
             "minimum": 0,
             "type": "integer"

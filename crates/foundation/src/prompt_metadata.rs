@@ -28,6 +28,12 @@ pub struct PromptBuildMetadata {
     pub referenced_tool_results: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_cache_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_boundary_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_key_anchor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_break_reason: Option<String>,
     /// How many oversized tool payloads the compaction probe's request elided.
     ///
     /// Bounded pruning facts of one turn's shrink request. They are `None`-free

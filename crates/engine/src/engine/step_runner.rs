@@ -131,15 +131,18 @@ pub(crate) fn run_step<'a>(
         );
         let active_instruction_target =
             ActiveInstructionTarget::from_text(&ctx, &step_prompt, "plan_step");
+        let window = TurnWindow::new(Some(input.history.len()), &ctx.model_schemas());
+        let mut working_memory: Vec<Message> = input
+            .working_memory
+            .into_iter()
+            .chain(input.procedure_messages)
+            .collect();
+        working_memory.push(runtime_guidance(&ctx));
         let host = StepKernelHost {
-            window: TurnWindow::new(input.history.len(), &ctx.model_schemas()),
+            window,
             ctx,
             step_prompt,
-            working_memory: input
-                .working_memory
-                .into_iter()
-                .chain(input.procedure_messages)
-                .collect(),
+            working_memory,
             compact_summary: input.compact_summary,
             session_summary: input.session_summary,
             history: input.history,
@@ -148,6 +151,7 @@ pub(crate) fn run_step<'a>(
             max_total_tokens: input.max_total_tokens,
             active_instruction_target,
             deadline_cancel,
+            pending_cache_break_reason: None,
         };
         let mut metrics = StepRunMetrics::default();
         let mut kernel = run_agent_kernel(
@@ -289,6 +293,7 @@ struct StepKernelHost<'a> {
     pending_steer_ids: Vec<AcceptedSteer>,
     max_total_tokens: Option<u64>,
     active_instruction_target: ActiveInstructionTarget,
+    pending_cache_break_reason: Option<String>,
 }
 
 impl AgentKernelHost for StepKernelHost<'_> {
@@ -332,6 +337,31 @@ impl AgentKernelHost for StepKernelHost<'_> {
                 }
             }
 
+            if let Some(soft) = self.ctx.context_manager.soft_limit() {
+                let mut prefix_messages =
+                    vec![Message::system(self.ctx.context_manager.system_prompt())];
+                prefix_messages.extend_from_slice(&self.working_memory);
+                if let Some(summary) = self.compact_summary.as_deref() {
+                    prefix_messages.push(crate::context::compact_summary_message(summary));
+                }
+                if self
+                    .window
+                    .goal_position
+                    .is_some_and(|pos| self.window.compacted <= pos)
+                {
+                    prefix_messages.push(Message::user(&self.step_prompt));
+                }
+                let prefix_tokens = crate::context::estimate_messages_tokens(&prefix_messages)
+                    + crate::context::estimate_messages_tokens(&state.history);
+                if let Some(mode) = self.window.microcompact(&mut self.history, prefix_tokens, soft) {
+                    self.pending_cache_break_reason = Some(mode.to_string());
+                    yield KernelBeforeModelTurnItem::Event(StreamEvent::ModelStatus {
+                        status: mode.into(),
+                        message: "Older tool output folded into durable artifact references".into(),
+                    });
+                }
+            }
+
             let scoped = scoped_prompt_for_target(&self.ctx, &self.active_instruction_target);
             let overlays = scoped_prompt_events(&self.ctx, &self.active_instruction_target, &scoped);
             if !overlays.is_empty() {
@@ -359,6 +389,7 @@ impl AgentKernelHost for StepKernelHost<'_> {
             let mut projected_summary = None;
             if let Some(application) = invalidation {
                 if application.repaired {
+                    self.pending_cache_break_reason = Some("memory_invalidation".to_string());
                     yield KernelBeforeModelTurnItem::Event(StreamEvent::ModelStatus {
                         status: "memory_invalidation".to_string(),
                         message: crate::run_loop::memory_invalidation_message(&application.report),
@@ -378,12 +409,11 @@ impl AgentKernelHost for StepKernelHost<'_> {
             // reach the prompt on this same turn. The injected summary is the
             // projection, never the stored bytes, exactly as in the unplanned
             // loop.
-            let mut turn_working_memory = self.working_memory.clone();
-            turn_working_memory.push(runtime_guidance(&self.ctx));
             let mut pruning = PruningFacts::default();
             let mut context = self.ctx.context_manager.build_turn(
-                &self.window, Message::user(&self.step_prompt),
-                &turn_working_memory,
+                &self.window,
+                Message::user(&self.step_prompt),
+                &self.working_memory,
                 projected_summary.as_deref().or(self.compact_summary.as_deref()),
                 step_history,
                 kernel_history,
@@ -398,7 +428,9 @@ impl AgentKernelHost for StepKernelHost<'_> {
             }
 
             if context.auto_compaction_needed && context.dropped_history_messages > 0 {
-                let compacted_count = context.dropped_history_messages.min(step_history.len());
+                let compacted_count = context
+                    .dropped_history_messages
+                    .min(step_history.len().saturating_sub(self.window.compacted));
                 // The compaction input projects through the erasure-shingle
                 // lens exactly like the unplanned loop's: prose copies of
                 // deleted memory must never reach the summary model, or every
@@ -434,13 +466,42 @@ impl AgentKernelHost for StepKernelHost<'_> {
                     }
                 }
 
+                let compaction = self
+                    .compaction
+                    .as_mut()
+                    .expect("step compaction state should be present");
+                let summary_count = usize::from(
+                    projected_summary
+                        .as_deref()
+                        .or(self.compact_summary.as_deref())
+                        .is_some(),
+                );
                 if let Some(previous) = projected_summary.as_deref().or(self.compact_summary.as_deref()) {
                     compaction_input.insert(0, crate::context::compact_summary_message(previous));
                 }
+                if compaction.enabled
+                    && compaction.cache_key_anchor.is_some()
+                    && self.ctx.context_manager.soft_limit().is_some()
+                    && self.ctx.model.capabilities().tool_calls
+                    && self.ctx.model.history_protocol() != "legacy"
+                {
+                    let mut prefix = vec![Message::system(self.ctx.context_manager.system_prompt())];
+                    prefix.extend_from_slice(&self.working_memory);
+                    if let Some(goal_pos) = self.window.goal_position {
+                        let position = goal_pos.saturating_sub(self.window.compacted);
+                        if self.window.compacted <= goal_pos && position < compacted_count {
+                            compaction_input
+                                .insert(summary_count + position, Message::user(&self.step_prompt));
+                        }
+                    }
+                    prefix.extend_from_slice(&compaction_input);
+                    compaction.fork = Some(
+                        rove_models::ModelTurnRequest::new(prefix, self.ctx.model_schemas())
+                            .with_cache_anchor(compaction.cache_key_anchor.clone()),
+                    );
+                }
                 let update = match maybe_compact_history(
-                    self.compaction
-                        .as_mut()
-                        .expect("step compaction state should be present"),
+                    compaction,
                     self.ctx.model,
                     &compaction_input,
                     flush_notes,
@@ -465,9 +526,14 @@ impl AgentKernelHost for StepKernelHost<'_> {
                     if let Some(summary) = update.summary {
                         self.window.compacted += compacted_count;
                         let tail = (step_history.len() + kernel_history.len()).saturating_sub(self.window.compacted);
-                        let keep_goal = usize::from(self.window.compacted <= self.window.goal_position);
+                        let keep_goal = usize::from(
+                            self.window
+                                .goal_position
+                                .is_some_and(|pos| self.window.compacted <= pos),
+                        );
                         update.state.retained_history_messages = Some((tail + keep_goal).saturating_sub(self.pending_steer_ids.len()));
                         self.compact_summary = Some(summary);
+                        self.pending_cache_break_reason = Some("compaction".to_string());
                     }
                     yield KernelBeforeModelTurnItem::Event(StreamEvent::PromptCompacted {
                         usage,
@@ -485,8 +551,9 @@ impl AgentKernelHost for StepKernelHost<'_> {
                         .map(|summary| guard.project_erasure_text(summary))
                 });
                 context = self.ctx.context_manager.build_turn(
-                    &self.window, Message::user(&self.step_prompt),
-                    &turn_working_memory,
+                    &self.window,
+                    Message::user(&self.step_prompt),
+                    &self.working_memory,
                     rebuilt_summary.as_deref().or(self.compact_summary.as_deref()),
                     step_history,
                     kernel_history,
@@ -505,10 +572,13 @@ impl AgentKernelHost for StepKernelHost<'_> {
 
             let tool_schemas = self.ctx.descriptors();
             self.window.sent(&context.messages, &context.metadata.prompt_hash);
-            let mut metadata = context.metadata.clone();
+            let mut metadata = enrich_prompt_metadata(&self.ctx, context.metadata.clone(), &tool_schemas);
             metadata.apply_pruning(&pruning);
+            metadata.cache_break_reason = self.pending_cache_break_reason.take();
+            metadata.compact_boundary_seq =
+                (self.window.compacted > 0).then_some(self.window.compacted as u64);
             yield KernelBeforeModelTurnItem::Event(StreamEvent::PromptBuilt {
-                metadata: Box::new(enrich_prompt_metadata(&self.ctx, metadata, &tool_schemas)),
+                metadata: Box::new(metadata),
             });
             yield KernelBeforeModelTurnItem::Ready(context.messages);
         })
@@ -531,6 +601,7 @@ impl AgentKernelHost for StepKernelHost<'_> {
                 run_mode: self.ctx.run_mode,
                 retry_policy: self.ctx.provider_retry.clone(),
                 deadline_cancel: self.deadline_cancel.clone(),
+                ptl_trimmed: None,
             },
         )
     }
@@ -649,7 +720,9 @@ impl AgentKernelHost for StepKernelHost<'_> {
     }
 
     fn finish_output(&mut self, state: &KernelState) -> Self::Output {
-        let mut history = self.history.split_off(self.window.compacted);
+        let mut history = self
+            .history
+            .split_off(self.window.compacted.min(self.history.len()));
         history.extend(state.history.iter().cloned());
         StepKernelOutput {
             history,

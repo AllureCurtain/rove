@@ -159,36 +159,71 @@ fn rebuild_history_from_trace(
     if !read.has_explicit_history() {
         return;
     }
-    let cutoff = read
+    let latest_compacted = read
         .history_items
         .iter()
         .rev()
-        .find_map(|record| match &record.item {
-            HistoryItem::Compacted(item) => item.compacted_through_seq,
-            _ => None,
-        });
-    let items: Vec<HistoryItem> = read
-        .history_items
-        .iter()
-        .filter(|record| {
-            cutoff.is_none_or(|seq| {
-                record.seq > seq && !matches!(record.item, HistoryItem::Compacted(_))
-            })
-        })
-        .map(|record| record.item.clone())
-        .collect();
-    let projected = rove_core::history::history_to_messages(&items);
-    let Some(merged) = merge_history_by_suffix(&state.history, &projected) else {
-        tracing::warn!(
-            path = %path.display(),
-            run_id = %state.run_id,
-            snapshot_len = state.history.len(),
-            projected_len = projected.len(),
-            "Trace history stream does not align with snapshot history; keeping durable snapshot"
+        .find(|record| matches!(record.item, HistoryItem::Compacted(_)));
+    let (merged, compacted_summary) = if let Some(compacted_record) = latest_compacted {
+        let (cutoff, summary) = match &compacted_record.item {
+            HistoryItem::Compacted(item) => (
+                item.compacted_through_seq.unwrap_or(compacted_record.seq),
+                item.summary.clone(),
+            ),
+            _ => unreachable!(),
+        };
+        let mut items = Vec::new();
+        // When a checkpoint carries `checkpoint.summary`, the engine injects
+        // that summary in Layer 2 before `state.history`; keep `state.history`
+        // to the post-cutoff messages only to avoid injecting the summary twice.
+        if state.checkpoint.is_none() {
+            items.push(compacted_record.item.clone());
+        }
+        items.extend(
+            read.history_items
+                .iter()
+                .filter(|record| {
+                    record.seq > cutoff && matches!(record.item, HistoryItem::Message(_))
+                })
+                .map(|record| record.item.clone()),
         );
-        return;
+        // Compaction supersedes all earlier pre-cutoff history, so the trace
+        // projection replaces any stale pre-compaction snapshot history directly.
+        (
+            rove_core::history::history_to_messages(&items),
+            Some(summary),
+        )
+    } else {
+        let items: Vec<HistoryItem> = read
+            .history_items
+            .iter()
+            .map(|record| record.item.clone())
+            .collect();
+        let projected = rove_core::history::history_to_messages(&items);
+        let Some(merged) = merge_history_by_suffix(&state.history, &projected) else {
+            tracing::warn!(
+                path = %path.display(),
+                run_id = %state.run_id,
+                snapshot_len = state.history.len(),
+                projected_len = projected.len(),
+                "Trace history stream does not align with snapshot history; keeping durable snapshot"
+            );
+            return;
+        };
+        (merged, None)
     };
-    if merged == state.history {
+    let mut summary_changed = false;
+    if let Some(summary) = compacted_summary {
+        summary_changed |= replace_if_changed(&mut state.summary, Some(summary.clone()));
+        if let Some(checkpoint) = state.checkpoint.as_mut() {
+            summary_changed |= replace_if_changed(&mut checkpoint.summary, Some(summary));
+            if !checkpoint.history_pruned {
+                checkpoint.history_pruned = true;
+                summary_changed = true;
+            }
+        }
+    }
+    if merged == state.history && !summary_changed {
         return;
     }
     outcome.changed = true;
@@ -432,6 +467,28 @@ fn apply_event(state: &mut TaskState, event: &StreamEvent) -> bool {
                 .push_decision(record.as_ref().clone());
             state.step_ledger.plan_lifecycle.decisions.len() != before
         }
+        StreamEvent::ToolCallCompleted { result, .. } => {
+            if let Some(checkpoint) = state.checkpoint.as_mut() {
+                let before = checkpoint.observed_files.clone();
+                if !result.mutations.is_empty() {
+                    checkpoint
+                        .observed_files
+                        .retain(|old| !result.mutations.iter().any(|m| m.path == old.path));
+                }
+                for fact in &result.metadata.observed_files {
+                    checkpoint
+                        .observed_files
+                        .retain(|old| old.path != fact.path || old.version == fact.version);
+                    if !checkpoint.observed_files.contains(fact) {
+                        checkpoint.observed_files.push(fact.clone());
+                    }
+                }
+                checkpoint.observed_files != before
+            } else {
+                false
+            }
+        }
+        StreamEvent::ToolCallSkipped { hook: None, .. } => false,
         StreamEvent::PromptCompacted {
             summary,
             state: compacted,
@@ -444,32 +501,33 @@ fn apply_event(state: &mut TaskState, event: &StreamEvent) -> bool {
             // The snapshot is written after the trace line, so a crash between
             // the two leaves a compaction fact in the trace that the snapshot
             // never recorded — including the failure count and the cooldown
-            // window the automatic path has to respect. Only the session-scoped
-            // breaker facts are replayed: `mode`, `model`, `prompt_version`, and
-            // `source_message_count` describe the run that compacted, and the
-            // snapshot's own projection of them stays the write authority.
+            // window the automatic path has to respect.
             if let Some(checkpoint) = state.checkpoint.as_mut() {
-                if let (Some(retain), Some(summary)) =
-                    (compacted.retained_history_messages, summary)
-                {
-                    checkpoint.summary = Some(summary.clone());
-                    checkpoint.history_pruned = true;
-                    if let Some(session) = &mut checkpoint.session {
-                        *session = session.suffix(retain);
+                if let Some(summary) = summary {
+                    advanced |= replace_if_changed(&mut checkpoint.summary, Some(summary.clone()));
+                    if let Some(retain) = compacted.retained_history_messages {
+                        checkpoint.history_pruned = true;
+                        if let Some(session) = &mut checkpoint.session {
+                            *session = session.suffix(retain);
+                        }
+                        checkpoint
+                            .preserved_tail
+                            .drain(..checkpoint.preserved_tail.len().saturating_sub(retain));
+                        state
+                            .history
+                            .drain(..state.history.len().saturating_sub(retain));
+                        advanced = true;
                     }
-                    checkpoint
-                        .preserved_tail
-                        .drain(..checkpoint.preserved_tail.len().saturating_sub(retain));
-                    state
-                        .history
-                        .drain(..state.history.len().saturating_sub(retain));
-                    advanced = true;
                 }
-                let mut replayed = checkpoint.compaction.clone();
-                replayed.inherit_session_breaker(compacted);
-                if replayed != checkpoint.compaction {
-                    checkpoint.compaction = replayed;
-                    advanced = true;
+                if compacted.auto_triggered || compacted.degraded {
+                    advanced |= replace_if_changed(&mut checkpoint.compaction, compacted.clone());
+                } else {
+                    let mut replayed = checkpoint.compaction.clone();
+                    replayed.inherit_session_breaker(compacted);
+                    if replayed != checkpoint.compaction {
+                        checkpoint.compaction = replayed;
+                        advanced = true;
+                    }
                 }
             }
             advanced
@@ -1394,6 +1452,188 @@ mod tests {
                 .iter()
                 .any(|message| message.content.contains(canary)),
             "the rebuilt history carries no credential"
+        );
+    }
+
+    #[tokio::test]
+    async fn rebuild_history_from_trace_preserves_compacted_and_retained_tail() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        write_enveloped_trace(
+            tmp.path(),
+            &[
+                history_line(Message::user("old-1")),
+                history_line(Message::assistant("old-2")),
+                history_line(Message::user("retained-3")),
+                TraceEntry::History(HistoryItem::Compacted(rove_core::history::CompactedItem {
+                    compacted_through_seq: Some(2),
+                    summary: "compacted old".to_string(),
+                    covered_messages: 2,
+                })),
+                history_line(Message::assistant("after-4")),
+            ],
+        )
+        .await;
+
+        // Without a checkpoint, the compaction summary stays inline in history
+        // because there is no checkpoint.summary to inject in Layer 2.
+        let mut snapshot = state(None);
+        snapshot.checkpoint = None;
+        let outcome = reconcile_task_state_with_trace(tmp.path(), &mut snapshot)
+            .await
+            .unwrap();
+
+        assert!(outcome.changed);
+        assert_eq!(snapshot.summary.as_deref(), Some("compacted old"));
+        assert_eq!(
+            snapshot
+                .history
+                .iter()
+                .map(|message| message.content.clone())
+                .collect::<Vec<_>>(),
+            vec!["Compact summary: compacted old", "retained-3", "after-4"]
+        );
+
+        let tmp_none = tempfile::TempDir::new().unwrap();
+        write_enveloped_trace(
+            tmp_none.path(),
+            &[
+                history_line(Message::user("ancient-1")),
+                history_line(Message::assistant("ancient-2")),
+                TraceEntry::History(HistoryItem::Compacted(rove_core::history::CompactedItem {
+                    compacted_through_seq: None,
+                    summary: "compacted without cutoff".to_string(),
+                    covered_messages: 2,
+                })),
+                history_line(Message::user("fresh-4")),
+            ],
+        )
+        .await;
+
+        let mut snapshot_none = state(None);
+        snapshot_none.checkpoint = None;
+        reconcile_task_state_with_trace(tmp_none.path(), &mut snapshot_none)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            snapshot_none
+                .history
+                .iter()
+                .map(|message| message.content.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                "[conversation compacted] compacted without cutoff",
+                "fresh-4"
+            ]
+        );
+
+        // When a stale pre-compaction snapshot with a checkpoint is reconciled,
+        // summary lands in checkpoint.summary and history holds only post-cutoff messages
+        // without duplicating the compaction summary or failing suffix alignment.
+        let mut stale_checkpointed = state(Some(2));
+        stale_checkpointed.history = vec![Message::user("old-1"), Message::assistant("old-2")];
+        let outcome = reconcile_task_state_with_trace(tmp.path(), &mut stale_checkpointed)
+            .await
+            .unwrap();
+        assert!(outcome.changed);
+        assert_eq!(
+            stale_checkpointed
+                .checkpoint
+                .as_ref()
+                .and_then(|cp| cp.summary.as_deref()),
+            Some("compacted old")
+        );
+        assert_eq!(
+            stale_checkpointed
+                .history
+                .iter()
+                .map(|message| message.content.clone())
+                .collect::<Vec<_>>(),
+            vec!["retained-3", "after-4"]
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_event_replays_observed_files_and_ignores_skipped_tool() {
+        use rove_core::{CallId, FileObservationFact, ToolExecutionMetadata, ToolResult};
+        use rove_foundation::events::ToolSkipStatus;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let call_1 = CallId::new();
+        let call_2 = CallId::new();
+        let skip_call = CallId::new();
+        let old_fact = FileObservationFact {
+            path: "src/lib.rs".to_string(),
+            version: "sha256:v1".to_string(),
+            byte_start: 0,
+            byte_end: 100,
+            total_bytes: 100,
+        };
+        let new_fact = FileObservationFact {
+            path: "src/lib.rs".to_string(),
+            version: "sha256:v2".to_string(),
+            byte_start: 0,
+            byte_end: 50,
+            total_bytes: 120,
+        };
+        let extra_fact = FileObservationFact {
+            path: "src/main.rs".to_string(),
+            version: "sha256:m1".to_string(),
+            byte_start: 0,
+            byte_end: 40,
+            total_bytes: 40,
+        };
+
+        write_trace(
+            tmp.path(),
+            &[
+                StreamEvent::ToolCallCompleted {
+                    call_id: call_1,
+                    result: ToolResult {
+                        call_id: call_1,
+                        output: "read v1".to_string(),
+                        mutations: Vec::new(),
+                        metadata: ToolExecutionMetadata {
+                            observed_files: vec![old_fact],
+                            ..ToolExecutionMetadata::default()
+                        },
+                        envelope: None,
+                    },
+                },
+                StreamEvent::ToolCallSkipped {
+                    call_id: skip_call,
+                    tool_use_id: None,
+                    name: "edit_file".to_string(),
+                    reason: "policy".to_string(),
+                    status: ToolSkipStatus::Rejected,
+                    hook: None,
+                },
+                StreamEvent::ToolCallCompleted {
+                    call_id: call_2,
+                    result: ToolResult {
+                        call_id: call_2,
+                        output: "read v2".to_string(),
+                        mutations: Vec::new(),
+                        metadata: ToolExecutionMetadata {
+                            observed_files: vec![new_fact.clone(), extra_fact.clone()],
+                            ..ToolExecutionMetadata::default()
+                        },
+                        envelope: None,
+                    },
+                },
+            ],
+        )
+        .await;
+
+        let mut snapshot = state(None);
+        let outcome = reconcile_task_state_with_trace(tmp.path(), &mut snapshot)
+            .await
+            .unwrap();
+
+        assert!(outcome.changed);
+        assert_eq!(
+            snapshot.checkpoint.as_ref().unwrap().observed_files,
+            vec![new_fact, extra_fact]
         );
     }
 }

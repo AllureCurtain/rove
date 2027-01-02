@@ -39,7 +39,15 @@ pub(crate) async fn finalize_prestarted_run(
         reason: TerminationReason::Error,
         output: Some(message.to_string()),
     };
-    let trace_persisted = append_trace_event(&run.trace_writer, record, &terminal).await;
+    let project_history = engine.run_mode() != RunMode::Review;
+    let trace_persisted = append_trace_event(
+        &run.trace_writer,
+        record,
+        &terminal,
+        &terminal,
+        project_history,
+    )
+    .await;
     let mut recorder = RunArtifactRecorder::new(
         record.session_id,
         record.job_id,
@@ -205,12 +213,14 @@ pub(crate) async fn run_job_supervisor(
         }
     ) && !needs_attention
         && stream_trace_complete;
+    let project_history = engine.run_mode() != RunMode::Review;
     let _control_lifecycle = record.control_lifecycle_lock.lock().await;
     if final_candidate {
         match drop_unapplied_product_steers_before_terminal(
             product_turn.as_ref(),
             &record,
             &run.trace_writer,
+            project_history,
             &mut recorder,
             &state_store,
         )
@@ -248,14 +258,14 @@ pub(crate) async fn run_job_supervisor(
         .await;
     }
 
-    let public_terminal = if engine.run_mode() == RunMode::Review {
+    let public_terminal = if !project_history {
         terminal.redacted_for_review_persistence()
     } else {
         terminal.clone()
     };
     let trace_persisted = persist_terminal_and_finalize(
-        &run.trace_writer,
         &record,
+        &terminal,
         public_terminal.clone(),
         &mut recorder,
         &state_store,
@@ -558,6 +568,7 @@ pub(crate) async fn consume_job_stream(
     let mut saw_run_started = false;
     let mut startup_events = Some(startup_events);
     let review_mode = engine.run_mode() == RunMode::Review;
+    let project_history = !review_mode;
     'runtime: while let Some(event) = stream.next().await {
         if matches!(&event, StreamEvent::RunCompleted { .. }) {
             if terminal.replace(event).is_some() {
@@ -577,10 +588,11 @@ pub(crate) async fn consume_job_stream(
             saw_run_started = true;
         }
         let is_run_started = matches!(&event, StreamEvent::RunStarted { .. });
+        let raw_event = event;
         let event = if review_mode {
-            event.redacted_for_review_persistence()
+            raw_event.redacted_for_review_persistence()
         } else {
-            event
+            raw_event.clone()
         };
         // Reflect control lifecycle events back into ProductStore before the
         // canonical event is persisted and published.
@@ -588,7 +600,9 @@ pub(crate) async fn consume_job_stream(
         if !persist_record_and_publish_runtime_event(
             &run.trace_writer,
             record,
+            &raw_event,
             event,
+            project_history,
             recorder,
             state_store,
         )
@@ -605,16 +619,18 @@ pub(crate) async fn consume_job_stream(
             *record.control_event_trace.lock().await = Some(run.trace_writer.clone());
             let queued_product_events =
                 std::mem::take(&mut *record.pending_product_events.lock().await);
-            for queued_event in queued_product_events {
+            for raw_queued_event in queued_product_events {
                 let queued_event = if review_mode {
-                    queued_event.redacted_for_review_persistence()
+                    raw_queued_event.redacted_for_review_persistence()
                 } else {
-                    queued_event
+                    raw_queued_event.clone()
                 };
                 if !persist_record_and_publish_runtime_event(
                     &run.trace_writer,
                     record,
+                    &raw_queued_event,
                     queued_event,
+                    project_history,
                     recorder,
                     state_store,
                 )
@@ -625,11 +641,11 @@ pub(crate) async fn consume_job_stream(
                     break 'runtime;
                 }
             }
-            for startup_event in startup_events.take().unwrap_or_default() {
+            for raw_startup_event in startup_events.take().unwrap_or_default() {
                 let startup_event = if review_mode {
-                    startup_event.redacted_for_review_persistence()
+                    raw_startup_event.redacted_for_review_persistence()
                 } else {
-                    startup_event
+                    raw_startup_event.clone()
                 };
                 // A claimed follow-up becomes applied only after its successor
                 // has actually reached the durable run-start boundary. Keep the
@@ -639,7 +655,9 @@ pub(crate) async fn consume_job_stream(
                 if !persist_record_and_publish_runtime_event(
                     &run.trace_writer,
                     record,
+                    &raw_startup_event,
                     startup_event,
+                    project_history,
                     recorder,
                     state_store,
                 )
@@ -923,6 +941,7 @@ pub(crate) async fn drop_unapplied_product_steers_before_terminal(
     product_turn: Option<&ProductTurnSupervisor>,
     record: &JobRecord,
     trace_writer: &TraceWriter,
+    project_history: bool,
     recorder: &mut RunArtifactRecorder,
     state_store: &StateStore,
 ) -> Result<bool, ProductStoreError> {
@@ -936,13 +955,16 @@ pub(crate) async fn drop_unapplied_product_steers_before_terminal(
         .await?;
     let mut trace_complete = true;
     for control in dropped {
+        let event = StreamEvent::SteerDropped {
+            id: control.id.to_string(),
+            reason: reason.to_string(),
+        };
         trace_complete &= persist_record_and_publish_runtime_event(
             trace_writer,
             record,
-            StreamEvent::SteerDropped {
-                id: control.id.to_string(),
-                reason: reason.to_string(),
-            },
+            &event,
+            event.clone(),
+            project_history,
             recorder,
             state_store,
         )
@@ -1042,26 +1064,32 @@ pub(crate) async fn finish_nonfinal_product_turn(
         }
     };
     for control in finished.dropped_steers {
+        let event = StreamEvent::SteerDropped {
+            id: control.id.to_string(),
+            reason: reason.to_string(),
+        };
         let _ = persist_record_and_publish_runtime_event(
             trace_writer,
             record,
-            StreamEvent::SteerDropped {
-                id: control.id.to_string(),
-                reason: reason.to_string(),
-            },
+            &event,
+            event.clone(),
+            true,
             recorder,
             state_store,
         )
         .await;
     }
     for control in finished.abandoned_followups {
+        let event = StreamEvent::FollowupAbandoned {
+            id: control.id.to_string(),
+            reason: reason.to_string(),
+        };
         let _ = persist_record_and_publish_runtime_event(
             trace_writer,
             record,
-            StreamEvent::FollowupAbandoned {
-                id: control.id.to_string(),
-                reason: reason.to_string(),
-            },
+            &event,
+            event.clone(),
+            true,
             recorder,
             state_store,
         )
@@ -1286,18 +1314,32 @@ pub(crate) fn run_status_label(status: &RunStatus) -> &'static str {
 pub(crate) async fn append_trace_event(
     trace_writer: &TraceWriter,
     record: &JobRecord,
-    event: &StreamEvent,
+    raw_event: &StreamEvent,
+    persisted_event: &StreamEvent,
+    project_history: bool,
 ) -> bool {
     let _sequence = record.control_event_trace_lock.lock().await;
-    append_trace_event_unlocked(trace_writer, record, event)
+    append_trace_event_unlocked(
+        trace_writer,
+        record,
+        raw_event,
+        persisted_event,
+        project_history,
+    )
 }
 
 pub(crate) fn append_trace_event_unlocked(
     trace_writer: &TraceWriter,
     record: &JobRecord,
-    event: &StreamEvent,
+    raw_event: &StreamEvent,
+    persisted_event: &StreamEvent,
+    project_history: bool,
 ) -> bool {
-    if let Err(error) = trace_writer.fence().append(event) {
+    if let Err(error) =
+        trace_writer
+            .fence()
+            .append_with_history(raw_event, persisted_event, project_history)
+    {
         tracing::warn!(job_id = %record.job_id, run_id = %record.run_id, "failed to append runtime trace event: {error}");
         return false;
     }
@@ -1311,11 +1353,13 @@ pub(crate) fn append_trace_event_unlocked(
 pub(crate) async fn persist_record_and_publish_runtime_event(
     trace_writer: &TraceWriter,
     record: &JobRecord,
+    raw_event: &StreamEvent,
     event: StreamEvent,
+    project_history: bool,
     recorder: &mut RunArtifactRecorder,
     state_store: &StateStore,
 ) -> bool {
-    if !append_trace_event(trace_writer, record, &event).await {
+    if !append_trace_event(trace_writer, record, raw_event, &event, project_history).await {
         return false;
     }
     recorder.record_event(&event, state_store).await;
@@ -1328,14 +1372,16 @@ pub(crate) async fn persist_record_and_publish_runtime_event(
 /// separate final step: product clients treat the visible terminal event as
 /// proof that their session is idle or has an atomically claimed successor.
 pub(crate) async fn persist_terminal_and_finalize(
-    trace_writer: &TraceWriter,
     record: &JobRecord,
+    raw_terminal: &StreamEvent,
     terminal: StreamEvent,
     recorder: &mut RunArtifactRecorder,
     state_store: &StateStore,
     engine: &Engine,
     run: &RunHandle,
 ) -> bool {
+    let trace_writer = &run.trace_writer;
+    let project_history = engine.run_mode() != RunMode::Review;
     if trace_writer.has_failed() {
         // A healthy terminal append cannot repair a lost earlier fact. Keep
         // a diagnostic in the trace when possible, and withhold finalization.
@@ -1346,7 +1392,14 @@ pub(crate) async fn persist_terminal_and_finalize(
         }
         return false;
     }
-    let persisted = append_trace_event(trace_writer, record, &terminal).await;
+    let persisted = append_trace_event(
+        trace_writer,
+        record,
+        raw_terminal,
+        &terminal,
+        project_history,
+    )
+    .await;
     recorder.record_event(&terminal, state_store).await;
     let artifacts_persisted = !trace_writer.has_failed()
         && recorder
@@ -1375,7 +1428,7 @@ pub(crate) async fn queue_or_publish_product_control_event(record: &JobRecord, e
         let _sequence = record.control_event_trace_lock.lock().await;
         let trace = record.control_event_trace.lock().await.clone();
         match trace {
-            Some(trace) => append_trace_event_unlocked(&trace, record, &event),
+            Some(trace) => append_trace_event_unlocked(&trace, record, &event, &event, true),
             None => {
                 record.pending_product_events.lock().await.push(event);
                 return;

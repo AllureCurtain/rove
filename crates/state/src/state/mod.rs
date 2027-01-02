@@ -2,6 +2,7 @@
 
 pub mod artifacts;
 pub mod fork;
+pub mod history_projection;
 pub mod index;
 pub mod initial_history;
 pub mod migration_lock;

@@ -6299,6 +6299,10 @@ export interface components {
             delivery?: null | components["schemas"]["ProductMessageDelivery"];
         };
         PromptBuildMetadata: {
+            cache_break_reason?: string | null;
+            cache_key_anchor?: string | null;
+            /** Format: int64 */
+            compact_boundary_seq?: number | null;
             dropped_history_messages: number;
             history_bytes?: number;
             included_history_messages: number;

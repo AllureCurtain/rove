@@ -172,7 +172,7 @@ impl ContextManager {
         history: &[Message],
         required_history: &[Message],
     ) -> ContextBuild {
-        let window = TurnWindow::new(history.len(), &[]);
+        let window = TurnWindow::new(Some(history.len()), &[]);
         self.build_turn(
             &window,
             Message::user(user_message),
@@ -204,14 +204,17 @@ impl ContextManager {
         let units = replay_safe_history_suffix_units(history);
         let mut start = units.first().map_or(history.len(), |unit| unit.start);
         let assemble = |start: usize| {
-            let split = window
-                .goal_position
-                .saturating_sub(window.compacted)
-                .clamp(start, history.len());
             let mut messages = prefix.clone();
-            messages.extend_from_slice(&history[start..split]);
-            messages.push(goal.clone());
-            messages.extend_from_slice(&history[split..]);
+            if let Some(goal_pos) = window.goal_position.filter(|&pos| window.compacted <= pos) {
+                let split = goal_pos
+                    .saturating_sub(window.compacted)
+                    .clamp(start, history.len());
+                messages.extend_from_slice(&history[start..split]);
+                messages.push(goal.clone());
+                messages.extend_from_slice(&history[split..]);
+            } else {
+                messages.extend_from_slice(&history[start..]);
+            }
             messages.extend_from_slice(required_history);
             messages
         };
@@ -249,7 +252,9 @@ impl ContextManager {
                     }
                     start = history.len();
                     for unit in units.iter().rev() {
-                        let cost = estimate_messages_tokens(&history[unit.clone()]);
+                        let cost = estimate_messages_tokens(&history[unit.clone()])
+                            .saturating_mul(window.ratio)
+                            .div_ceil(100);
                         if cost > available {
                             break;
                         }
@@ -334,6 +339,9 @@ impl ContextManager {
                 })
                 .count(),
             prompt_cache_key: None,
+            compact_boundary_seq: None,
+            cache_key_anchor: None,
+            cache_break_reason: None,
             // Bounded pruning facts belong to the compaction probe's request,
             // not to the prompt window, so the builder starts them empty and the
             // loops record them after a probe actually ran.
@@ -817,5 +825,108 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(tools[0], "old payload");
         assert_eq!(&tools[1..], &["current a", "current b"]);
+    }
+
+    #[test]
+    fn goal_position_none_does_not_duplicate_goal() {
+        let context = ContextManager::with_max_history("system".to_string(), 10);
+        let window = TurnWindow::new(None, &[]);
+        let history = vec![
+            Message::user("resumed goal"),
+            Message::assistant("working on it"),
+        ];
+
+        let built = context.build_turn(
+            &window,
+            Message::user("resumed goal"),
+            &[],
+            None,
+            &history,
+            &[],
+        );
+
+        let user_count = built
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::User)
+            .count();
+        assert_eq!(user_count, 1);
+        assert_eq!(
+            built.messages,
+            vec![
+                Message::system("system"),
+                Message::user("resumed goal"),
+                Message::assistant("working on it"),
+            ]
+        );
+    }
+
+    #[test]
+    fn compacted_past_goal_position_does_not_reinsert_goal() {
+        let context = ContextManager::with_max_history("system".to_string(), 10);
+        let mut window = TurnWindow::new(Some(1), &[]);
+        window.compacted = 2;
+        let history = vec![
+            Message::user("prior turn"),
+            Message::assistant("prior reply"),
+            Message::assistant("current reply"),
+        ];
+
+        let built = context.build_turn(
+            &window,
+            Message::user("current goal"),
+            &[],
+            Some("compacted summary"),
+            &history,
+            &[],
+        );
+
+        assert!(
+            !built
+                .messages
+                .iter()
+                .any(|m| m.role == Role::User && m.content == "current goal")
+        );
+        assert_eq!(
+            built.messages,
+            vec![
+                Message::system("system"),
+                compact_summary_message("compacted summary"),
+                Message::assistant("current reply"),
+            ]
+        );
+    }
+
+    #[test]
+    fn high_window_ratio_tightens_retained_tail_selection() {
+        let unit_a = Message::assistant("a".repeat(200));
+        let unit_b = Message::assistant("b".repeat(200));
+        let unit_c = Message::assistant("c".repeat(200));
+        let history = vec![unit_a.clone(), unit_b, unit_c];
+        let required_tokens =
+            estimate_messages_tokens(&[Message::system("system"), Message::user("goal")]);
+        let unit_tokens = estimate_message_tokens(&unit_a);
+        // Three units exceed the budget so both windows enter tail selection:
+        // ratio=100 retains 2 units, while ratio=200 doubles each unit's cost
+        // and retains only 1.
+        let budget = ContextBudget {
+            soft_limit_tokens: required_tokens + unit_tokens * 2,
+            hard_limit_tokens: required_tokens + unit_tokens * 2,
+            reserved_tokens: 0,
+        };
+        let context = ContextManager::with_token_budget("system".to_string(), budget);
+
+        let window_100 = TurnWindow::new(Some(history.len()), &[]);
+        let built_100 =
+            context.build_turn(&window_100, Message::user("goal"), &[], None, &history, &[]);
+        assert_eq!(built_100.included_history_messages, 2);
+        assert_eq!(built_100.dropped_history_messages, 1);
+
+        let mut window_200 = TurnWindow::new(Some(history.len()), &[]);
+        window_200.ratio = 200;
+        let built_200 =
+            context.build_turn(&window_200, Message::user("goal"), &[], None, &history, &[]);
+        assert_eq!(built_200.included_history_messages, 1);
+        assert_eq!(built_200.dropped_history_messages, 2);
     }
 }
