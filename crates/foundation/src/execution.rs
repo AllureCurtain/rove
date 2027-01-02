@@ -5,7 +5,7 @@ use utoipa::PartialSchema;
 
 use crate::agents_leaves::{ProcedureReference, RiskLevel, SideEffect};
 use crate::capability::CapabilityMutationClass;
-use crate::types::PlanStep;
+use crate::types::{ApprovalPolicy, PlanApprovalFeedback, PlanStep, TaskPlan};
 use rove_core::{CallId, ToolMutation};
 use rove_models::Usage;
 
@@ -1674,6 +1674,45 @@ pub struct ExecutionDegradation {
     pub occurred_at: String,
 }
 
+/// Persistent runtime state for shared-loop Plan Mode.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(default)]
+pub struct PlanSessionState {
+    pub active: bool,
+    pub submitted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = "ulid")]
+    pub pending_approval_id: Option<CallId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>)]
+    pub previous_approval_policy: Option<ApprovalPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>)]
+    pub approved_policy: Option<ApprovalPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_identity: Option<PlanIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<TaskPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_plan: Option<TaskPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_feedback: Option<PlanApprovalFeedback>,
+}
+
+impl PlanSessionState {
+    pub fn is_empty(&self) -> bool {
+        !self.active
+            && !self.submitted
+            && self.pending_approval_id.is_none()
+            && self.previous_approval_policy.is_none()
+            && self.approved_policy.is_none()
+            && self.plan_identity.is_none()
+            && self.draft.is_none()
+            && self.approved_plan.is_none()
+            && self.approval_feedback.is_none()
+    }
+}
+
 /// Materialized run lifecycle projection stored in task state and checkpoints.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1695,6 +1734,8 @@ pub struct ExecutionLifecycleState {
     pub evidence: Option<RunEvidenceLedger>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_active_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_session: Option<PlanSessionState>,
 }
 
 impl ExecutionLifecycleState {
@@ -1708,6 +1749,10 @@ impl ExecutionLifecycleState {
             && self.procedure_deviations.is_empty()
             && self.evidence.is_none()
             && self.last_active_at_ms.is_none()
+            && self
+                .plan_session
+                .as_ref()
+                .is_none_or(PlanSessionState::is_empty)
     }
 
     pub fn checkpoint(&self) -> ExecutionLifecycleCheckpoint {
@@ -2052,5 +2097,51 @@ mod tests {
         }));
         assert_eq!(ledger.unknown_effects, 1);
         assert_eq!(ledger.failures, 0);
+    }
+
+    #[test]
+    fn plan_session_state_round_trips_and_gates_lifecycle_emptiness() {
+        let mut lifecycle = ExecutionLifecycleState::default();
+        assert!(lifecycle.is_empty());
+
+        let empty_session = PlanSessionState::default();
+        assert!(empty_session.is_empty());
+        lifecycle.plan_session = Some(empty_session.clone());
+        assert!(lifecycle.is_empty());
+
+        let populated = PlanSessionState {
+            active: true,
+            submitted: true,
+            pending_approval_id: Some(CallId::new()),
+            previous_approval_policy: Some(ApprovalPolicy::Ask),
+            approved_policy: Some(ApprovalPolicy::Auto),
+            plan_identity: Some(PlanIdentity::fresh()),
+            draft: Some(TaskPlan {
+                goal: "ship plan mode".to_string(),
+                steps: vec![PlanStep {
+                    id: "s1".to_string(),
+                    title: "wire state".to_string(),
+                    done: false,
+                }],
+                current_step: 0,
+            }),
+            approved_plan: None,
+            approval_feedback: Some(PlanApprovalFeedback {
+                feedback: Some("looks good".to_string()),
+                step_comments: Vec::new(),
+            }),
+        };
+        assert!(!populated.is_empty());
+
+        let wire = serde_json::to_string(&populated).unwrap();
+        let decoded: PlanSessionState = serde_json::from_str(&wire).unwrap();
+        assert_eq!(decoded, populated);
+
+        let default_wire = serde_json::to_string(&PlanSessionState::default()).unwrap();
+        let default_decoded: PlanSessionState = serde_json::from_str(&default_wire).unwrap();
+        assert_eq!(default_decoded, PlanSessionState::default());
+
+        lifecycle.plan_session = Some(decoded);
+        assert!(!lifecycle.is_empty());
     }
 }

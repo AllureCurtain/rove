@@ -79,6 +79,8 @@ export interface ComposerSendOptions {
 export interface ComposerCommand {
   id: string;
   label: string;
+  /** Optional draft text inserted in place of the `/query` trigger instead of clearing it. */
+  insertText?: string;
   run: () => void;
 }
 
@@ -751,6 +753,11 @@ export function Composer({
           key: command.id,
           label: command.label,
           accept: () => {
+            if (command.insertText !== undefined) {
+              replaceTriggerText(command.insertText);
+              command.run();
+              return;
+            }
             command.run();
             clearTriggerText();
           },
@@ -782,13 +789,17 @@ export function Composer({
     activeSelector: '[data-active="true"]',
   });
 
-  function clearTriggerText() {
+  function replaceTriggerText(insertion: string) {
     if (!trigger) {
       return;
     }
     const [start, end] = trigger.range;
-    draft.setText(message.slice(0, start) + message.slice(end));
+    draft.setText(message.slice(0, start) + insertion + message.slice(end));
     setTrigger(null);
+  }
+
+  function clearTriggerText() {
+    replaceTriggerText("");
   }
 
   function acceptFileSuggestion(suggestion: ComposerFileSuggestion) {

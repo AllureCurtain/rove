@@ -1,8 +1,10 @@
 import type {
   ApprovalDecision,
   PendingInput,
+  PlanApprovalAction,
   PlanDecisionRecord,
   PlanRevision,
+  PlanSessionState,
   PlanStep,
   PromptBuildMetadata,
   PromptCompactionState,
@@ -210,12 +212,15 @@ export interface WorkbenchState {
   promptBuild: PromptBuildMetadata | null;
   promptCompaction: PromptCompactionState | null;
   plan: TaskPlan | null;
-  /** A plan gate awaiting an approve/reject decision on this run, or null. */
+  /** A plan gate awaiting an approve/revise/end_discussion/reject decision on this run, or null. */
   pendingPlanApproval: {
     approvalId: string;
     plan: TaskPlan;
     offeredModes: string[];
+    actions?: PlanApprovalAction[];
   } | null;
+  /** Shared-loop Plan Mode state updated by `plan_mode_updated`. */
+  planSession?: PlanSessionState | null;
   planDecisions: PlanDecisionRecord[];
   planRevisions: PlanRevision[];
   stepRecords: StepRecord[];
@@ -280,6 +285,7 @@ export function createWorkbenchState(): WorkbenchState {
     promptCompaction: null,
     plan: null,
     pendingPlanApproval: null,
+    planSession: null,
     planDecisions: [],
     planRevisions: [],
     stepRecords: [],
@@ -644,6 +650,7 @@ function prepareRunScopedState(
     promptCompaction: null,
     plan: null,
     pendingPlanApproval: null,
+    planSession: null,
     planDecisions: [],
     planRevisions: [],
     stepRecords: [],
@@ -819,6 +826,9 @@ function applyJobState(
         approvalId: jobState.pending_plan_approvals[0].approval_id,
         plan: jobState.pending_plan_approvals[0].plan,
         offeredModes: jobState.pending_plan_approvals[0].offered_modes,
+        ...(jobState.pending_plan_approvals[0].actions?.length
+          ? { actions: jobState.pending_plan_approvals[0].actions }
+          : {}),
       }
     : null;
   let timeline = hydrated.timeline;
@@ -1524,6 +1534,7 @@ function applyStreamEvent(
           approvalId: event.approval_id,
           plan: event.plan,
           offeredModes: event.offered_modes,
+          ...(event.actions?.length ? { actions: event.actions } : {}),
         },
         trace: prependTrace(
           state.trace,
@@ -1532,27 +1543,54 @@ function applyStreamEvent(
         ),
       };
     case "plan_approval_resolved": {
-      // A rejected gate may carry the reviewer's feedback and per-step notes —
-      // surface them on the same trace row so the rejection's review stays
-      // visible in the run evidence rather than disappearing with the bar.
-      const reviewDetail = (() => {
-        if (event.approved_policy) return `approved (${event.approved_policy})`;
-        const feedback = event.feedback;
-        if (!feedback) return "rejected";
-        const parts = [
-          ...(feedback.feedback ? [feedback.feedback] : []),
-          ...(feedback.step_comments ?? []).map(
-            (comment) => `step ${comment.step_id}: ${comment.comment}`,
-          ),
-        ];
-        return parts.length ? `rejected — ${parts.join("; ")}` : "rejected";
+      const actionLabel = (() => {
+        if (event.action === "approve" || event.approved_policy) {
+          return event.approved_policy
+            ? `approved (${event.approved_policy})`
+            : "approved";
+        }
+        if (event.action === "revise") {
+          return "revision requested";
+        }
+        if (event.action === "end_discussion") {
+          return "discussion ended";
+        }
+        return "rejected";
       })();
+      const feedback = event.feedback;
+      const parts = feedback
+        ? [
+            ...(feedback.feedback ? [feedback.feedback] : []),
+            ...(feedback.step_comments ?? []).map(
+              (comment) => `step ${comment.step_id}: ${comment.comment}`,
+            ),
+          ]
+        : [];
+      const reviewDetail = parts.length
+        ? `${actionLabel} — ${parts.join("; ")}`
+        : actionLabel;
       return {
         ...next,
         pendingPlanApproval: state.pendingPlanApproval?.approvalId === event.approval_id
           ? null
           : state.pendingPlanApproval,
         trace: prependTrace(state.trace, event.type, truncate(reviewDetail, 220)),
+      };
+    }
+    case "plan_mode_updated": {
+      const plan = event.state.approved_plan ?? event.state.draft ?? state.plan;
+      const detail = event.state.active
+        ? event.state.submitted
+          ? "plan submitted for review"
+          : "plan mode active"
+        : event.state.approved_plan
+          ? "plan approved"
+          : "plan mode inactive";
+      return {
+        ...next,
+        planSession: event.state,
+        plan,
+        trace: prependTrace(state.trace, event.type, detail),
       };
     }
     case "plan_created":

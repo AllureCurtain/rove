@@ -1495,6 +1495,10 @@
               "null"
             ]
           },
+          "start_in_plan_mode": {
+            "description": "Whether this run should enter shared-loop Plan Mode before Turn 1.",
+            "type": "boolean"
+          },
           "workspace": {
             "oneOf": [
               {
@@ -5336,6 +5340,13 @@
       "PendingPlanApprovalResponse": {
         "description": "A pending plan gate projected to the interface.",
         "properties": {
+          "actions": {
+            "description": "Actions accepted by this plan gate (`approve`, `revise`, `end_discussion`, or legacy `reject`).",
+            "items": {
+              "$ref": "#/components/schemas/PlanApprovalAction"
+            },
+            "type": "array"
+          },
           "approval_id": {
             "description": "Pending-approval id the `/jobs/{job_id}/plan-approvals/{approval_id}`\nroute resolves against. Minted per gate, not the plan ULID.",
             "format": "ulid",
@@ -5389,6 +5400,16 @@
           "recoverable_alternative_may_exist",
           "goal_may_be_partially_satisfied",
           "remaining_dependencies_may_need_reordering"
+        ],
+        "type": "string"
+      },
+      "PlanApprovalAction": {
+        "description": "Explicit action accepted by a plan-approval gate.",
+        "enum": [
+          "approve",
+          "revise",
+          "end_discussion",
+          "reject"
         ],
         "type": "string"
       },
@@ -5614,6 +5635,86 @@
           "created_at",
           "decision_id"
         ],
+        "type": "object"
+      },
+      "PlanSessionState": {
+        "description": "Persistent runtime state for shared-loop Plan Mode.",
+        "properties": {
+          "active": {
+            "default": false,
+            "type": "boolean"
+          },
+          "approval_feedback": {
+            "default": null,
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlanApprovalFeedback"
+              }
+            ]
+          },
+          "approved_plan": {
+            "default": null,
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskPlan"
+              }
+            ]
+          },
+          "approved_policy": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "draft": {
+            "default": null,
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TaskPlan"
+              }
+            ]
+          },
+          "pending_approval_id": {
+            "default": null,
+            "format": "ulid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plan_identity": {
+            "default": null,
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlanIdentity"
+              }
+            ]
+          },
+          "previous_approval_policy": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "submitted": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "PlanStep": {
@@ -14094,6 +14195,12 @@
               },
               {
                 "properties": {
+                  "actions": {
+                    "items": {
+                      "$ref": "#/components/schemas/PlanApprovalAction"
+                    },
+                    "type": "array"
+                  },
                   "approval_id": {
                     "format": "ulid",
                     "type": "string"
@@ -14136,6 +14243,16 @@
           {
             "description": "The interface answered a `PlanApprovalNeeded`. Recorded so the trace\ncarries the chosen approval mode, not just the fact the run\nproceeded; a rejection is followed by `RunCompleted`.",
             "properties": {
+              "action": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PlanApprovalAction"
+                  }
+                ]
+              },
               "approval_id": {
                 "format": "ulid",
                 "type": "string"
@@ -14167,6 +14284,25 @@
             },
             "required": [
               "approval_id",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Durable snapshot of shared-loop Plan Mode state transitions.",
+            "properties": {
+              "state": {
+                "$ref": "#/components/schemas/PlanSessionState"
+              },
+              "type": {
+                "enum": [
+                  "plan_mode_updated"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
               "type"
             ],
             "type": "object"
@@ -14819,20 +14955,34 @@
         "additionalProperties": false,
         "description": "Decision submitted to a pending plan gate.",
         "properties": {
+          "action": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlanApprovalAction",
+                "description": "Explicit gate action (`approve`, `revise`, `end_discussion`, `reject`).\nOptional for backward compatibility: when omitted, inferred from `mode`."
+              }
+            ]
+          },
           "feedback": {
-            "description": "Optional free-text review on the plan as a whole. Only meaningful on\n`mode: \"reject\"` — the server carries it onto the resolved event so the\nrejection's review is recorded on the trace instead of dropped. Ignored\non an approve, where the mode itself is the whole answer.",
+            "description": "Optional free-text review on the plan as a whole. Preserved across\napprove, revise, end_discussion, and reject decisions.",
             "type": [
               "string",
               "null"
             ]
           },
           "mode": {
-            "description": "`\"reject\"` refuses the plan outright. Any of the offered modes\n(`\"ask\"`, `\"auto\"`) approves it and sets the run's approval policy for\nthe plan's steps — the approve-mode split.",
+            "description": "Approval mode (`ask`, `auto`, `never`) when approving, or a legacy\naction alias (`reject`, `revise`, `end_discussion`) when `action` is omitted.",
             "example": "auto",
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "step_comments": {
-            "description": "Optional per-step notes keyed by the drafted step's `id`. Rides the\nsame reject-only channel as `feedback`; each entry lands verbatim on\nthe resolved event.",
+            "description": "Optional per-step notes keyed by the drafted step's `id`. Preserved\nacross approve, revise, end_discussion, and reject decisions.",
             "items": {
               "$ref": "#/components/schemas/PlanStepComment"
             },
@@ -14842,9 +14992,6 @@
             ]
           }
         },
-        "required": [
-          "mode"
-        ],
         "type": "object"
       },
       "Subtask": {

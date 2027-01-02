@@ -5,9 +5,14 @@ import { useCallback, useEffect, useRef, useState, type ComponentProps } from "r
 import type { PlanReviewSubmission } from "../api/run-controller";
 import { ApprovalCard } from "./Transcript";
 import type { ToolCallView, TranscriptInputView } from "../lib/rove-state";
+import type { PlanApprovalAction } from "../lib/rove-types";
 import { InputPlate } from "./InputPlate";
 import { readSlotExitTimeoutMs } from "./pending-interaction-motion";
-import { PlanApprovalBar, type PlanApprovalGate, type PlanApprovalMode } from "./PlanApprovalBar";
+import {
+  PlanApprovalBar,
+  type PlanApprovalDecisionTarget,
+  type PlanApprovalGate,
+} from "./PlanApprovalBar";
 
 /** The live plan, tool request or question carried by a decision form. */
 interface SlotPresence {
@@ -64,7 +69,13 @@ export function PendingInteractionSlot({
   gate: PlanApprovalGate | null;
   gateBusy: boolean;
   toolCard?: ComponentProps<typeof ApprovalCard>;
-  onGateDecision: (approvalId: string, mode: "reject" | PlanApprovalMode, review?: PlanReviewSubmission, persist?: boolean) => void;
+  onGateDecision: (
+    approvalId: string,
+    mode: PlanApprovalDecisionTarget,
+    review?: PlanReviewSubmission,
+    persist?: boolean,
+    action?: PlanApprovalAction,
+  ) => void;
   input: TranscriptInputView | null;
   inputBusy: boolean;
   onInputSubmit: (inputId: string, answer: string) => void;

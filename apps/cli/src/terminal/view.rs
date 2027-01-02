@@ -1,12 +1,13 @@
 use rove_core::ToolError;
 use rove_foundation::events::StreamEvent;
 use rove_foundation::execution::{
-    PlanDecisionKind, PlanDecisionRecord, PlanRevision, StepRecord, StepRecordStatus,
+    PlanDecisionKind, PlanDecisionRecord, PlanRevision, PlanSessionState, StepRecord,
+    StepRecordStatus,
 };
 use rove_foundation::prompt_metadata::PromptBuildMetadata;
 use rove_foundation::types::{
-    CallId, JobId, PlanStep, PromptCompactionState, RunId, TaskPlan, TerminationReason, ToolResult,
-    Usage,
+    ApprovalPolicy, CallId, JobId, PlanApprovalAction, PlanApprovalFeedback, PlanStep,
+    PromptCompactionState, RunId, TaskPlan, TerminationReason, ToolResult, Usage,
 };
 
 /// Maximum number of renderer-neutral entries retained for one run.
@@ -188,6 +189,15 @@ pub enum RunViewUpdate {
         input_id: CallId,
         prompt: String,
     },
+    PlanApprovalNeeded {
+        approval_id: CallId,
+        plan: TaskPlan,
+        offered_modes: Vec<ApprovalPolicy>,
+        actions: Vec<PlanApprovalAction>,
+    },
+    PlanModeUpdated {
+        state: Box<PlanSessionState>,
+    },
     MessageDelivery {
         id: String,
         content: Option<String>,
@@ -279,6 +289,7 @@ pub struct RunViewState {
     pub model_status: Option<(String, String)>,
     pub last_usage: Option<Usage>,
     pub plan: Option<TaskPlan>,
+    pub plan_session: Option<Box<PlanSessionState>>,
     pub plan_decisions: Vec<PlanDecisionRecord>,
     pub plan_revisions: Vec<PlanRevision>,
     pub current_step: Option<(usize, PlanStep)>,
@@ -607,6 +618,16 @@ impl RunViewState {
                         .push(PendingInputView { input_id, prompt });
                 }
             }
+            RunViewUpdate::PlanApprovalNeeded { plan, actions, .. } => {
+                let message = format_plan_approval_needed(&plan, &actions);
+                self.plan = Some(plan);
+                self.model_status = Some(("plan_approval".to_string(), message));
+            }
+            RunViewUpdate::PlanModeUpdated { state } => {
+                let message = format_plan_mode_status(&state);
+                self.plan_session = Some(state);
+                self.model_status = Some(("plan_mode".to_string(), message));
+            }
             RunViewUpdate::MessageDelivery { .. } => {}
             RunViewUpdate::PlanCreated { plan, revision } => {
                 self.plan = Some(plan);
@@ -787,6 +808,16 @@ impl RunViewState {
             RunViewUpdate::InputNeeded { input_id, prompt } => Some(RunTimelineEntryKind::Input {
                 input_id: *input_id,
                 prompt: bounded_visible_text(prompt),
+            }),
+            RunViewUpdate::PlanApprovalNeeded { plan, actions, .. } => {
+                Some(RunTimelineEntryKind::ModelStatus {
+                    status: "plan_approval".to_string(),
+                    message: bounded_visible_text(&format_plan_approval_needed(plan, actions)),
+                })
+            }
+            RunViewUpdate::PlanModeUpdated { state } => Some(RunTimelineEntryKind::ModelStatus {
+                status: "plan_mode".to_string(),
+                message: bounded_visible_text(&format_plan_mode_status(state)),
             }),
             RunViewUpdate::MessageDelivery {
                 id,
@@ -1315,41 +1346,33 @@ impl From<&StreamEvent> for RunViewUpdate {
                 input_id: *input_id,
                 prompt: prompt.clone(),
             },
-            StreamEvent::PlanApprovalNeeded { plan, .. } => Self::ModelStatus {
-                status: "plan_approval".to_string(),
-                message: format!("Plan awaiting approval: {} step(s).", plan.steps.len()),
+            StreamEvent::PlanApprovalNeeded {
+                approval_id,
+                plan,
+                offered_modes,
+                actions,
+                ..
+            } => Self::PlanApprovalNeeded {
+                approval_id: *approval_id,
+                plan: plan.clone(),
+                offered_modes: offered_modes.clone(),
+                actions: actions.clone(),
             },
             StreamEvent::PlanApprovalResolved {
+                action,
                 approved_policy,
                 feedback,
                 ..
             } => Self::ModelStatus {
                 status: "plan_approval".to_string(),
-                message: match approved_policy {
-                    Some(policy) => format!("Plan approved under {policy:?} approval policy."),
-                    None => match feedback.as_deref() {
-                        Some(feedback) => {
-                            let comments = feedback
-                                .step_comments
-                                .iter()
-                                .map(|comment| {
-                                    format!("step {}: {}", comment.step_id, comment.comment)
-                                })
-                                .collect::<Vec<_>>();
-                            let parts = [
-                                feedback.feedback.clone().into_iter().collect::<Vec<_>>(),
-                                comments,
-                            ]
-                            .concat();
-                            if parts.is_empty() {
-                                "Plan rejected.".to_string()
-                            } else {
-                                format!("Plan rejected — {}", parts.join("; "))
-                            }
-                        }
-                        None => "Plan rejected.".to_string(),
-                    },
-                },
+                message: format_plan_approval_resolved(
+                    *action,
+                    *approved_policy,
+                    feedback.as_deref(),
+                ),
+            },
+            StreamEvent::PlanModeUpdated { state } => Self::PlanModeUpdated {
+                state: state.clone(),
             },
             StreamEvent::PlanCreated {
                 plan,
@@ -1465,6 +1488,90 @@ impl From<&StreamEvent> for RunViewUpdate {
             StreamEvent::SubagentEvent { event, .. } => Self::from(event.as_ref()),
         }
     }
+}
+
+fn format_plan_approval_needed(plan: &TaskPlan, actions: &[PlanApprovalAction]) -> String {
+    let action_labels = actions
+        .iter()
+        .map(|action| match action {
+            PlanApprovalAction::Approve => "approve",
+            PlanApprovalAction::Revise => "revise",
+            PlanApprovalAction::EndDiscussion => "end_discussion",
+            PlanApprovalAction::Reject => "reject",
+        })
+        .collect::<Vec<_>>();
+    if action_labels.is_empty() {
+        format!("Plan awaiting approval: {} step(s).", plan.steps.len())
+    } else {
+        format!(
+            "Plan awaiting approval: {} step(s) (actions: {}).",
+            plan.steps.len(),
+            action_labels.join(", ")
+        )
+    }
+}
+
+fn format_plan_approval_resolved(
+    action: Option<PlanApprovalAction>,
+    approved_policy: Option<ApprovalPolicy>,
+    feedback: Option<&PlanApprovalFeedback>,
+) -> String {
+    let detail = format_plan_feedback_detail(feedback);
+    let base = match action {
+        Some(PlanApprovalAction::Approve) => match approved_policy {
+            Some(policy) => format!("Plan approved under {policy:?} approval policy."),
+            None => "Plan approved.".to_string(),
+        },
+        Some(PlanApprovalAction::Revise) => "Plan revision requested.".to_string(),
+        Some(PlanApprovalAction::EndDiscussion) => "Plan discussion ended.".to_string(),
+        Some(PlanApprovalAction::Reject) => "Plan rejected.".to_string(),
+        None => match approved_policy {
+            Some(policy) => format!("Plan approved under {policy:?} approval policy."),
+            None => "Plan rejected.".to_string(),
+        },
+    };
+    match detail {
+        Some(detail) => format!("{base} ({detail})"),
+        None => base,
+    }
+}
+
+fn format_plan_mode_status(state: &PlanSessionState) -> String {
+    if state.active {
+        let draft_steps = state.draft.as_ref().map(|draft| draft.steps.len());
+        if state.submitted {
+            match draft_steps {
+                Some(count) => format!("Plan submitted for review (draft: {count} step(s))."),
+                None => "Plan submitted for review.".to_string(),
+            }
+        } else {
+            match draft_steps {
+                Some(count) => format!("Plan mode active (draft: {count} step(s))."),
+                None => "Plan mode active.".to_string(),
+            }
+        }
+    } else if let Some(policy) = state.approved_policy {
+        format!("Plan approved (policy: {policy:?}).")
+    } else if state.draft.is_some() || state.approval_feedback.is_some() {
+        "Plan discussion ended.".to_string()
+    } else {
+        "Plan mode exited.".to_string()
+    }
+}
+
+fn format_plan_feedback_detail(feedback: Option<&PlanApprovalFeedback>) -> Option<String> {
+    let feedback = feedback?;
+    let comments = feedback
+        .step_comments
+        .iter()
+        .map(|comment| format!("step {}: {}", comment.step_id, comment.comment))
+        .collect::<Vec<_>>();
+    let parts = [
+        feedback.feedback.clone().into_iter().collect::<Vec<_>>(),
+        comments,
+    ]
+    .concat();
+    (!parts.is_empty()).then(|| parts.join("; "))
 }
 
 #[cfg(test)]
@@ -1660,11 +1767,50 @@ mod tests {
                 id: "follow-up-2".to_string(),
                 reason: "run cancelled".to_string(),
             },
+            StreamEvent::PlanApprovalNeeded {
+                approval_id: CallId::new(),
+                plan: plan.clone(),
+                identity: Default::default(),
+                offered_modes: vec![
+                    rove_foundation::types::ApprovalPolicy::Ask,
+                    rove_foundation::types::ApprovalPolicy::Auto,
+                ],
+                actions: rove_foundation::types::PlanApprovalAction::shared_plan_actions(),
+            },
+            StreamEvent::PlanApprovalResolved {
+                approval_id: CallId::new(),
+                action: Some(rove_foundation::types::PlanApprovalAction::Revise),
+                approved_policy: None,
+                feedback: Some(Box::new(rove_foundation::types::PlanApprovalFeedback {
+                    feedback: Some("split step 2".to_string()),
+                    step_comments: Vec::new(),
+                })),
+            },
+            StreamEvent::PlanModeUpdated {
+                state: Box::new(rove_foundation::execution::PlanSessionState {
+                    active: true,
+                    submitted: false,
+                    draft: Some(plan.clone()),
+                    ..Default::default()
+                }),
+            },
         ];
 
         let updates: Vec<RunViewUpdate> = events.iter().map(RunViewUpdate::from).collect();
 
-        assert_eq!(updates.len(), 22);
+        assert_eq!(updates.len(), 25);
+        assert!(matches!(
+            updates[22],
+            RunViewUpdate::PlanApprovalNeeded { .. }
+        ));
+        assert!(matches!(
+            updates[23],
+            RunViewUpdate::ModelStatus {
+                ref status,
+                ref message,
+            } if status == "plan_approval" && message.contains("revision requested") && message.contains("split step 2")
+        ));
+        assert!(matches!(updates[24], RunViewUpdate::PlanModeUpdated { .. }));
         assert!(matches!(
             updates[0],
             RunViewUpdate::RunStarted {

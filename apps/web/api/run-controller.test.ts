@@ -355,7 +355,7 @@ describe("plan approval authority", () => {
     await expect(approval).resolves.toBe(false);
   });
 
-  it("forwards reviewer feedback and step comments on a reject", async () => {
+  it("forwards reviewer feedback, step comments, and explicit actions on approve, revise, and end_discussion", async () => {
     const { controller } = await observed();
     const pending = deferred<ReturnType<typeof snapshot>>();
     client.submitPlanApproval.mockReturnValue(pending.promise);
@@ -372,6 +372,34 @@ describe("plan approval authority", () => {
     );
     pending.resolve(snapshot("running", 2));
     await request;
+
+    client.submitPlanApproval.mockResolvedValue(snapshot("running", 3));
+    await controller.approvePlan("job-1", "approval-2", "auto", "run-1", review, "approve");
+    expect(client.submitPlanApproval).toHaveBeenLastCalledWith(
+      "job-1",
+      "approval-2",
+      "auto",
+      review,
+      "approve",
+    );
+
+    await controller.approvePlan("job-1", "approval-3", "revise", "run-1", review, "revise");
+    expect(client.submitPlanApproval).toHaveBeenLastCalledWith(
+      "job-1",
+      "approval-3",
+      "revise",
+      review,
+      "revise",
+    );
+
+    await controller.approvePlan("job-1", "approval-4", "end_discussion", "run-1", review, "end_discussion");
+    expect(client.submitPlanApproval).toHaveBeenLastCalledWith(
+      "job-1",
+      "approval-4",
+      "end_discussion",
+      review,
+      "end_discussion",
+    );
   });
 
   it("rejects a stale run before POST and drops a late response after close", async () => {

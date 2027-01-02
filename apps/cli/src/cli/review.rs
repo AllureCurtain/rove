@@ -144,6 +144,7 @@ pub async fn run(
         user_message: user_message.clone(),
         content_blocks: Vec::new(),
         resume_state: None,
+        start_in_plan_mode: false,
     };
     let cancel = CancellationToken::new();
     let signal_cancel = cancel.clone();

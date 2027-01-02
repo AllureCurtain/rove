@@ -59,6 +59,32 @@ pub fn reduce(state: &mut TuiState, action: TuiAction) -> Vec<TuiEffect> {
         }
         TuiAction::PrepareApproval { call_id } => prepare_approval(state, call_id),
         TuiAction::ApproveInteraction { call_id } => resolve_approval(state, call_id, true),
+        TuiAction::StartApprovalFeedback { call_id } => {
+            if let Some(InteractionModalView::Approval {
+                call_id: current,
+                feedback_mode,
+                ..
+            }) = state.modal.as_mut()
+                && *current == call_id
+            {
+                *feedback_mode = true;
+            }
+            Vec::new()
+        }
+        TuiAction::CancelApprovalFeedback { call_id } => {
+            if let Some(InteractionModalView::Approval {
+                call_id: current,
+                feedback_mode,
+                feedback_draft,
+                ..
+            }) = state.modal.as_mut()
+                && *current == call_id
+            {
+                *feedback_mode = false;
+                feedback_draft.clear();
+            }
+            Vec::new()
+        }
         TuiAction::AllowScopedInteraction {
             call_id,
             scope,
@@ -79,6 +105,35 @@ pub fn reduce(state: &mut TuiState, action: TuiAction) -> Vec<TuiEffect> {
         }
         TuiAction::RejectInteraction { call_id } => resolve_approval(state, call_id, false),
         TuiAction::SubmitInteraction { input_id } => resolve_input(state, input_id),
+        TuiAction::StartPlanFeedback { approval_id } => {
+            if let Some(InteractionModalView::PlanApproval {
+                approval_id: current,
+                editing_feedback,
+                ..
+            }) = state.modal.as_mut()
+                && *current == approval_id
+            {
+                *editing_feedback = true;
+            }
+            Vec::new()
+        }
+        TuiAction::StopPlanFeedback { approval_id } => {
+            if let Some(InteractionModalView::PlanApproval {
+                approval_id: current,
+                editing_feedback,
+                ..
+            }) = state.modal.as_mut()
+                && *current == approval_id
+            {
+                *editing_feedback = false;
+            }
+            Vec::new()
+        }
+        TuiAction::ResolvePlanApproval {
+            approval_id,
+            action,
+            policy,
+        } => resolve_plan_approval(state, approval_id, action, policy),
         TuiAction::OpenSessionPicker => open_session_picker(state),
         TuiAction::OpenHistory => {
             if state.run_lifecycle.is_active() || state.modal.is_some() {
@@ -334,13 +389,34 @@ pub fn reduce(state: &mut TuiState, action: TuiAction) -> Vec<TuiEffect> {
             TerminalAction::ApproveTool { .. }
             | TerminalAction::AllowScopedTool { .. }
             | TerminalAction::RejectTool { .. }
-            | TerminalAction::SubmitInput { .. },
+            | TerminalAction::SubmitInput { .. }
+            | TerminalAction::ResolvePlanApproval { .. },
         ) => Vec::new(),
         TuiAction::Terminal(action) => vec![TuiEffect::Dispatch(action)],
         TuiAction::InsertChar(ch) => {
             if let Some(InteractionModalView::Input { draft, .. }) = state.modal.as_mut() {
                 if draft.len().saturating_add(ch.len_utf8()) <= MAX_INTERACTION_INPUT_BYTES {
                     draft.push(ch);
+                }
+            } else if let Some(InteractionModalView::Approval {
+                feedback_mode: true,
+                feedback_draft,
+                ..
+            }) = state.modal.as_mut()
+            {
+                if feedback_draft.len().saturating_add(ch.len_utf8()) <= MAX_INTERACTION_INPUT_BYTES
+                {
+                    feedback_draft.push(ch);
+                }
+            } else if let Some(InteractionModalView::PlanApproval {
+                editing_feedback: true,
+                feedback_draft,
+                ..
+            }) = state.modal.as_mut()
+            {
+                if feedback_draft.len().saturating_add(ch.len_utf8()) <= MAX_INTERACTION_INPUT_BYTES
+                {
+                    feedback_draft.push(ch);
                 }
             } else if let Some(TuiOverlay::ModelPicker(picker)) = state.overlay.as_mut() {
                 picker.insert_query_char(ch);
@@ -371,6 +447,20 @@ pub fn reduce(state: &mut TuiState, action: TuiAction) -> Vec<TuiEffect> {
         TuiAction::Backspace => {
             if let Some(InteractionModalView::Input { draft, .. }) = state.modal.as_mut() {
                 draft.pop();
+            } else if let Some(InteractionModalView::Approval {
+                feedback_mode: true,
+                feedback_draft,
+                ..
+            }) = state.modal.as_mut()
+            {
+                feedback_draft.pop();
+            } else if let Some(InteractionModalView::PlanApproval {
+                editing_feedback: true,
+                feedback_draft,
+                ..
+            }) = state.modal.as_mut()
+            {
+                feedback_draft.pop();
             } else if let Some(TuiOverlay::ModelPicker(picker)) = state.overlay.as_mut() {
                 picker.backspace_query();
                 let query = match picker {
@@ -873,16 +963,15 @@ fn message_action(state: &mut TuiState, promote: bool) -> Vec<TuiEffect> {
 }
 
 fn resolve_approval(state: &mut TuiState, call_id: CallId, approve: bool) -> Vec<TuiEffect> {
-    let matches = state.modal.as_ref().is_some_and(|modal| {
-        matches!(
-            modal,
-            InteractionModalView::Approval {
-                call_id: current,
-                ..
-            } if *current == call_id
-        )
-    });
-    if !matches {
+    let Some(InteractionModalView::Approval {
+        call_id: current,
+        feedback_draft,
+        ..
+    }) = state.modal.as_ref()
+    else {
+        return Vec::new();
+    };
+    if *current != call_id {
         return Vec::new();
     }
 
@@ -898,14 +987,56 @@ fn resolve_approval(state: &mut TuiState, call_id: CallId, approve: bool) -> Vec
         return Vec::new();
     }
 
+    let trimmed_feedback = feedback_draft.trim();
+    let feedback = (!trimmed_feedback.is_empty()).then(|| trimmed_feedback.to_string());
     state.modal = None;
     state.approval_confirmation = None;
     let action = if approve {
         TerminalAction::ApproveTool { call_id }
     } else {
-        TerminalAction::RejectTool { call_id }
+        TerminalAction::RejectTool { call_id, feedback }
     };
     vec![TuiEffect::Dispatch(action)]
+}
+
+fn resolve_plan_approval(
+    state: &mut TuiState,
+    approval_id: CallId,
+    action: rove_foundation::types::PlanApprovalAction,
+    policy: Option<rove_foundation::types::ApprovalPolicy>,
+) -> Vec<TuiEffect> {
+    if !state.interaction_key_mode.is_available() {
+        return Vec::new();
+    }
+    let Some(InteractionModalView::PlanApproval {
+        approval_id: current,
+        offered_modes,
+        actions,
+        feedback_draft,
+        ..
+    }) = state.modal.as_ref()
+    else {
+        return Vec::new();
+    };
+    if *current != approval_id || !actions.contains(&action) {
+        return Vec::new();
+    }
+    if action == rove_foundation::types::PlanApprovalAction::Approve
+        && !policy.is_some_and(|candidate| offered_modes.contains(&candidate))
+    {
+        return Vec::new();
+    }
+
+    let trimmed_feedback = feedback_draft.trim();
+    let feedback = (!trimmed_feedback.is_empty()).then(|| trimmed_feedback.to_string());
+    state.modal = None;
+    state.approval_confirmation = None;
+    vec![TuiEffect::Dispatch(TerminalAction::ResolvePlanApproval {
+        approval_id,
+        action,
+        policy,
+        feedback,
+    })]
 }
 
 fn resolve_input(state: &mut TuiState, input_id: CallId) -> Vec<TuiEffect> {
@@ -956,6 +1087,8 @@ mod tests {
             name: "write_file".to_string(),
             args: serde_json::json!({"path":"out.txt"}),
             reason: "writes a file".to_string(),
+            feedback_mode: false,
+            feedback_draft: String::new(),
         }
     }
 
@@ -1335,7 +1468,24 @@ mod tests {
         state.modal = Some(approval_modal(call_id));
         assert_eq!(
             reduce(&mut state, TuiAction::RejectInteraction { call_id }),
-            vec![TuiEffect::Dispatch(TerminalAction::RejectTool { call_id })]
+            vec![TuiEffect::Dispatch(TerminalAction::RejectTool {
+                call_id,
+                feedback: None,
+            })]
+        );
+        assert!(state.modal.is_none());
+
+        state.modal = Some(approval_modal(call_id));
+        reduce(&mut state, TuiAction::StartApprovalFeedback { call_id });
+        for ch in "use read_file".chars() {
+            reduce(&mut state, TuiAction::InsertChar(ch));
+        }
+        assert_eq!(
+            reduce(&mut state, TuiAction::RejectInteraction { call_id }),
+            vec![TuiEffect::Dispatch(TerminalAction::RejectTool {
+                call_id,
+                feedback: Some("use read_file".to_string()),
+            })]
         );
         assert!(state.modal.is_none());
     }
@@ -1747,5 +1897,66 @@ mod tests {
                 ..
             }))
         ));
+    }
+
+    #[test]
+    fn slash_plan_passes_through_as_normal_prompt_and_plan_modal_resolves() {
+        use rove_foundation::types::{ApprovalPolicy, PlanApprovalAction, PlanStep, TaskPlan};
+
+        let mut state = TuiState {
+            composer: "/plan refactor cli".to_string(),
+            ..TuiState::default()
+        };
+        let effects = reduce(&mut state, TuiAction::SubmitComposer);
+        assert_eq!(
+            effects,
+            vec![TuiEffect::SendMessage {
+                content: "/plan refactor cli".to_string(),
+                session_state: rove_engine::conversation::SessionDeliveryState::Idle,
+                target_run_id: None,
+            }]
+        );
+        assert!(state.model_notice.is_none());
+
+        let approval_id = CallId::new();
+        state.modal = Some(InteractionModalView::PlanApproval {
+            approval_id,
+            plan: TaskPlan {
+                goal: "Refactor CLI".to_string(),
+                steps: vec![PlanStep {
+                    id: "step-1".to_string(),
+                    title: "Inspect".to_string(),
+                    done: false,
+                }],
+                current_step: 0,
+            },
+            offered_modes: vec![ApprovalPolicy::Ask, ApprovalPolicy::Auto],
+            actions: PlanApprovalAction::shared_plan_actions(),
+            feedback_draft: String::new(),
+            editing_feedback: false,
+        });
+        reduce(&mut state, TuiAction::StartPlanFeedback { approval_id });
+        for ch in "keep changes minimal".chars() {
+            reduce(&mut state, TuiAction::InsertChar(ch));
+        }
+        reduce(&mut state, TuiAction::StopPlanFeedback { approval_id });
+        let effects = reduce(
+            &mut state,
+            TuiAction::ResolvePlanApproval {
+                approval_id,
+                action: PlanApprovalAction::Approve,
+                policy: Some(ApprovalPolicy::Auto),
+            },
+        );
+        assert_eq!(
+            effects,
+            vec![TuiEffect::Dispatch(TerminalAction::ResolvePlanApproval {
+                approval_id,
+                action: PlanApprovalAction::Approve,
+                policy: Some(ApprovalPolicy::Auto),
+                feedback: Some("keep changes minimal".to_string()),
+            })]
+        );
+        assert!(state.modal.is_none());
     }
 }

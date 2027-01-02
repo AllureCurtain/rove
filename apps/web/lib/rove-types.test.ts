@@ -4,10 +4,13 @@ import {
   MAX_PRUNED_PAYLOAD_DIGESTS,
   MAX_PRUNING_DIGEST_BYTES,
   MAX_PRUNING_POLICY_BYTES,
+  STREAM_EVENT_CONTRACT_VERSION,
   STREAM_EVENT_NAMES,
   PRODUCT_EVENT_KINDS,
   readPromptBuildMetadata,
   readPromptPruningFacts,
+  type PlanApprovalAction,
+  type PlanSessionState,
   type ProviderProfile,
   type StreamEvent,
 } from "./rove-types";
@@ -285,11 +288,31 @@ const streamEventFixtures: StreamEvent[] = [
       steps: [{ id: "1", title: "Inspect", done: false }],
     },
     offered_modes: ["ask", "auto"],
+    actions: ["approve", "revise", "end_discussion"],
   },
   {
     type: "plan_approval_resolved",
     approval_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    action: "approve",
     approved_policy: "auto",
+  },
+  {
+    type: "plan_mode_updated",
+    state: {
+      active: true,
+      submitted: false,
+      draft: {
+        goal: "test",
+        current_step: 0,
+        steps: [{ id: "1", title: "Inspect", done: false }],
+      },
+      approved_plan: null,
+      approved_policy: null,
+      previous_approval_policy: "ask",
+      pending_approval_id: null,
+      plan_identity: null,
+      approval_feedback: null,
+    },
   },
   {
     type: "plan_created",
@@ -520,6 +543,43 @@ const providerProfileFixtures = [
 describe("rove stream event types", () => {
   it("lists every current runtime event name", () => {
     expect(STREAM_EVENT_NAMES).toEqual(streamEventFixtures.map((event) => event.type));
+  });
+
+  it("declares stream event contract version 5 and supports Plan Mode types", () => {
+    expect(STREAM_EVENT_CONTRACT_VERSION).toBe(5);
+    const actions: PlanApprovalAction[] = [
+      "approve",
+      "revise",
+      "end_discussion",
+      "reject",
+    ];
+    expect(actions).toHaveLength(4);
+    const sessionState: PlanSessionState = {
+      active: true,
+      submitted: true,
+      draft: null,
+      approved_plan: null,
+      approved_policy: null,
+      previous_approval_policy: "ask",
+      pending_approval_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      plan_identity: null,
+      approval_feedback: null,
+    };
+    expect(sessionState.active).toBe(true);
+    const needed = streamEventFixtures.find(
+      (event) => event.type === "plan_approval_needed",
+    );
+    expect(needed?.type === "plan_approval_needed" ? needed.actions : undefined).toEqual([
+      "approve",
+      "revise",
+      "end_discussion",
+    ]);
+    const resolved = streamEventFixtures.find(
+      (event) => event.type === "plan_approval_resolved",
+    );
+    expect(resolved?.type === "plan_approval_resolved" ? resolved.action : undefined).toBe(
+      "approve",
+    );
   });
 
   it("lists every current product directory event kind", () => {

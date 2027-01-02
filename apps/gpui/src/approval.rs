@@ -146,7 +146,9 @@ impl ApprovalState {
                         _ => WriteResult::Failed,
                     });
                 }
-                StreamEvent::ToolCallSkipped { call_id, .. } if approval.map(|a| a.0) == Some(call_id) => {
+                StreamEvent::ToolCallSkipped { call_id, .. }
+                    if approval.map(|a| a.0) == Some(call_id) =>
+                {
                     outcome = Some(WriteResult::Denied);
                 }
                 StreamEvent::ToolCallFailed { call_id, error, .. }

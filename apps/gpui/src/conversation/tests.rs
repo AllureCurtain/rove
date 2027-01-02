@@ -92,3 +92,207 @@ fn replay_preserves_prepended_history_and_rejects_stale_or_malformed_pages() {
     assert_eq!(chat.event(10_002, &delivery), Some("continue"));
     assert!(chat.claimed("mine"));
 }
+
+#[test]
+fn plan_mode_updated_projects_notices_without_breaking_streaming_rows() {
+    let mut chat = Conversation::parse("workspace", "session", &page(1, vec![start()])).unwrap();
+    assert_eq!(
+        chat.event(2, &json!({"type":"llm_chunk","delta":"先看"}).to_string()),
+        Some("chunk")
+    );
+    assert!(chat.streaming_row(1));
+    assert_eq!(
+        chat.event(
+            3,
+            &json!({"type":"plan_mode_updated","state":{"active":true}}).to_string()
+        ),
+        Some("message")
+    );
+    assert!(chat.turns[0].plan_mode);
+    // Repeated active updates while already in plan mode do not duplicate notices.
+    assert_eq!(
+        chat.event(
+            4,
+            &json!({"type":"plan_mode_updated","state":{"active":true,"submitted":true}})
+                .to_string()
+        ),
+        Some("continue")
+    );
+    assert_eq!(
+        chat.event(5, &json!({"type":"llm_chunk","delta":"一下"}).to_string()),
+        Some("chunk")
+    );
+    assert_eq!(
+        chat.event(
+            6,
+            &json!({
+                "type":"llm_message",
+                "full":"先看一下仓库",
+                "aborted":false,
+                "usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}
+            })
+            .to_string()
+        ),
+        Some("message")
+    );
+    assert_eq!(
+        chat.event(
+            7,
+            &json!({"type":"plan_mode_updated","state":{"active":false,"approved_policy":"auto"}})
+                .to_string()
+        ),
+        Some("message")
+    );
+    assert!(!chat.turns[0].plan_mode);
+    let rows: Vec<_> = chat.rows().collect();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].text, "你好");
+    assert!(rows[1].text.contains("进入计划模式"));
+    assert_eq!(rows[2].text, "先看一下仓库");
+    assert!(rows[3].text.contains("退出计划模式"));
+}
+
+#[test]
+fn plan_approval_resolved_only_marks_rejected_for_reject_or_legacy_null() {
+    let run_status = |resolved: Value, reason: &str| {
+        let mut chat =
+            Conversation::parse("workspace", "session", &page(1, vec![start()])).unwrap();
+        assert_eq!(chat.event(2, &resolved.to_string()), Some("continue"));
+        assert_eq!(
+            chat.event(
+                3,
+                &json!({"type":"run_completed","reason":reason}).to_string()
+            ),
+            Some("refresh")
+        );
+        chat.turns[0].status
+    };
+
+    assert_eq!(
+        run_status(
+            json!({"type":"plan_approval_resolved","approval_id":"a1","action":"revise","approved_policy":null}),
+            "error"
+        ),
+        "任务出错"
+    );
+    assert_eq!(
+        run_status(
+            json!({"type":"plan_approval_resolved","approval_id":"a1","action":"revise","approved_policy":null}),
+            "final"
+        ),
+        "已完成"
+    );
+    assert_eq!(
+        run_status(
+            json!({"type":"plan_approval_resolved","approval_id":"a2","action":"end_discussion","approved_policy":null}),
+            "error"
+        ),
+        "任务出错"
+    );
+    assert_eq!(
+        run_status(
+            json!({"type":"plan_approval_resolved","approval_id":"a2","action":"end_discussion","approved_policy":null}),
+            "final"
+        ),
+        "已完成"
+    );
+    assert_eq!(
+        run_status(
+            json!({"type":"plan_approval_resolved","approval_id":"a3","action":"reject","approved_policy":null}),
+            "error"
+        ),
+        "计划未获批准，任务已结束"
+    );
+    assert_eq!(
+        run_status(
+            json!({"type":"plan_approval_resolved","approval_id":"a4","approved_policy":null}),
+            "error"
+        ),
+        "计划未获批准，任务已结束"
+    );
+}
+
+#[test]
+fn pending_gate_projects_shared_3_action_legacy_and_tool_gates() {
+    let mut chat = Conversation::parse("workspace", "session", &page(1, vec![start()])).unwrap();
+    let shared_never = json!({
+        "job_id":"job","run_id":"run","status":"running","event_count":1,
+        "events":[{"seq":1,"event":start()}],
+        "pending_approvals":[],
+        "pending_plan_approvals":[{
+            "approval_id":"p1",
+            "plan":{"goal":"只读核查","steps":[{"id":"s1","title":"检查代码","done":false}],"current_step":0},
+            "offered_modes":["never"],
+            "actions":["approve","revise","end_discussion"]
+        }],
+        "pending_inputs":[]
+    });
+    assert_eq!(chat.reconcile(&shared_never.to_string()), Some(1));
+    let gate = chat.gate.as_ref().unwrap();
+    assert_eq!(gate.route, "plan-approvals");
+    assert_eq!(gate.accept, Some("仅允许只读操作"));
+    assert_eq!(gate.accept_mode, Some("never"));
+    assert_eq!(gate.offered_modes.len(), 1);
+    assert!(gate.revise);
+    assert!(gate.end_discussion);
+    assert!(!gate.reject);
+
+    let shared_multi = json!({
+        "job_id":"job","run_id":"run","status":"running","event_count":1,
+        "events":[{"seq":1,"event":start()}],
+        "pending_approvals":[],
+        "pending_plan_approvals":[{
+            "approval_id":"p2",
+            "plan":{"goal":"修改实现","steps":[{"id":"s1","title":"编辑文件","done":false}],"current_step":0},
+            "offered_modes":["auto","ask","never"],
+            "actions":["approve","revise","end_discussion"]
+        }],
+        "pending_inputs":[]
+    });
+    assert_eq!(chat.reconcile(&shared_multi.to_string()), Some(1));
+    let gate = chat.gate.as_ref().unwrap();
+    assert_eq!(gate.accept, Some("自动执行"));
+    assert_eq!(gate.accept_mode, Some("auto"));
+    assert_eq!(
+        gate.offered_modes
+            .iter()
+            .map(|item| item.mode)
+            .collect::<Vec<_>>(),
+        vec!["auto", "ask", "never"]
+    );
+
+    let legacy = json!({
+        "job_id":"job","run_id":"run","status":"running","event_count":1,
+        "events":[{"seq":1,"event":start()}],
+        "pending_approvals":[],
+        "pending_plan_approvals":[{
+            "approval_id":"p3",
+            "plan":{"goal":"旧门禁","steps":[],"current_step":0},
+            "offered_modes":["ask","auto"]
+        }],
+        "pending_inputs":[]
+    });
+    assert_eq!(chat.reconcile(&legacy.to_string()), Some(1));
+    let gate = chat.gate.as_ref().unwrap();
+    assert_eq!(gate.accept, Some("按需询问并执行"));
+    assert_eq!(gate.accept_mode, Some("ask"));
+    assert!(!gate.revise);
+    assert!(!gate.end_discussion);
+    assert!(gate.reject);
+
+    let tool = json!({
+        "job_id":"job","run_id":"run","status":"running","event_count":1,
+        "events":[{"seq":1,"event":start()}],
+        "pending_approvals":[{"call_id":"c1","name":"write_file","args":{"path":"a.txt"},"reason":"写入"}],
+        "pending_inputs":[]
+    });
+    assert_eq!(chat.reconcile(&tool.to_string()), Some(1));
+    let gate = chat.gate.as_ref().unwrap();
+    assert_eq!(gate.route, "approvals");
+    assert_eq!(gate.accept, Some("允许一次"));
+    assert_eq!(gate.accept_mode, None);
+    assert!(gate.offered_modes.is_empty());
+    assert!(!gate.revise);
+    assert!(!gate.end_discussion);
+    assert!(gate.reject);
+}

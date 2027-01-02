@@ -122,6 +122,7 @@ pub(crate) struct SubRunSpawner {
     /// same inside it; scoping memory to a sub-run's own identity would be
     /// meaningless since sub-runs have no session of their own.
     memory_visibility: rove_state::memory::durable::ScopeVisibility,
+    plan_mode: Option<Arc<rove_tools::plan_mode::PlanModeRuntime>>,
 }
 
 impl SubRunSpawner {
@@ -141,6 +142,7 @@ impl SubRunSpawner {
         deadline_cancel: CancellationToken,
         subagents: SubagentRegistry,
         memory_visibility: rove_state::memory::durable::ScopeVisibility,
+        plan_mode: Option<Arc<rove_tools::plan_mode::PlanModeRuntime>>,
     ) -> Self {
         Self {
             model,
@@ -158,6 +160,7 @@ impl SubRunSpawner {
             deadline_cancel,
             subagents,
             memory_visibility,
+            plan_mode,
         }
     }
 
@@ -275,6 +278,7 @@ impl SubRunSpawner {
                 self.memory_visibility.clone(),
                 self.services.memory_paths.user_durable_dir.clone(),
             ),
+            plan_mode: self.plan_mode.clone(),
         };
         let state = KernelState::new(vec![
             Message::system(subagent_system_prompt(&self.services)),
@@ -464,6 +468,7 @@ struct SubagentKernelHost {
     memory_guard: crate::context::memory_invalidation::ActiveMemoryGuard,
     /// Inherited parent visibility for the child's memory tools.
     memory_visibility: rove_state::memory::durable::ScopeVisibility,
+    plan_mode: Option<Arc<rove_tools::plan_mode::PlanModeRuntime>>,
 }
 
 impl SubagentKernelHost {
@@ -499,6 +504,7 @@ impl SubagentKernelHost {
             retry_policy: self.retry_policy.clone(),
             deadline_cancel: self.deadline_cancel.clone(),
             subagents: self.subagents.clone(),
+            plan_mode: self.plan_mode.clone(),
         }
     }
 }
@@ -824,6 +830,7 @@ mod tests {
             CancellationToken::new(),
             subagents.clone(),
             Default::default(),
+            None,
         );
         (spawner, ledger, subagents)
     }

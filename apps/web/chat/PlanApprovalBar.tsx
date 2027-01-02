@@ -11,16 +11,23 @@ import { useState } from "react";
 
 import type { PlanReviewSubmission } from "../api/run-controller";
 import { useCopy } from "../copy/CopyProvider";
-import type { PlanStepComment, TaskPlan } from "../lib/rove-types";
+import type { PlanApprovalAction, PlanStepComment, TaskPlan } from "../lib/rove-types";
 import type { ProductApprovalPreference } from "../product/product-api-types";
 
 /** One approve-mode the server advertised on the plan gate. */
 export type PlanApprovalMode = ProductApprovalPreference;
 
+export type PlanApprovalDecisionTarget =
+  | PlanApprovalMode
+  | "reject"
+  | "revise"
+  | "end_discussion";
+
 export interface PlanApprovalGate {
   approvalId: string;
   plan: TaskPlan;
   offeredModes: string[];
+  actions?: PlanApprovalAction[];
 }
 
 function isApprovalPreference(mode: string): mode is ProductApprovalPreference {
@@ -52,7 +59,13 @@ export function PlanApprovalBar({
   gate: PlanApprovalGate | null;
   allowSaveDefault?: boolean;
   busy: boolean;
-  onDecision: (approvalId: string, mode: "reject" | PlanApprovalMode, review?: PlanReviewSubmission, persist?: boolean) => void;
+  onDecision: (
+    approvalId: string,
+    mode: PlanApprovalDecisionTarget,
+    review?: PlanReviewSubmission,
+    persist?: boolean,
+    action?: PlanApprovalAction,
+  ) => void;
 }) {
   const { t } = useCopy();
   const [persist, setPersist] = useState(false);
@@ -63,6 +76,10 @@ export function PlanApprovalBar({
   if (!gate) {
     return null;
   }
+  const allowedActions: PlanApprovalAction[] =
+    gate.actions && gate.actions.length > 0 ? gate.actions : ["approve", "reject"];
+  const isSharedPlanGate =
+    allowedActions.includes("revise") || allowedActions.includes("end_discussion");
   const approveModes = gate.offeredModes.filter(isApprovalPreference);
   const modeLabel = (mode: PlanApprovalMode) =>
     mode === "ask"
@@ -175,7 +192,13 @@ export function PlanApprovalBar({
             aria-label={t("chat.planFeedbackLabel")}
             onChange={(event) => setFeedback(event.target.value)}
           />
-          <p className="plan-approval-bar__hint">{t("chat.planApprovalPersistHint")}</p>
+          <p className="plan-approval-bar__hint">
+            {t(
+              isSharedPlanGate
+                ? "chat.planApprovalSharedPersistHint"
+                : "chat.planApprovalPersistHint",
+            )}
+          </p>
         </div>
       ) : null}
       {allowSaveDefault ? <label className="settings-checkbox">
@@ -188,31 +211,83 @@ export function PlanApprovalBar({
         {busy ? (
           <span role="status">{t("inspector.approvalSubmitting")}</span>
         ) : null}
-        {approveModes.map((mode) => (
+        {allowedActions.includes("approve")
+          ? approveModes.map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                data-action="approve"
+                disabled={busy}
+                className={mode === "ask" ? undefined : "secondary"}
+                onClick={() =>
+                  onDecision(
+                    gate.approvalId,
+                    mode,
+                    review,
+                    persist || undefined,
+                    "approve",
+                  )
+                }
+              >
+                <CheckIcon />
+                {modeLabel(mode)}
+              </button>
+            ))
+          : null}
+        {allowedActions.includes("revise") ? (
           <button
-            key={mode}
             type="button"
+            className="secondary"
+            data-action="revise"
             disabled={busy}
-            className={mode === "ask" ? undefined : "secondary"}
-            onClick={() => persist
-              ? onDecision(gate.approvalId, mode, undefined, true)
-              : onDecision(gate.approvalId, mode)}
+            onClick={() =>
+              onDecision(gate.approvalId, "revise", review, undefined, "revise")
+            }
           >
-            <CheckIcon />
-            {modeLabel(mode)}
+            <Pencil1Icon aria-hidden="true" />
+            {hasReview
+              ? t("chat.planReviseWithFeedback", { count: reviewCount })
+              : t("chat.planRevise")}
           </button>
-        ))}
-        <button
-          type="button"
-          className="danger"
-          disabled={busy}
-          onClick={() => onDecision(gate.approvalId, "reject", review)}
-        >
-          <Cross2Icon />
-          {hasReview
-            ? t("chat.planFeedbackSend", { count: reviewCount })
-            : t("chat.reject")}
-        </button>
+        ) : null}
+        {allowedActions.includes("end_discussion") ? (
+          <button
+            type="button"
+            className="danger"
+            data-action="end_discussion"
+            disabled={busy}
+            onClick={() =>
+              onDecision(
+                gate.approvalId,
+                "end_discussion",
+                review,
+                undefined,
+                "end_discussion",
+              )
+            }
+          >
+            <Cross2Icon />
+            {hasReview
+              ? t("chat.planEndDiscussionWithFeedback", { count: reviewCount })
+              : t("chat.planEndDiscussion")}
+          </button>
+        ) : null}
+        {allowedActions.includes("reject") ? (
+          <button
+            type="button"
+            className="danger"
+            data-action="reject"
+            disabled={busy}
+            onClick={() =>
+              onDecision(gate.approvalId, "reject", review, undefined, "reject")
+            }
+          >
+            <Cross2Icon />
+            {hasReview
+              ? t("chat.planFeedbackSend", { count: reviewCount })
+              : t("chat.reject")}
+          </button>
+        ) : null}
       </div>
     </section>
   );

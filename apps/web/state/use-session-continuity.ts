@@ -1,6 +1,6 @@
 "use client";
 import { useCopy } from "../copy/CopyProvider";
-import type { ApprovalRuleChoice } from "../lib/rove-types";
+import type { ApprovalRuleChoice, PlanApprovalAction } from "../lib/rove-types";
 
 
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
@@ -1475,7 +1475,12 @@ export function useSessionContinuity({
    * session/job/run currency guard and in-flight dedup.
    */
   const approvePlan = useCallback(
-    async (approvalId: string, mode: string, review?: PlanReviewSubmission) => {
+    async (
+      approvalId: string,
+      mode: string,
+      review?: PlanReviewSubmission,
+      action?: PlanApprovalAction,
+    ) => {
       const { activeSession: session, runState: state } = approvalContextRef.current;
       const controller = controllerRef.current;
       if (stopRequest.current || !state.busy || !session || focusedSessionRef.current !== session.id || !controller ||
@@ -1496,7 +1501,14 @@ export function useSessionContinuity({
           current.runState.activeRunId === state.activeRunId;
       };
       try {
-        const confirmed = await controller.approvePlan(state.activeJobId, approvalId, mode, state.activeRunId, review);
+        const confirmed = await controller.approvePlan(
+          state.activeJobId,
+          approvalId,
+          mode,
+          state.activeRunId,
+          review,
+          action,
+        );
         if (!isCurrent() || stopRequest.current) return false;
         void refreshStatusesRef.current();
         return confirmed;

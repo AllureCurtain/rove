@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::cli::approval::stdin_approval_provider;
+use crate::cli::approval::{stdin_approval_provider, stdin_plan_approval_provider};
 use crate::cli::args::CliApprovalPolicy;
 use crate::cli::input::stdin_input_provider;
 use rove_app_bootstrap::{
@@ -16,7 +16,9 @@ use rove_engine::conversation::{MessageDomainService, SqliteMessageRepository};
 use rove_engine::engine::Engine;
 use rove_foundation::environment::{ExecutionEnvironment, local_environment};
 use rove_foundation::root::Workspace;
-use rove_foundation::types::{ApprovalPolicy, ToolApprovalProvider, UserInputProvider};
+use rove_foundation::types::{
+    ApprovalPolicy, PlanApprovalProvider, ToolApprovalProvider, UserInputProvider,
+};
 use rove_models::fake::FakeModelClient;
 use rove_models::health::{HealthConfig, ModelHealthStore};
 use rove_state::state::store::StateStore;
@@ -45,28 +47,32 @@ pub enum CliRuntimeInteraction {
     Providers {
         input_provider: Option<Arc<dyn UserInputProvider>>,
         approval_provider: Option<Arc<dyn ToolApprovalProvider>>,
+        plan_approval_provider: Option<Arc<dyn PlanApprovalProvider>>,
     },
 }
 
 pub struct CliRuntimeProviders {
     pub input_provider: Option<Arc<dyn UserInputProvider>>,
     pub approval_provider: Option<Arc<dyn ToolApprovalProvider>>,
+    pub plan_approval_provider: Option<Arc<dyn PlanApprovalProvider>>,
 }
 
 impl CliRuntimeInteraction {
-    fn into_providers(self, approval_policy: ApprovalPolicy) -> CliRuntimeProviders {
+    fn into_providers(self, _approval_policy: ApprovalPolicy) -> CliRuntimeProviders {
         match self {
             Self::Stdin => CliRuntimeProviders {
                 input_provider: Some(stdin_input_provider()),
-                approval_provider: (approval_policy == ApprovalPolicy::Ask)
-                    .then(stdin_approval_provider),
+                approval_provider: Some(stdin_approval_provider()),
+                plan_approval_provider: Some(stdin_plan_approval_provider()),
             },
             Self::Providers {
                 input_provider,
                 approval_provider,
+                plan_approval_provider,
             } => CliRuntimeProviders {
                 input_provider,
                 approval_provider,
+                plan_approval_provider,
             },
         }
     }
@@ -238,6 +244,7 @@ impl CliRuntime {
                 approval_policy: self.approval_policy,
                 input_provider: self.providers.input_provider.clone(),
                 approval_provider: self.providers.approval_provider.clone(),
+                plan_approval_provider: self.providers.plan_approval_provider.clone(),
                 environment: Some(Arc::clone(&self.environment)),
                 run_model_snapshot: Some(snapshot.clone()),
             },
@@ -287,6 +294,7 @@ impl CliRuntime {
                 approval_policy: self.approval_policy,
                 input_provider: self.providers.input_provider.clone(),
                 approval_provider: self.providers.approval_provider.clone(),
+                plan_approval_provider: self.providers.plan_approval_provider.clone(),
                 environment: Some(Arc::clone(&self.environment)),
                 run_model_snapshot: Some(snapshot.clone()),
             },
@@ -666,22 +674,30 @@ mod tests {
         let providers = CliRuntimeInteraction::Providers {
             input_provider: None,
             approval_provider: None,
+            plan_approval_provider: None,
         }
         .into_providers(ApprovalPolicy::Ask);
 
         assert!(providers.input_provider.is_none());
         assert!(providers.approval_provider.is_none());
+        assert!(providers.plan_approval_provider.is_none());
     }
 
     #[test]
-    fn stdin_interaction_installs_approval_only_for_ask_policy() {
+    fn stdin_interaction_installs_providers_for_all_policies() {
         let ask = CliRuntimeInteraction::Stdin.into_providers(ApprovalPolicy::Ask);
+        let auto = CliRuntimeInteraction::Stdin.into_providers(ApprovalPolicy::Auto);
         let never = CliRuntimeInteraction::Stdin.into_providers(ApprovalPolicy::Never);
 
         assert!(ask.input_provider.is_some());
         assert!(ask.approval_provider.is_some());
+        assert!(ask.plan_approval_provider.is_some());
+        assert!(auto.input_provider.is_some());
+        assert!(auto.approval_provider.is_some());
+        assert!(auto.plan_approval_provider.is_some());
         assert!(never.input_provider.is_some());
-        assert!(never.approval_provider.is_none());
+        assert!(never.approval_provider.is_some());
+        assert!(never.plan_approval_provider.is_some());
     }
 
     #[tokio::test]

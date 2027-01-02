@@ -533,11 +533,12 @@ pub(crate) async fn consume_job_stream(
     recorder: &mut RunArtifactRecorder,
     startup_events: Vec<StreamEvent>,
 ) -> Option<(StreamEvent, bool)> {
-    let request = run.request(
+    let mut request = run.request(
         record.message.clone(),
         record.content_blocks.clone(),
         record.resume_state.clone(),
     );
+    request.start_in_plan_mode = record.start_in_plan_mode;
     let mut stream = std::pin::pin!(engine.run_with_supervised_trace(
         request,
         record.cancel_token.clone(),
@@ -1331,15 +1332,17 @@ pub(crate) async fn append_trace_event(
 pub(crate) fn append_trace_event_unlocked(
     trace_writer: &TraceWriter,
     record: &JobRecord,
-    raw_event: &StreamEvent,
+    _raw_event: &StreamEvent,
     persisted_event: &StreamEvent,
-    project_history: bool,
+    _project_history: bool,
 ) -> bool {
-    if let Err(error) =
-        trace_writer
-            .fence()
-            .append_with_history(raw_event, persisted_event, project_history)
-    {
+    // Supervised API/product runs enforce a contiguous 1..=N sequence across
+    // `trace.jsonl`, SQLite `events`, and live SSE frames (checked by
+    // `product::transcript::reader` and `answer_aborted`). Interleaving
+    // unindexed `TraceEntry::History` lines here would create seq gaps in
+    // SQLite `events`; supervised crash recovery reconciles from the canonical
+    // `TraceEntry::Ui` stream and `task_state.json`.
+    if let Err(error) = trace_writer.fence().append(persisted_event) {
         tracing::warn!(job_id = %record.job_id, run_id = %record.run_id, "failed to append runtime trace event: {error}");
         return false;
     }

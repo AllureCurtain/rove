@@ -74,6 +74,7 @@ pub(super) struct Session {
     pub timeline: Entity<Timeline>,
     pub editor: Entity<TextareaState>,
     pub answer: Entity<InputState>,
+    pub feedback: Entity<InputState>,
     pub draft: Draft,
     pub status: &'static str,
     pub warning: Option<&'static str>,
@@ -110,6 +111,10 @@ impl Session {
         let answer = cx.new(|cx| InputState::new(window, cx).placeholder("输入回答"));
         cx.subscribe(&answer, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
+        let feedback =
+            cx.new(|cx| InputState::new(window, cx).placeholder("可选：补充修改意见或拒绝原因…"));
+        cx.subscribe(&feedback, |_, _, _: &InputEvent, cx| cx.notify())
+            .detach();
         let mut view = Self {
             api,
             runtime,
@@ -126,6 +131,7 @@ impl Session {
             timeline: cx.new(Timeline::new),
             editor,
             answer,
+            feedback,
             draft,
             status: "",
             warning: None,
@@ -275,6 +281,11 @@ impl Session {
         .detach();
     }
 
+    pub fn feedback_text(&self, cx: &App) -> Option<String> {
+        let text = self.feedback.read(cx).value().trim().to_string();
+        (!text.is_empty()).then_some(text)
+    }
+
     pub fn act(
         &mut self,
         job: &str,
@@ -290,16 +301,45 @@ impl Session {
         {
             return;
         }
-        let route = match &action {
-            Decision::Stop => "cancel",
-            Decision::Approve(accept) => {
+        match &action {
+            Decision::Stop => {}
+            Decision::ApproveTool => {
                 let Some(gate) = &self.chat.gate else {
                     return;
                 };
-                if gate.id != id || (*accept && gate.accept.is_none()) {
+                if gate.id != id || gate.route != "approvals" || gate.accept.is_none() {
                     return;
                 }
-                gate.route
+            }
+            Decision::RejectTool { .. } => {
+                let Some(gate) = &self.chat.gate else {
+                    return;
+                };
+                if gate.id != id || gate.route != "approvals" || !gate.reject {
+                    return;
+                }
+            }
+            Decision::Plan { action, mode, .. } => {
+                let Some(gate) = &self.chat.gate else {
+                    return;
+                };
+                if gate.id != id || gate.route != "plan-approvals" {
+                    return;
+                }
+                match *action {
+                    "approve" => {
+                        let Some(chosen) = mode else {
+                            return;
+                        };
+                        if !gate.offered_modes.iter().any(|item| item.mode == *chosen) {
+                            return;
+                        }
+                    }
+                    "revise" if gate.revise => {}
+                    "end_discussion" if gate.end_discussion => {}
+                    "reject" if gate.reject => {}
+                    _ => return,
+                }
             }
             Decision::Answer(text) => {
                 if text.trim().is_empty()
@@ -311,9 +351,8 @@ impl Session {
                 {
                     return;
                 }
-                "inputs"
             }
-        };
+        }
         self.reader = None;
         self.connected = false;
         self.writing = true;
@@ -325,11 +364,20 @@ impl Session {
         let id = id.to_owned();
         let request = self.runtime.spawn(async move {
             match action {
-                Decision::Answer(text) => api.answer(&job, &id, text.trim()).await,
-                _ => {
-                    api.decide(&job, route, &id, matches!(action, Decision::Approve(true)))
+                Decision::Stop => api.cancel(&job).await,
+                Decision::ApproveTool => api.decide_tool(&job, &id, true, None).await,
+                Decision::RejectTool { feedback } => {
+                    api.decide_tool(&job, &id, false, feedback.as_deref()).await
+                }
+                Decision::Plan {
+                    action,
+                    mode,
+                    feedback,
+                } => {
+                    api.decide_plan(&job, &id, action, mode, feedback.as_deref())
                         .await
                 }
+                Decision::Answer(text) => api.answer(&job, &id, text.trim()).await,
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -399,15 +447,24 @@ impl Session {
         let handle = self.runtime.clone();
         let workspace = self.workspace.clone();
         let previous_input = self.chat.pending_input.as_ref().map(|q| q.input_id.clone());
+        let previous_gate = self.chat.gate.as_ref().map(|g| g.id.clone());
         self.reader = Some(cx.spawn_in(window, async move |this, cx| {
-            let mut stream = Reader::new(api, workspace, id, this, previous_input);
+            let mut stream = Reader::new(api, workspace, id, this, previous_input, previous_gate);
             TokioContext::new(stream.run(cx), handle).await;
         }));
     }
 }
 
 pub(super) enum Decision {
-    Approve(bool),
+    ApproveTool,
+    RejectTool {
+        feedback: Option<String>,
+    },
+    Plan {
+        action: &'static str,
+        mode: Option<&'static str>,
+        feedback: Option<String>,
+    },
     Answer(String),
     Stop,
 }

@@ -108,7 +108,7 @@ test("a default-policy retry saves the preference without approving the plan aga
   }
   await page.route("**/api/jobs/job-1/state", (route) => route.fulfill({ json: snapshot() }));
   await page.route("**/api/jobs/job-1/plan-approvals/plan-1", async (route) => {
-    expect(route.request().postDataJSON()).toEqual({ mode: "auto" });
+    expect(route.request().postDataJSON()).toEqual({ action: "approve", mode: "auto" });
     approvals++;
     await route.fulfill({ json: snapshot() });
   });

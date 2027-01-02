@@ -11,6 +11,7 @@ import {
   RoveApiError,
   stopSubagent,
   submitApproval,
+  submitPlanApproval,
   testProvider,
 } from "./rove-client";
 
@@ -686,5 +687,99 @@ describe("rove client", () => {
 
     expect(fetchMock).toHaveBeenCalledWith("/api/runs/run%2F1/report");
     expect(result.output).toBe("done");
+  });
+
+  it("submits plan approvals with explicit action, mode, feedback, and step comments", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        job_id: "job-1",
+        run_id: "run-1",
+        status: "running",
+        event_count: 5,
+        events: [],
+        pending_approvals: [],
+        pending_inputs: [],
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await submitPlanApproval(
+      "job-1",
+      "approval-1",
+      "auto",
+      {
+        feedback: "keep tests tight",
+        stepComments: [{ step_id: "1", comment: "check edge case" }],
+      },
+      "approve",
+    );
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/jobs/job-1/plan-approvals/approval-1",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          action: "approve",
+          mode: "auto",
+          feedback: "keep tests tight",
+          step_comments: [{ step_id: "1", comment: "check edge case" }],
+        }),
+      }),
+    );
+
+    await submitPlanApproval(
+      "job-1",
+      "approval-1",
+      "revise",
+      {
+        feedback: "add rollback step",
+        stepComments: [{ step_id: "2", comment: "verify error path" }],
+      },
+      "revise",
+    );
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/jobs/job-1/plan-approvals/approval-1",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          action: "revise",
+          feedback: "add rollback step",
+          step_comments: [{ step_id: "2", comment: "verify error path" }],
+        }),
+      }),
+    );
+
+    await submitPlanApproval(
+      "job-1",
+      "approval-1",
+      "end_discussion",
+      { feedback: "pause here" },
+      "end_discussion",
+    );
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/jobs/job-1/plan-approvals/approval-1",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          action: "end_discussion",
+          feedback: "pause here",
+        }),
+      }),
+    );
+
+    await submitPlanApproval("job-1", "approval-1", "reject", {
+      feedback: "not safe",
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/jobs/job-1/plan-approvals/approval-1",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          action: "reject",
+          mode: "reject",
+          feedback: "not safe",
+        }),
+      }),
+    );
   });
 });

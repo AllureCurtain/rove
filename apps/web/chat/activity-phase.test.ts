@@ -145,15 +145,40 @@ describe("durable activity precedence", () => {
     return request ? interactionPhase(request) : busy ? fallback : IDLE_PHASE;
   }
 
-  it("puts plan confirmation ahead of a model wait and clears a terminal gate", () => {
+  it("puts plan confirmation ahead of a model wait, preserves gate actions, and clears a terminal gate", () => {
     const state = {
       ...createWorkbenchState(), activeRunId: "run", activeJobId: "job", busy: true,
       pendingPlanApproval: {
-        approvalId: "gate", plan: { goal: "Review", steps: [], current_step: 0 }, offeredModes: ["ask"],
+        approvalId: "gate",
+        plan: { goal: "Review", steps: [], current_step: 0 },
+        offeredModes: ["ask"],
+        actions: ["approve", "revise", "end_discussion"] as ("approve" | "revise" | "end_discussion")[],
       },
     };
-    expect(interactionPhase(pendingInteractions(state)[0]!)).toEqual({ kind: "waiting-plan" });
+    const interaction = pendingInteractions(state)[0]!;
+    expect(interactionPhase(interaction)).toEqual({ kind: "waiting-plan" });
+    expect(interaction.kind === "plan" ? interaction.gate.actions : undefined).toEqual([
+      "approve",
+      "revise",
+      "end_discussion",
+    ]);
     expect(pendingInteractions({ ...state, busy: false })).toEqual([]);
+    expect(
+      activityEventForStreamEvent({
+        type: "plan_mode_updated",
+        state: {
+          active: true,
+          submitted: false,
+          draft: null,
+          approved_plan: null,
+          approved_policy: null,
+          previous_approval_policy: "ask",
+          pending_approval_id: null,
+          plan_identity: null,
+          approval_feedback: null,
+        },
+      }),
+    ).toBeNull();
   });
 
   it("keeps restored approvals ahead of execution or child activity", () => {

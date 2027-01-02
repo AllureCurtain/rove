@@ -280,6 +280,7 @@ async fn delegated_budget_resume_restores_remaining_allowance() {
                 ..Default::default()
             },
         }),
+        start_in_plan_mode: false,
     };
     let events: Vec<_> = engine.run(request, None).collect().await;
     assert!(!workspace.root.join("forbidden.txt").exists());

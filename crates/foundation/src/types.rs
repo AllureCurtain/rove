@@ -262,6 +262,26 @@ pub trait ToolApprovalProvider: Send + Sync {
     }
 }
 
+/// Explicit action accepted by a plan-approval gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanApprovalAction {
+    Approve,
+    Revise,
+    EndDiscussion,
+    Reject,
+}
+
+impl PlanApprovalAction {
+    pub fn legacy_actions() -> Vec<Self> {
+        vec![Self::Approve, Self::Reject]
+    }
+
+    pub fn shared_plan_actions() -> Vec<Self> {
+        vec![Self::Approve, Self::Revise, Self::EndDiscussion]
+    }
+}
+
 /// Plan-approval request sent from the engine to an interface after the
 /// planner drafts a plan and before the first step runs.
 ///
@@ -280,6 +300,8 @@ pub struct PlanApprovalRequest {
     /// Approval modes the interface may offer, in display order. Always
     /// non-empty; the engine derives it from the run's active policy.
     pub offered_modes: Vec<ApprovalPolicy>,
+    /// Explicit actions accepted at this plan gate.
+    pub actions: Vec<PlanApprovalAction>,
 }
 
 /// A per-step note the interface attached to a plan-gate answer.
@@ -312,14 +334,50 @@ pub struct PlanApprovalFeedback {
 /// The interface's answer to a [`PlanApprovalRequest`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanApprovalDecision {
-    /// Run the plan under the given approval policy (one of the offered
-    /// modes). `Ask` keeps per-tool approval; `Auto` lets the run proceed;
-    /// `Never` is a valid mode when the interface wants a read-only plan.
-    Approve(ApprovalPolicy),
-    /// Refuse the plan; the run terminates without executing a step. Carries
-    /// the reviewer's feedback so a rejected plan's review is recorded on the
-    /// resolved event rather than lost — a bare reject passes `None`.
+    /// Approve the plan under the chosen policy, optionally carrying reviewer feedback.
+    Approve(ApprovalPolicy, Option<PlanApprovalFeedback>),
+    /// Keep Plan Mode active and ask the model to revise the plan with feedback.
+    Revise(Option<PlanApprovalFeedback>),
+    /// Exit Plan Mode, preserve the draft, and end the run cleanly.
+    EndDiscussion(Option<PlanApprovalFeedback>),
+    /// Legacy plan-loop rejection: terminate without executing any plan step.
     Reject(Option<PlanApprovalFeedback>),
+}
+
+impl PlanApprovalDecision {
+    pub fn action(&self) -> PlanApprovalAction {
+        match self {
+            Self::Approve(_, _) => PlanApprovalAction::Approve,
+            Self::Revise(_) => PlanApprovalAction::Revise,
+            Self::EndDiscussion(_) => PlanApprovalAction::EndDiscussion,
+            Self::Reject(_) => PlanApprovalAction::Reject,
+        }
+    }
+
+    pub fn approved_policy(&self) -> Option<ApprovalPolicy> {
+        match self {
+            Self::Approve(policy, _) => Some(*policy),
+            Self::Revise(_) | Self::EndDiscussion(_) | Self::Reject(_) => None,
+        }
+    }
+
+    pub fn feedback(&self) -> Option<&PlanApprovalFeedback> {
+        match self {
+            Self::Approve(_, feedback)
+            | Self::Revise(feedback)
+            | Self::EndDiscussion(feedback)
+            | Self::Reject(feedback) => feedback.as_ref(),
+        }
+    }
+
+    pub fn into_feedback(self) -> Option<PlanApprovalFeedback> {
+        match self {
+            Self::Approve(_, feedback)
+            | Self::Revise(feedback)
+            | Self::EndDiscussion(feedback)
+            | Self::Reject(feedback) => feedback,
+        }
+    }
 }
 
 /// A registered plan-approval request whose interface decision is awaited.
@@ -455,4 +513,55 @@ pub trait UserInputProvider: Send + Sync {
 
 pub(crate) fn is_false(value: &bool) -> bool {
     !*value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_approval_actions_and_decision_helpers_cover_all_variants() {
+        assert_eq!(
+            PlanApprovalAction::legacy_actions(),
+            vec![PlanApprovalAction::Approve, PlanApprovalAction::Reject]
+        );
+        assert_eq!(
+            PlanApprovalAction::shared_plan_actions(),
+            vec![
+                PlanApprovalAction::Approve,
+                PlanApprovalAction::Revise,
+                PlanApprovalAction::EndDiscussion,
+            ]
+        );
+
+        let fb = PlanApprovalFeedback {
+            feedback: Some("tighten step 2".to_string()),
+            step_comments: vec![PlanStepComment {
+                step_id: "s2".to_string(),
+                comment: "missing test".to_string(),
+            }],
+        };
+
+        let approve = PlanApprovalDecision::Approve(ApprovalPolicy::Auto, Some(fb.clone()));
+        assert_eq!(approve.action(), PlanApprovalAction::Approve);
+        assert_eq!(approve.approved_policy(), Some(ApprovalPolicy::Auto));
+        assert_eq!(approve.feedback(), Some(&fb));
+        assert_eq!(approve.into_feedback(), Some(fb.clone()));
+
+        let revise = PlanApprovalDecision::Revise(Some(fb.clone()));
+        assert_eq!(revise.action(), PlanApprovalAction::Revise);
+        assert_eq!(revise.approved_policy(), None);
+        assert_eq!(revise.feedback(), Some(&fb));
+
+        let end = PlanApprovalDecision::EndDiscussion(None);
+        assert_eq!(end.action(), PlanApprovalAction::EndDiscussion);
+        assert_eq!(end.approved_policy(), None);
+        assert_eq!(end.feedback(), None);
+        assert_eq!(end.into_feedback(), None);
+
+        let reject = PlanApprovalDecision::Reject(Some(fb.clone()));
+        assert_eq!(reject.action(), PlanApprovalAction::Reject);
+        assert_eq!(reject.approved_policy(), None);
+        assert_eq!(reject.into_feedback(), Some(fb));
+    }
 }

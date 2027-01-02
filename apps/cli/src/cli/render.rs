@@ -328,7 +328,29 @@ fn render_repl_update(
         }
         // The live stdin provider owns the prompt. Rendering the canonical
         // event here would print the same question twice in CLI modes.
-        RunViewUpdate::InputNeeded { .. } => None,
+        RunViewUpdate::InputNeeded { .. } | RunViewUpdate::PlanApprovalNeeded { .. } => None,
+        RunViewUpdate::PlanModeUpdated { state } => {
+            if is_repl(options) {
+                let message = if state.active {
+                    match state.draft.as_ref() {
+                        Some(draft) if state.submitted => {
+                            format!("Plan submitted for review ({} step(s)).", draft.steps.len())
+                        }
+                        Some(draft) => {
+                            format!("Plan mode active (draft: {} step(s)).", draft.steps.len())
+                        }
+                        None => "Plan mode active.".to_string(),
+                    }
+                } else if let Some(policy) = state.approved_policy {
+                    format!("Plan approved (policy: {policy:?}).")
+                } else {
+                    "Plan discussion ended.".to_string()
+                };
+                eprintln!("\nStatus · plan_mode");
+                eprintln!("  {message}");
+            }
+            None
+        }
         RunViewUpdate::PlanCreated { plan: new_plan, .. } => {
             render_state.plan_step_count = new_plan.steps.len();
             render_state.printed_plan = true;

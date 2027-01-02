@@ -1602,6 +1602,14 @@ function ServerProductApp({ draftStore }: {
    */
   const composerCommands = useMemo<ComposerCommand[]>(() => {
     const commands: ComposerCommand[] = [];
+    if (activeWorkspace && activeSession) {
+      commands.push({
+        id: "plan",
+        label: t("chat.planSlashCommand"),
+        insertText: "/plan ",
+        run: () => composerRef.current?.focus(),
+      });
+    }
     if (activeWorkspace && !server.catalogMutationBusy) {
       commands.push({
         id: "new-session",
@@ -2601,9 +2609,19 @@ function ServerProductApp({ draftStore }: {
                           <PendingInteractionSlot
                             gate={item.kind === "plan" ? item.gate : null}
                             gateBusy={continuity.planApprovalBusy || continuity.stopping}
-                            onGateDecision={async (approvalId, mode, review, persist) => {
-                              const confirmed = await continuity.approvePlan(approvalId, mode, review);
-                              if (persist && confirmed && mode !== "reject") {
+                            onGateDecision={async (approvalId, mode, review, persist, action) => {
+                              const confirmed = await continuity.approvePlan(
+                                approvalId,
+                                mode,
+                                review,
+                                action,
+                              );
+                              if (
+                                persist &&
+                                confirmed &&
+                                (action ?? "approve") === "approve" &&
+                                (mode === "ask" || mode === "auto" || mode === "never")
+                              ) {
                                 await server.changeDefaultApprovalPolicy(mode, "plan");
                               }
                             }}

@@ -464,6 +464,7 @@ pub(crate) fn new_job_record(input: NewJobRecord<'_>) -> Arc<JobRecord> {
         workspace,
         config,
         message: message_override.unwrap_or_else(|| request.message.clone()),
+        start_in_plan_mode: request.start_in_plan_mode,
         content_blocks,
         resumed_from_run_id,
         resume_state,

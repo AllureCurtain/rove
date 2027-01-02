@@ -486,6 +486,7 @@ async fn terminal_event_updates_live_status_after_finalization_barrier() {
         workspace,
         config,
         message: "test".to_string(),
+        start_in_plan_mode: false,
         content_blocks: Vec::new(),
         resumed_from_run_id: None,
         resume_state: None,
@@ -675,6 +676,7 @@ async fn test_job_record(temp_dir: &tempfile::TempDir) -> (ApiState, Arc<JobReco
         workspace,
         config,
         message: "test interaction".to_string(),
+        start_in_plan_mode: false,
         content_blocks: Vec::new(),
         resumed_from_run_id: None,
         resume_state: None,
@@ -758,6 +760,7 @@ async fn artifact_failure_closes_live_and_replayed_streams_without_success() {
             approval_policy: ApprovalPolicy::Auto,
             input_provider: None,
             approval_provider: None,
+            plan_approval_provider: None,
             environment: None,
             run_model_snapshot: None,
         })
@@ -845,6 +848,7 @@ async fn repair_cannot_publish_success_from_missing_or_damaged_trace() {
             approval_policy: ApprovalPolicy::Auto,
             input_provider: None,
             approval_provider: None,
+            plan_approval_provider: None,
             environment: None,
             run_model_snapshot: None,
         })
@@ -968,6 +972,7 @@ async fn shutdown_drain_waits_for_a_superseded_same_job_supervisor() {
         workspace: first.workspace.clone(),
         config: first.config.clone(),
         message: "same job continuation".to_string(),
+        start_in_plan_mode: false,
         content_blocks: Vec::new(),
         resumed_from_run_id: Some(first.run_id),
         resume_state: None,
@@ -1160,6 +1165,7 @@ async fn dropped_job_start_waiter_does_not_cancel_a_blocked_product_claim() {
             workspace: None,
             provider: None,
             product_session_id: Some(product_session.id.clone()),
+            start_in_plan_mode: false,
         },
     );
     assert_eq!(state.inner.job_starts.len(), 1);
@@ -1441,6 +1447,7 @@ async fn submit_plan_approval_approves_with_offered_mode() {
                     current_step: 0,
                 },
                 offered_modes: vec![ApprovalPolicy::Ask, ApprovalPolicy::Auto],
+                actions: rove_foundation::types::PlanApprovalAction::legacy_actions(),
             },
             tx,
         },
@@ -1450,7 +1457,8 @@ async fn submit_plan_approval_approves_with_offered_mode() {
         State(state),
         Path((record.job_id, approval_id)),
         Ok(Json(SubmitPlanApprovalRequest {
-            mode: "auto".to_string(),
+            action: None,
+            mode: Some("auto".to_string()),
             feedback: None,
             step_comments: None,
         })),
@@ -1460,7 +1468,7 @@ async fn submit_plan_approval_approves_with_offered_mode() {
 
     assert!(matches!(
         rx.await,
-        Ok(PlanApprovalDecision::Approve(ApprovalPolicy::Auto))
+        Ok(PlanApprovalDecision::Approve(ApprovalPolicy::Auto, None))
     ));
     assert!(response.pending_plan_approvals.is_empty());
 }
@@ -1482,6 +1490,7 @@ async fn submit_plan_approval_rejects_unoffered_mode_and_keeps_gate() {
                     current_step: 0,
                 },
                 offered_modes: vec![ApprovalPolicy::Ask],
+                actions: rove_foundation::types::PlanApprovalAction::legacy_actions(),
             },
             tx,
         },
@@ -1493,7 +1502,8 @@ async fn submit_plan_approval_rejects_unoffered_mode_and_keeps_gate() {
         State(state),
         Path((record.job_id, approval_id)),
         Ok(Json(SubmitPlanApprovalRequest {
-            mode: "auto".to_string(),
+            action: None,
+            mode: Some("auto".to_string()),
             feedback: None,
             step_comments: None,
         })),
@@ -1522,6 +1532,7 @@ async fn submit_plan_approval_reject_releases_gate() {
                     current_step: 0,
                 },
                 offered_modes: vec![ApprovalPolicy::Ask, ApprovalPolicy::Auto],
+                actions: rove_foundation::types::PlanApprovalAction::legacy_actions(),
             },
             tx,
         },
@@ -1531,7 +1542,8 @@ async fn submit_plan_approval_reject_releases_gate() {
         State(state),
         Path((record.job_id, approval_id)),
         Ok(Json(SubmitPlanApprovalRequest {
-            mode: "reject".to_string(),
+            action: None,
+            mode: Some("reject".to_string()),
             feedback: None,
             step_comments: None,
         })),
@@ -1563,6 +1575,7 @@ async fn submit_plan_approval_reject_carries_feedback_and_step_comments() {
                     current_step: 0,
                 },
                 offered_modes: vec![ApprovalPolicy::Ask, ApprovalPolicy::Auto],
+                actions: rove_foundation::types::PlanApprovalAction::legacy_actions(),
             },
             tx,
         },
@@ -1572,7 +1585,8 @@ async fn submit_plan_approval_reject_carries_feedback_and_step_comments() {
         State(state),
         Path((record.job_id, approval_id)),
         Ok(Json(SubmitPlanApprovalRequest {
-            mode: "reject".to_string(),
+            action: None,
+            mode: Some("reject".to_string()),
             feedback: Some("plan misses the rollback step".to_string()),
             step_comments: Some(vec![rove_foundation::types::PlanStepComment {
                 step_id: "1".to_string(),
@@ -1595,6 +1609,325 @@ async fn submit_plan_approval_reject_carries_feedback_and_step_comments() {
     assert_eq!(feedback.step_comments.len(), 1);
     assert_eq!(feedback.step_comments[0].step_id, "1");
     assert_eq!(feedback.step_comments[0].comment, "also read the migration");
+}
+
+#[tokio::test]
+async fn submit_plan_approval_approve_preserves_feedback_and_step_comments() {
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    let (state, record, _index) = test_job_record(&temp_dir).await;
+    let approval_id = CallId::new();
+    let (tx, rx) = oneshot::channel();
+    record.pending_plan_approvals.lock().await.insert(
+        approval_id,
+        PendingPlanApproval {
+            request: PlanApprovalRequest {
+                approval_id,
+                plan: rove_foundation::types::TaskPlan {
+                    goal: "ship plan".to_string(),
+                    steps: vec![rove_foundation::types::PlanStep {
+                        id: "1".to_string(),
+                        title: "edit".to_string(),
+                        done: false,
+                    }],
+                    current_step: 0,
+                },
+                offered_modes: vec![ApprovalPolicy::Ask, ApprovalPolicy::Auto],
+                actions: rove_foundation::types::PlanApprovalAction::shared_plan_actions(),
+            },
+            tx,
+        },
+    );
+
+    let _ = submit_plan_approval(
+        State(state),
+        Path((record.job_id, approval_id)),
+        Ok(Json(SubmitPlanApprovalRequest {
+            action: Some(rove_foundation::types::PlanApprovalAction::Approve),
+            mode: Some("ask".to_string()),
+            feedback: Some("  keep edits minimal  ".to_string()),
+            step_comments: Some(vec![rove_foundation::types::PlanStepComment {
+                step_id: "1".to_string(),
+                comment: "preserve existing docstrings".to_string(),
+            }]),
+        })),
+    )
+    .await
+    .expect("approve with feedback accepted");
+
+    let decision = rx.await.expect("decision delivered");
+    let (policy, feedback) = match decision {
+        PlanApprovalDecision::Approve(policy, Some(feedback)) => (policy, feedback),
+        other => panic!("expected approve with feedback, got {other:?}"),
+    };
+    assert_eq!(policy, ApprovalPolicy::Ask);
+    assert_eq!(feedback.feedback.as_deref(), Some("keep edits minimal"));
+    assert_eq!(feedback.step_comments.len(), 1);
+    assert_eq!(feedback.step_comments[0].step_id, "1");
+    assert_eq!(
+        feedback.step_comments[0].comment,
+        "preserve existing docstrings"
+    );
+}
+
+#[tokio::test]
+async fn submit_plan_approval_shared_plan_actions_revise_end_discussion_and_reject_gate() {
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    let (state, record, _index) = test_job_record(&temp_dir).await;
+    let approval_id = CallId::new();
+    let (tx, rx) = oneshot::channel();
+    record.pending_plan_approvals.lock().await.insert(
+        approval_id,
+        PendingPlanApproval {
+            request: PlanApprovalRequest {
+                approval_id,
+                plan: rove_foundation::types::TaskPlan {
+                    goal: "shared plan".to_string(),
+                    steps: vec![rove_foundation::types::PlanStep {
+                        id: "step-a".to_string(),
+                        title: "check".to_string(),
+                        done: false,
+                    }],
+                    current_step: 0,
+                },
+                offered_modes: vec![ApprovalPolicy::Ask, ApprovalPolicy::Auto],
+                actions: rove_foundation::types::PlanApprovalAction::shared_plan_actions(),
+            },
+            tx,
+        },
+    );
+
+    let projected = pending_plan_approvals_response(&record).await;
+    assert_eq!(projected.len(), 1);
+    assert_eq!(
+        projected[0].actions,
+        rove_foundation::types::PlanApprovalAction::shared_plan_actions()
+    );
+
+    // Legacy "reject" is refused on a 3-action shared gate and keeps the gate pending.
+    let err = submit_plan_approval(
+        State(state.clone()),
+        Path((record.job_id, approval_id)),
+        Ok(Json(SubmitPlanApprovalRequest {
+            action: None,
+            mode: Some("reject".to_string()),
+            feedback: None,
+            step_comments: None,
+        })),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.status, StatusCode::NOT_FOUND);
+    assert_eq!(err.code, "unknown_plan_approval_mode");
+    assert_eq!(record.pending_plan_approvals.lock().await.len(), 1);
+
+    // "revise" succeeds and preserves feedback + step comments.
+    let _ = submit_plan_approval(
+        State(state.clone()),
+        Path((record.job_id, approval_id)),
+        Ok(Json(SubmitPlanApprovalRequest {
+            action: Some(rove_foundation::types::PlanApprovalAction::Revise),
+            mode: None,
+            feedback: Some("split step-a".to_string()),
+            step_comments: Some(vec![rove_foundation::types::PlanStepComment {
+                step_id: "step-a".to_string(),
+                comment: "clarify test scope".to_string(),
+            }]),
+        })),
+    )
+    .await
+    .expect("revise accepted");
+    let decision = rx.await.expect("revise decision delivered");
+    assert!(matches!(
+        decision,
+        PlanApprovalDecision::Revise(Some(ref fb))
+            if fb.feedback.as_deref() == Some("split step-a")
+                && fb.step_comments.len() == 1
+                && fb.step_comments[0].step_id == "step-a"
+    ));
+
+    // "end_discussion" via legacy mode string also works and preserves feedback.
+    let approval_id_2 = CallId::new();
+    let (tx2, rx2) = oneshot::channel();
+    record.pending_plan_approvals.lock().await.insert(
+        approval_id_2,
+        PendingPlanApproval {
+            request: PlanApprovalRequest {
+                approval_id: approval_id_2,
+                plan: rove_foundation::types::TaskPlan {
+                    goal: "shared plan".to_string(),
+                    steps: Vec::new(),
+                    current_step: 0,
+                },
+                offered_modes: vec![ApprovalPolicy::Ask, ApprovalPolicy::Auto],
+                actions: rove_foundation::types::PlanApprovalAction::shared_plan_actions(),
+            },
+            tx: tx2,
+        },
+    );
+    let _ = submit_plan_approval(
+        State(state),
+        Path((record.job_id, approval_id_2)),
+        Ok(Json(SubmitPlanApprovalRequest {
+            action: None,
+            mode: Some("end_discussion".to_string()),
+            feedback: Some("not ready yet".to_string()),
+            step_comments: None,
+        })),
+    )
+    .await
+    .expect("end_discussion accepted");
+    let decision2 = rx2.await.expect("end_discussion decision delivered");
+    assert!(matches!(
+        decision2,
+        PlanApprovalDecision::EndDiscussion(Some(ref fb))
+            if fb.feedback.as_deref() == Some("not ready yet") && fb.step_comments.is_empty()
+    ));
+}
+
+#[tokio::test]
+async fn job_providers_and_assemble_job_engine_mount_both_providers_for_product_sessions() {
+    let server = tempfile::TempDir::new().unwrap();
+    let workspace_root = server.path().join("product-workspace");
+    std::fs::create_dir_all(&workspace_root).unwrap();
+    let workspace = Workspace::detect(server.path()).unwrap();
+    let mut config = AppConfig {
+        data_root_override: Some(server.path().join("data")),
+        ..AppConfig::default()
+    };
+    config.rebase_to_workspace(&workspace.root);
+    let state = ApiState::new(workspace, config).unwrap();
+    let store = state.product_store().unwrap();
+    let product_workspace = store
+        .create_workspace(CreateProductWorkspaceRequest {
+            root: workspace_root.clone(),
+            kind: ProductWorkspaceKind::Folder,
+            display_name: Some("Plan providers".to_string()),
+            pinned: false,
+        })
+        .await
+        .unwrap();
+    let product_session = store
+        .create_session(CreateProductSessionRequest {
+            workspace_id: product_workspace.id.clone(),
+            title: Some("Provider check".to_string()),
+        })
+        .await
+        .unwrap();
+
+    let req = CreateJobRequest {
+        message: "/plan inspect".to_string(),
+        model: Some("fake".to_string()),
+        max_steps: None,
+        agent: None,
+        approval: None,
+        resume: None,
+        workspace: None,
+        provider: None,
+        product_session_id: Some(product_session.id.clone()),
+        start_in_plan_mode: true,
+    };
+
+    let (rebased_workspace, rebased_config) =
+        rebased_workspace_config(&state, Workspace::open_folder(&workspace_root).unwrap()).unwrap();
+    let (tx, _) = broadcast::channel(EVENT_BUFFER);
+    let (completion, _) = watch::channel(false);
+    let product_record = Arc::new(JobRecord {
+        ownership: state.inner._ownership.clone(),
+        session_id: SessionId::new(),
+        job_id: JobId::new(),
+        run_id: RunId::new(),
+        workspace: rebased_workspace,
+        config: rebased_config,
+        message: req.message.clone(),
+        start_in_plan_mode: req.start_in_plan_mode,
+        content_blocks: Vec::new(),
+        resumed_from_run_id: None,
+        resume_state: None,
+        product_session_id: Some(product_session.id.clone()),
+        product_store: Some(store),
+        attachment_storage: None,
+        product_model_config: None,
+        run_model_snapshot: None,
+        followup_control_id: None,
+        status: Mutex::new(RunStatus::Running),
+        events: Mutex::new(Vec::new()),
+        pending_approvals: Mutex::new(HashMap::new()),
+        pending_plan_approvals: Mutex::new(HashMap::new()),
+        pending_inputs: Mutex::new(HashMap::new()),
+        tx: tx.clone(),
+        handle: Mutex::new(None),
+        control: Mutex::new(None),
+        control_event_trace: Mutex::new(None),
+        control_event_trace_lock: Mutex::new(()),
+        control_lifecycle_lock: Mutex::new(()),
+        pending_product_events: Mutex::new(Vec::new()),
+        completion: completion.clone(),
+        cancel_token: CancellationToken::new(),
+        subagents: rove_tools::delegate::SubagentRegistry::default(),
+    });
+    let state_store = state_store_for_record(&product_record);
+
+    for policy in [
+        ApprovalPolicy::Ask,
+        ApprovalPolicy::Auto,
+        ApprovalPolicy::Never,
+    ] {
+        let providers = job_providers_for_record(&product_record, &state_store.index, policy);
+        assert!(
+            providers.approval_provider.is_some(),
+            "product session must mount ApiApprovalProvider under {policy:?}"
+        );
+        assert!(
+            providers.plan_approval_provider.is_some(),
+            "product session must mount ApiPlanApprovalProvider under {policy:?}"
+        );
+        assemble_job_engine(
+            &state,
+            &product_record.message,
+            &req,
+            Arc::clone(&product_record),
+            policy,
+        )
+        .await
+        .expect("assemble_job_engine succeeds for product session");
+    }
+
+    // Generic jobs without a product session only mount approval_provider under Ask
+    // and never mount plan_approval_provider.
+    let generic_dir = tempfile::TempDir::new().unwrap();
+    let (_state2, generic_record, generic_index) = test_job_record(&generic_dir).await;
+    for policy in [ApprovalPolicy::Auto, ApprovalPolicy::Never] {
+        let providers = job_providers_for_record(&generic_record, &generic_index, policy);
+        assert!(providers.approval_provider.is_none());
+        assert!(providers.plan_approval_provider.is_none());
+    }
+    let providers = job_providers_for_record(&generic_record, &generic_index, ApprovalPolicy::Ask);
+    assert!(providers.approval_provider.is_some());
+    assert!(providers.plan_approval_provider.is_none());
+}
+
+#[test]
+fn create_job_and_submit_plan_approval_requests_stay_backward_compatible() {
+    let legacy_job: CreateJobRequest = serde_json::from_str(r#"{"message":"hi"}"#).unwrap();
+    assert!(!legacy_job.start_in_plan_mode);
+
+    let plan_job: CreateJobRequest =
+        serde_json::from_str(r#"{"message":"hi","start_in_plan_mode":true}"#).unwrap();
+    assert!(plan_job.start_in_plan_mode);
+
+    let legacy_approve: SubmitPlanApprovalRequest =
+        serde_json::from_str(r#"{"mode":"auto"}"#).unwrap();
+    assert_eq!(legacy_approve.action, None);
+    assert_eq!(legacy_approve.mode.as_deref(), Some("auto"));
+
+    let revise: SubmitPlanApprovalRequest =
+        serde_json::from_str(r#"{"action":"revise","feedback":"tighten scope"}"#).unwrap();
+    assert_eq!(
+        revise.action,
+        Some(rove_foundation::types::PlanApprovalAction::Revise)
+    );
+    assert_eq!(revise.mode, None);
+    assert_eq!(revise.feedback.as_deref(), Some("tighten scope"));
 }
 
 #[tokio::test]

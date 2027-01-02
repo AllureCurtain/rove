@@ -1698,6 +1698,7 @@ async fn unfinished_run_resume_uses_the_exact_saved_agent_snapshot_after_sources
         user_message: "continue rollback".to_string(),
         content_blocks: Vec::new(),
         resume_state: Some(saved),
+        start_in_plan_mode: false,
     };
     let successor_events: Vec<_> = resumed_engine
         .resume_with_cancel(
@@ -2243,6 +2244,7 @@ async fn post_run_hook_observes_completed_run_context() {
         user_message: "finish".to_string(),
         content_blocks: Vec::new(),
         resume_state: None,
+        start_in_plan_mode: false,
     };
 
     let events = collect_events_with_request(&engine, req.clone()).await;
@@ -2278,6 +2280,7 @@ async fn post_run_hook_wait_is_cancelled_before_stream_closes() {
         user_message: "finish".to_string(),
         content_blocks: Vec::new(),
         resume_state: None,
+        start_in_plan_mode: false,
     };
     let cancel = CancellationToken::new();
     let mut stream = engine.run_with_cancel(req, None, cancel.clone());
@@ -2324,6 +2327,7 @@ async fn timed_out_post_run_hook_does_not_block_later_hooks() {
         user_message: "finish".to_string(),
         content_blocks: Vec::new(),
         resume_state: None,
+        start_in_plan_mode: false,
     };
 
     let events = tokio::time::timeout(
@@ -2360,6 +2364,7 @@ async fn panicking_post_run_hook_does_not_block_later_hooks() {
         user_message: "finish".to_string(),
         content_blocks: Vec::new(),
         resume_state: None,
+        start_in_plan_mode: false,
     };
 
     let events = tokio::time::timeout(
@@ -3438,6 +3443,7 @@ async fn resumed_run_includes_session_summary_in_prompt() {
         run_id: RunId::new(),
         user_message: "current task".to_string(),
         content_blocks: Vec::new(),
+        start_in_plan_mode: false,
         resume_state: Some(TaskState {
             schema_version: 1,
             session_id: SessionId::new(),
@@ -3503,6 +3509,7 @@ async fn engine_includes_session_memory_file_in_prompt() {
         user_message: "current task".to_string(),
         content_blocks: Vec::new(),
         resume_state: None,
+        start_in_plan_mode: false,
     };
 
     let events = collect_events_with_request(&engine, req).await;
@@ -3558,6 +3565,7 @@ async fn engine_honors_configured_session_memory_dir_for_read_and_write() {
         user_message: "current task".to_string(),
         content_blocks: Vec::new(),
         resume_state: None,
+        start_in_plan_mode: false,
     };
 
     let events = collect_events_with_request(&engine, req).await;
@@ -3602,6 +3610,7 @@ async fn engine_writes_final_output_to_session_memory_file() {
         user_message: "finish".to_string(),
         content_blocks: Vec::new(),
         resume_state: None,
+        start_in_plan_mode: false,
     };
 
     let events = collect_events_with_request(&engine, req).await;
@@ -3651,6 +3660,7 @@ async fn engine_writes_deterministic_session_summary_with_tool_activity() {
         user_message: "write a note".to_string(),
         content_blocks: Vec::new(),
         resume_state: None,
+        start_in_plan_mode: false,
     };
 
     let events = collect_events_with_request(&engine, req).await;
@@ -3688,6 +3698,7 @@ async fn engine_writes_deterministic_session_summary_with_tool_activity() {
         user_message: "continue".to_string(),
         content_blocks: Vec::new(),
         resume_state: None,
+        start_in_plan_mode: false,
     };
 
     let _ = collect_events_with_request(&resume_engine, resume_req).await;
@@ -3899,6 +3910,7 @@ async fn engine_writes_completed_plan_steps_to_session_summary() {
         user_message: "fix the docs".to_string(),
         content_blocks: Vec::new(),
         resume_state: None,
+        start_in_plan_mode: false,
     };
 
     let events = collect_events_with_request(&engine, req).await;
@@ -4029,6 +4041,7 @@ async fn planner_resumes_at_current_step() {
         run_id: RunId::new(),
         user_message: "fix the docs".to_string(),
         content_blocks: Vec::new(),
+        start_in_plan_mode: false,
         resume_state: Some(TaskState {
             schema_version: 1,
             session_id,
@@ -4096,6 +4109,7 @@ async fn planner_resume_checkpoint_does_not_repeat_completed_steps() {
         run_id: RunId::new(),
         user_message: "fix the docs".to_string(),
         content_blocks: Vec::new(),
+        start_in_plan_mode: false,
         resume_state: Some(TaskState {
             schema_version: 1,
             session_id,
@@ -4195,6 +4209,7 @@ async fn planner_resume_closes_unknown_in_flight_attempt_without_replay() {
         run_id: RunId::new(),
         user_message: "do not replay".to_string(),
         content_blocks: Vec::new(),
+        start_in_plan_mode: false,
         resume_state: Some(TaskState {
             schema_version: 1,
             session_id,
@@ -4278,6 +4293,7 @@ async fn planner_resume_applies_terminal_success_without_replaying_the_step() {
         run_id: RunId::new(),
         user_message: "resume terminal result".to_string(),
         content_blocks: Vec::new(),
+        start_in_plan_mode: false,
         resume_state: Some(TaskState {
             schema_version: 1,
             session_id,
@@ -4351,6 +4367,7 @@ async fn a_new_turn_continuing_a_session_starts_with_a_fresh_execution_budget() 
         run_id: RunId::new(),
         user_message: "start a follow-up turn".to_string(),
         content_blocks: Vec::new(),
+        start_in_plan_mode: false,
         resume_state: Some(TaskState {
             schema_version: 1,
             session_id: SessionId::new(),
@@ -4461,6 +4478,7 @@ async fn a_new_turn_plans_only_the_current_goal_but_executes_with_session_histor
         run_id: RunId::new(),
         user_message: "mark the README ready".to_string(),
         content_blocks: Vec::new(),
+        start_in_plan_mode: false,
         resume_state: Some(TaskState {
             schema_version: 1,
             session_id,
@@ -4536,6 +4554,7 @@ async fn resuming_the_same_run_restores_its_consumed_execution_budget() {
         run_id,
         user_message: "resume the same run".to_string(),
         content_blocks: Vec::new(),
+        start_in_plan_mode: false,
         resume_state: Some(TaskState {
             schema_version: 1,
             session_id,
@@ -5217,6 +5236,7 @@ async fn resumed_run_uses_persisted_replanned_task_state() {
         run_id: RunId::new(),
         user_message: "fix the docs".to_string(),
         content_blocks: Vec::new(),
+        start_in_plan_mode: false,
         resume_state: Some(TaskState {
             schema_version: 1,
             session_id,
@@ -5432,6 +5452,7 @@ async fn run_with_cancel_completes_cancelled_while_tool_is_waiting() {
         user_message: "wait".to_string(),
         content_blocks: Vec::new(),
         resume_state: None,
+        start_in_plan_mode: false,
     };
     let cancel = CancellationToken::new();
     let stream = engine.run_with_cancel(req, None, cancel.clone());
@@ -5506,6 +5527,7 @@ async fn planned_cancellation_closes_the_in_flight_step_record() {
         user_message: "wait".to_string(),
         content_blocks: Vec::new(),
         resume_state: None,
+        start_in_plan_mode: false,
     };
     let cancel = CancellationToken::new();
     let stream = engine.run_with_cancel(req, None, cancel.clone());
@@ -5599,6 +5621,7 @@ fn run_stream_exposes_request_ids_immediately() {
         user_message: "inspect ids".to_string(),
         content_blocks: Vec::new(),
         resume_state: None,
+        start_in_plan_mode: false,
     };
 
     let stream = engine.run(req.clone(), None);
@@ -5632,6 +5655,7 @@ async fn run_stream_cancel_completes_cancelled_while_tool_is_waiting() {
         user_message: "wait".to_string(),
         content_blocks: Vec::new(),
         resume_state: None,
+        start_in_plan_mode: false,
     };
     let mut stream = engine.run(req, None);
 
@@ -6085,6 +6109,7 @@ async fn a_compacted_session_resumes_with_the_summary_instead_of_its_history() {
             user_message: "SUCCESSOR_QUESTION_KAPPA".to_string(),
             content_blocks: Vec::new(),
             resume_state: Some(task_state),
+            start_in_plan_mode: false,
         },
         Some(successor.trace_writer.clone()),
     );
@@ -6748,6 +6773,7 @@ async fn planned_compaction_flushes_tool_notes_to_session_memory_before_summariz
             user_message: "run planned flush".to_string(),
             content_blocks: Vec::new(),
             resume_state: None,
+            start_in_plan_mode: false,
         },
     )
     .await;
@@ -7096,6 +7122,7 @@ async fn resumed_run_prefers_prompt_checkpoint_tail_and_summary() {
         user_message: "current task".to_string(),
         content_blocks: Vec::new(),
         resume_state: Some(resume_state),
+        start_in_plan_mode: false,
     };
 
     let events = collect_events_with_request(&engine, req).await;
@@ -7224,6 +7251,7 @@ async fn run_started_event_uses_request_ids() {
         user_message: "say hello".to_string(),
         content_blocks: Vec::new(),
         resume_state: None,
+        start_in_plan_mode: false,
     };
 
     let events = collect_events_with_request(&engine, req.clone()).await;
@@ -7651,6 +7679,7 @@ async fn cancelling_after_input_needed_drops_the_pending_responder() {
         user_message: "wait for input".to_string(),
         content_blocks: Vec::new(),
         resume_state: None,
+        start_in_plan_mode: false,
     };
     let cancel = CancellationToken::new();
     let stream = engine.run_with_cancel(req, None, cancel.clone());
@@ -7851,6 +7880,7 @@ async fn exhausted_resumed_wall_time_blocks_direct_and_planned_dispatch() {
             run_id: RunId::new(),
             user_message: "answer".to_string(),
             content_blocks: vec![],
+            start_in_plan_mode: false,
             resume_state: Some(TaskState {
                 schema_version: 1,
                 session_id,
@@ -8018,6 +8048,7 @@ async fn a_resumed_run_recovers_its_history_from_the_trace_when_the_snapshot_is_
             user_message: "ORIGINAL_QUESTION_ALPHA".to_string(),
             content_blocks: Vec::new(),
             resume_state: None,
+            start_in_plan_mode: false,
         },
         Some(original.trace_writer.clone()),
     );
@@ -8066,6 +8097,7 @@ async fn a_resumed_run_recovers_its_history_from_the_trace_when_the_snapshot_is_
             user_message: "SUCCESSOR_QUESTION_GAMMA".to_string(),
             content_blocks: Vec::new(),
             resume_state: Some(empty_snapshot),
+            start_in_plan_mode: false,
         },
         Some(successor.trace_writer.clone()),
     );
@@ -8507,6 +8539,7 @@ async fn engine_resume_reprojects_canonical_openai_history_for_anthropic() {
         user_message: "continue".to_string(),
         content_blocks: Vec::new(),
         resume_state: Some(resume_state),
+        start_in_plan_mode: false,
     };
 
     let events = collect_events_with_request(&engine, request).await;
@@ -8644,6 +8677,7 @@ async fn engine_resume_projects_only_the_bounded_canonical_suffix_after_compacti
         user_message: "continue".to_string(),
         content_blocks: Vec::new(),
         resume_state: Some(resume_state),
+        start_in_plan_mode: false,
     };
 
     let events = collect_events_with_request(&engine, request).await;
@@ -8867,7 +8901,7 @@ async fn plan_gate_approves_with_mode_and_runs_plan() {
         "step 1 done".to_string(),
     ])
     .with_plan_approval_provider(Arc::new(TestPlanApprovalProvider {
-        decision: rove_foundation::types::PlanApprovalDecision::Approve(ApprovalPolicy::Auto),
+        decision: rove_foundation::types::PlanApprovalDecision::Approve(ApprovalPolicy::Auto, None),
         seen: seen.clone(),
     }));
 

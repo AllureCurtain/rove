@@ -217,6 +217,7 @@ pub(crate) struct ToolTurnContext<'a> {
     /// Live child cancel handles for this run's `task` calls, shared with the
     /// embedding so a per-subagent stop can reach exactly one subagent.
     pub subagents: SubagentRegistry,
+    pub plan_mode: Option<Arc<rove_tools::plan_mode::PlanModeRuntime>>,
 }
 
 struct TimedInputProvider {
@@ -434,6 +435,9 @@ impl<'a> ToolTurnContext<'a> {
         }
         tool_context = tool_context.with_extension(self.file_reads.clone());
         tool_context = tool_context.with_extension(Arc::new(self.memory_visibility.clone()));
+        if let Some(plan_mode) = &self.plan_mode {
+            tool_context = tool_context.with_extension(Arc::clone(plan_mode));
+        }
         if let Some(spawner) = self.build_subrun_spawner(call.call_id, subagent_events) {
             let spawner: Arc<dyn SubRunSpawn> = Arc::new(spawner);
             tool_context = tool_context.with_extension(Arc::new(spawner));
@@ -527,6 +531,7 @@ impl<'a> ToolTurnContext<'a> {
                 self.deadline_cancel.clone(),
                 self.subagents.clone(),
                 self.memory_visibility.clone(),
+                self.plan_mode.clone(),
             )
             .with_agent_profile(self.agent_profile.clone()),
         )
@@ -555,8 +560,25 @@ impl<'a> ToolTurnContext<'a> {
         call: &ToolCallAction,
         decision: ApprovalDecision,
     ) -> Result<(), ToolError> {
-        self.check_agent_capability(&call.name)?;
         let descriptor = self.registry.descriptor(&call.name)?;
+        if let Some(plan_mode) = self.plan_mode.as_ref()
+            && plan_mode.is_active()
+        {
+            if plan_mode.is_submitted() && !rove_tools::plan_mode::is_plan_mode_tool(&call.name) {
+                return Err(ToolError::PermissionDenied {
+                    reason: "Tool skipped: draft plan has been submitted and is awaiting user review; retry after plan approval.".to_string(),
+                });
+            }
+            if !rove_tools::plan_mode::is_tool_allowed_in_plan_mode(&descriptor) {
+                return Err(ToolError::PermissionDenied {
+                    reason: format!(
+                        "Plan mode forbids mutating or disallowed tool '{}'; use read-only research tools or hosted planning tools until the plan is approved.",
+                        call.name
+                    ),
+                });
+            }
+        }
+        self.check_agent_capability(&call.name)?;
         rove_tools::executor::validate_args(&descriptor.parameters, &call.args)?;
         rove_foundation::boundary::check_tool_allowed(
             &descriptor,
@@ -1293,6 +1315,7 @@ mod tests {
             retry_policy: crate::engine::recovery::ProviderRetryPolicy::default(),
             deadline_cancel: CancellationToken::new(),
             subagents: SubagentRegistry::default(),
+            plan_mode: None,
         }
     }
 
@@ -1584,6 +1607,7 @@ mod tests {
             retry_policy: crate::engine::recovery::ProviderRetryPolicy::default(),
             deadline_cancel: CancellationToken::new(),
             subagents: SubagentRegistry::default(),
+            plan_mode: None,
         };
 
         assert!(base.can_run_parallel_batch(&calls));
@@ -1638,6 +1662,7 @@ mod tests {
             retry_policy: crate::engine::recovery::ProviderRetryPolicy::default(),
             deadline_cancel: CancellationToken::new(),
             subagents: SubagentRegistry::default(),
+            plan_mode: None,
         };
         let events = run_tool_turn(ctx, ToolAction::Call(ToolCallAction {
             call_id: CallId::new(), tool_use_id: None, name: "write_file".to_string(),
@@ -1689,6 +1714,7 @@ mod tests {
             retry_policy: crate::engine::recovery::ProviderRetryPolicy::default(),
             deadline_cancel: CancellationToken::new(),
             subagents: SubagentRegistry::default(),
+            plan_mode: None,
         };
         let action = ToolAction::Call(ToolCallAction {
             call_id: CallId::new(),
@@ -1748,6 +1774,7 @@ mod tests {
             retry_policy: crate::engine::recovery::ProviderRetryPolicy::default(),
             deadline_cancel: CancellationToken::new(),
             subagents: SubagentRegistry::default(),
+            plan_mode: None,
         };
         let items = run_tool_turn(
             ctx,

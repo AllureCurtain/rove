@@ -19,7 +19,7 @@ extern "C" {
     fn back_to_catalog();
     fn is_composing() -> bool;
     fn send_message(content: &str);
-    fn submit_action(job: &str, route: &str, id: &str, accept: bool);
+    fn submit_action(job: &str, route: &str, id: &str, action: &str, mode: &str, feedback: &str);
     fn load_older(before: &str);
     fn show_rows(data: &str, start: usize);
     fn show_chat(
@@ -30,12 +30,23 @@ extern "C" {
         older: bool,
         send: bool,
         accept: &str,
+        revise: bool,
+        end_discussion: bool,
+        reject: bool,
         busy: bool,
     );
 }
 
-const ACTIONS: [&str; 7] = [
-    "back", "older", "latest", "reject", "accept", "stop", "send",
+const ACTIONS: [&str; 9] = [
+    "back",
+    "older",
+    "latest",
+    "reject",
+    "end-discussion",
+    "revise",
+    "accept",
+    "stop",
+    "send",
 ];
 
 pub struct Chat {
@@ -128,23 +139,38 @@ impl Chat {
         send_message(draft.trim());
     }
 
-    fn act(&mut self, action: &str, id: &str) -> Option<()> {
+    fn act(&mut self, action: &str, id: &str, mode: Option<&str>) -> Option<()> {
         if !self.connected || self.decision.is_some() {
             return None;
         }
         let turn = self.history.live()?;
-        let route = if action == "stop" {
-            "cancel"
+        let (route, action_name, chosen_mode) = if action == "stop" {
+            ("cancel", "cancel", "")
         } else {
             let gate = self.history.gate.as_ref()?;
-            if id != gate.id || (action == "accept" && gate.accept.is_none()) {
+            if id != gate.id {
                 return None;
             }
-            gate.route
+            match action {
+                "accept" => {
+                    let _ = gate.accept?;
+                    let chosen = mode.or(gate.accept_mode).unwrap_or("");
+                    if gate.route == "plan-approvals"
+                        && !gate.offered_modes.iter().any(|item| item.mode == chosen)
+                    {
+                        return None;
+                    }
+                    (gate.route, "approve", chosen)
+                }
+                "revise" if gate.revise => (gate.route, "revise", ""),
+                "end-discussion" if gate.end_discussion => (gate.route, "end_discussion", ""),
+                "reject" if gate.reject => (gate.route, "reject", ""),
+                _ => return None,
+            }
         };
         self.decision = Some(id.into());
         self.message = "正在核对执行结果…";
-        submit_action(&turn.job, route, id, action == "accept");
+        submit_action(&turn.job, route, id, action_name, chosen_mode, "");
         Some(())
     }
 
@@ -198,7 +224,9 @@ impl Chat {
             }
             "send" => self.send(cx),
             "back" if self.sending.is_none() => back_to_catalog(),
-            "accept" | "reject" | "stop" => self.act(action, data)?,
+            "accept" | "revise" | "end-discussion" | "reject" | "stop" => {
+                self.act(action, data, None)?
+            }
             "action-pending" => {
                 self.older_pending = false;
                 if self.decision.as_deref() != Some(data) {
@@ -310,7 +338,7 @@ impl Chat {
             .history
             .gate
             .as_ref()
-            .filter(|_| matches!(action, "accept" | "reject"))
+            .filter(|_| matches!(action, "accept" | "revise" | "end-discussion" | "reject"))
             .map(|gate| gate.id.clone())
             .unwrap_or_default();
         Button::new(action)
@@ -382,6 +410,9 @@ impl Render for Chat {
             older,
             send,
             gate.and_then(|g| g.accept).unwrap_or_default(),
+            gate.is_some_and(|g| g.revise),
+            gate.is_some_and(|g| g.end_discussion),
+            gate.is_some_and(|g| g.reject),
             self.sending.is_some(),
         );
         let view = cx.entity();
@@ -453,9 +484,16 @@ impl Render for Chat {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .gap_3()
                                 .justify_end()
-                                .child(self.button("reject", "拒绝", cx))
+                                .when(gate.reject, |d| d.child(self.button("reject", "拒绝", cx)))
+                                .when(gate.end_discussion, |d| {
+                                    d.child(self.button("end-discussion", "结束讨论", cx))
+                                })
+                                .when(gate.revise, |d| {
+                                    d.child(self.button("revise", "修改计划", cx))
+                                })
                                 .when_some(gate.accept, |d, title| {
                                     d.child(self.button("accept", title, cx).primary())
                                 }),

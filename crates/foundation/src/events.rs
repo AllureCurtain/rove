@@ -6,13 +6,13 @@ use crate::agents_leaves::ProcedureReference;
 use crate::agents_leaves::{AgentDiagnostic, AgentProfileIdentity};
 use crate::execution::{
     ExecutionBudgetSnapshot, ExecutionDegradation, ExecutionPhase, ExecutionPolicy,
-    FinalizationRecord, PlanDecisionRecord, PlanIdentity, PlanRevision, ProcedureApplication,
-    ProcedureDeviation, StepAttempt, StepRecord,
+    FinalizationRecord, PlanDecisionRecord, PlanIdentity, PlanRevision, PlanSessionState,
+    ProcedureApplication, ProcedureDeviation, StepAttempt, StepRecord,
 };
 use crate::prompt_metadata::PromptBuildMetadata;
 use crate::types::{
-    ApprovalPolicy, JobId, PlanApprovalFeedback, PlanStep, PromptCompactionState, RunId, SessionId,
-    TaskPlan, TerminationReason, UserInputOption,
+    ApprovalPolicy, JobId, PlanApprovalAction, PlanApprovalFeedback, PlanStep,
+    PromptCompactionState, RunId, SessionId, TaskPlan, TerminationReason, UserInputOption,
 };
 use rove_core::{CallId, ToolArtifactRef, ToolError, ToolExecutionMetadata, ToolResult};
 use rove_models::{AssistantTurn, ToolCallRef, Usage};
@@ -319,6 +319,8 @@ pub enum StreamEvent {
         identity: PlanIdentity,
         #[schema(value_type = Vec<String>)]
         offered_modes: Vec<ApprovalPolicy>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        actions: Vec<PlanApprovalAction>,
     },
 
     /// The interface answered a `PlanApprovalNeeded`. Recorded so the trace
@@ -327,6 +329,8 @@ pub enum StreamEvent {
     PlanApprovalResolved {
         #[schema(value_type = String, format = "ulid")]
         approval_id: CallId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<PlanApprovalAction>,
         /// The approval mode the run continues under, or `null` on reject.
         #[schema(value_type = Option<String>)]
         approved_policy: Option<ApprovalPolicy>,
@@ -338,6 +342,9 @@ pub enum StreamEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         feedback: Option<Box<PlanApprovalFeedback>>,
     },
+
+    /// Durable snapshot of shared-loop Plan Mode state transitions.
+    PlanModeUpdated { state: Box<PlanSessionState> },
 
     /// A plan has been drafted for this run.
     PlanCreated {
@@ -619,6 +626,7 @@ pub const STREAM_EVENT_KINDS: &[(&str, u32)] = &[
     ("input_needed", 1),
     ("plan_approval_needed", 1),
     ("plan_approval_resolved", 1),
+    ("plan_mode_updated", 5),
     ("plan_created", 1),
     ("plan_step_started", 1),
     ("step_result", 1),
@@ -646,7 +654,7 @@ pub const STREAM_EVENT_KINDS: &[(&str, u32)] = &[
 ];
 
 /// Newest canonical-event client contract version this runtime defines.
-pub const STREAM_EVENT_CONTRACT_VERSION: u32 = 4;
+pub const STREAM_EVENT_CONTRACT_VERSION: u32 = 5;
 
 impl StreamEvent {
     /// Return the durable/public projection for a hard read-only Review run.
@@ -854,23 +862,40 @@ impl StreamEvent {
                 plan,
                 identity,
                 offered_modes,
+                actions,
             } => Self::PlanApprovalNeeded {
                 approval_id: *approval_id,
                 plan: redact_task_plan(plan),
                 identity: identity.clone(),
                 offered_modes: offered_modes.clone(),
+                actions: actions.clone(),
             },
             Self::PlanApprovalResolved {
                 approval_id,
+                action,
                 approved_policy,
                 ..
             } => Self::PlanApprovalResolved {
                 approval_id: *approval_id,
+                action: *action,
                 approved_policy: *approved_policy,
                 // Reviewer feedback is user-authored text, so a review-persisted
                 // copy drops it the same way `user_message` and input prompts are
                 // redacted — the decision itself is still recorded.
                 feedback: None,
+            },
+            Self::PlanModeUpdated { state } => Self::PlanModeUpdated {
+                state: Box::new(PlanSessionState {
+                    active: state.active,
+                    submitted: state.submitted,
+                    pending_approval_id: state.pending_approval_id,
+                    previous_approval_policy: state.previous_approval_policy,
+                    approved_policy: state.approved_policy,
+                    plan_identity: state.plan_identity.clone(),
+                    draft: None,
+                    approved_plan: None,
+                    approval_feedback: None,
+                }),
             },
             Self::PlanCreated {
                 plan,
@@ -1030,6 +1055,7 @@ impl StreamEvent {
             Self::InputNeeded { .. } => "input_needed",
             Self::PlanApprovalNeeded { .. } => "plan_approval_needed",
             Self::PlanApprovalResolved { .. } => "plan_approval_resolved",
+            Self::PlanModeUpdated { .. } => "plan_mode_updated",
             Self::PlanCreated { .. } => "plan_created",
             Self::PlanStepStarted { .. } => "plan_step_started",
             Self::StepResult { .. } => "step_result",
@@ -1372,5 +1398,150 @@ mod tests {
         assert!(!persisted.contains(secret));
         assert!(persisted.contains("review tool output omitted"));
         assert!(persisted.contains("\"type\":\"subagent_event\""));
+    }
+
+    #[test]
+    fn plan_mode_updated_and_approval_actions_round_trip_and_redact() {
+        use crate::execution::{PlanIdentity, PlanSessionState};
+        use crate::types::{ApprovalPolicy, PlanApprovalAction, PlanApprovalFeedback};
+
+        let approval_id = CallId::new();
+        let secret_goal = "SECRET_DRAFT_GOAL";
+        let secret_feedback = "SECRET_REVIEW_FEEDBACK";
+        let plan = TaskPlan {
+            goal: secret_goal.to_string(),
+            steps: vec![PlanStep {
+                id: "1".to_string(),
+                title: "step one".to_string(),
+                done: false,
+            }],
+            current_step: 0,
+        };
+        let identity = PlanIdentity::fresh();
+
+        let needed = StreamEvent::PlanApprovalNeeded {
+            approval_id,
+            plan: plan.clone(),
+            identity: identity.clone(),
+            offered_modes: vec![ApprovalPolicy::Ask, ApprovalPolicy::Auto],
+            actions: PlanApprovalAction::shared_plan_actions(),
+        };
+        let needed_wire = serde_json::to_value(&needed).unwrap();
+        assert_eq!(
+            needed_wire["actions"],
+            serde_json::json!(["approve", "revise", "end_discussion"])
+        );
+        let decoded_needed: StreamEvent = serde_json::from_value(needed_wire).unwrap();
+        assert!(matches!(
+            decoded_needed,
+            StreamEvent::PlanApprovalNeeded { actions, .. }
+                if actions == PlanApprovalAction::shared_plan_actions()
+        ));
+        let redacted_needed = needed.redacted_for_review_persistence();
+        assert!(matches!(
+            redacted_needed,
+            StreamEvent::PlanApprovalNeeded { actions, .. }
+                if actions == PlanApprovalAction::shared_plan_actions()
+        ));
+
+        let resolved = StreamEvent::PlanApprovalResolved {
+            approval_id,
+            action: Some(PlanApprovalAction::Revise),
+            approved_policy: None,
+            feedback: Some(Box::new(PlanApprovalFeedback {
+                feedback: Some(secret_feedback.to_string()),
+                step_comments: Vec::new(),
+            })),
+        };
+        let resolved_wire = serde_json::to_value(&resolved).unwrap();
+        assert_eq!(resolved_wire["action"], "revise");
+        let decoded_resolved: StreamEvent = serde_json::from_value(resolved_wire).unwrap();
+        assert!(matches!(
+            decoded_resolved,
+            StreamEvent::PlanApprovalResolved {
+                action: Some(PlanApprovalAction::Revise),
+                ..
+            }
+        ));
+        let redacted_resolved = resolved.redacted_for_review_persistence();
+        assert!(matches!(
+            redacted_resolved,
+            StreamEvent::PlanApprovalResolved {
+                action: Some(PlanApprovalAction::Revise),
+                feedback: None,
+                ..
+            }
+        ));
+
+        let legacy_needed: StreamEvent = serde_json::from_value(serde_json::json!({
+            "type": "plan_approval_needed",
+            "approval_id": approval_id,
+            "plan": {"goal": "legacy", "steps": [], "current_step": 0},
+            "offered_modes": ["ask"]
+        }))
+        .unwrap();
+        assert!(matches!(
+            legacy_needed,
+            StreamEvent::PlanApprovalNeeded { actions, .. } if actions.is_empty()
+        ));
+
+        let legacy_resolved: StreamEvent = serde_json::from_value(serde_json::json!({
+            "type": "plan_approval_resolved",
+            "approval_id": approval_id,
+            "approved_policy": "auto"
+        }))
+        .unwrap();
+        assert!(matches!(
+            legacy_resolved,
+            StreamEvent::PlanApprovalResolved {
+                action: None,
+                approved_policy: Some(ApprovalPolicy::Auto),
+                ..
+            }
+        ));
+
+        let mode_updated = StreamEvent::PlanModeUpdated {
+            state: Box::new(PlanSessionState {
+                active: true,
+                submitted: true,
+                pending_approval_id: Some(approval_id),
+                previous_approval_policy: Some(ApprovalPolicy::Ask),
+                approved_policy: Some(ApprovalPolicy::Auto),
+                plan_identity: Some(identity.clone()),
+                draft: Some(plan.clone()),
+                approved_plan: Some(plan),
+                approval_feedback: Some(PlanApprovalFeedback {
+                    feedback: Some(secret_feedback.to_string()),
+                    step_comments: Vec::new(),
+                }),
+            }),
+        };
+        assert_eq!(mode_updated.event_name(), "plan_mode_updated");
+        let mode_wire = serde_json::to_value(&mode_updated).unwrap();
+        assert_eq!(mode_wire["type"], "plan_mode_updated");
+        let decoded_mode: StreamEvent = serde_json::from_value(mode_wire).unwrap();
+        assert!(matches!(
+            decoded_mode,
+            StreamEvent::PlanModeUpdated { state }
+                if state.active && state.submitted && state.draft.is_some()
+        ));
+
+        let redacted_mode = mode_updated.redacted_for_review_persistence();
+        let redacted_json = serde_json::to_string(&redacted_mode).unwrap();
+        assert!(!redacted_json.contains(secret_goal));
+        assert!(!redacted_json.contains(secret_feedback));
+        assert!(matches!(
+            redacted_mode,
+            StreamEvent::PlanModeUpdated { state }
+                if state.active
+                    && state.submitted
+                    && state.pending_approval_id == Some(approval_id)
+                    && state.previous_approval_policy == Some(ApprovalPolicy::Ask)
+                    && state.approved_policy == Some(ApprovalPolicy::Auto)
+                    && state.plan_identity == Some(identity)
+                    && state.draft.is_none()
+                    && state.approved_plan.is_none()
+                    && state.approval_feedback.is_none()
+        ));
     }
 }

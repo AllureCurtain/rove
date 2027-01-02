@@ -13,6 +13,7 @@ use crate::tui::state::{MAX_COMPOSER_BYTES, MAX_TOOL_DETAIL_TEXT_BYTES};
 const MAX_MODAL_WIDTH: u16 = 88;
 const MAX_APPROVAL_HEIGHT: u16 = 16;
 const MAX_INPUT_HEIGHT: u16 = 14;
+const MAX_PLAN_APPROVAL_HEIGHT: u16 = 22;
 const NORMAL_MIN_WIDTH: u16 = 28;
 const NORMAL_MIN_HEIGHT: u16 = 8;
 
@@ -46,6 +47,8 @@ pub(crate) fn render_modal(
             args,
             reason,
             supports_rules,
+            feedback_mode,
+            feedback_draft,
             ..
         } => render_approval(
             frame,
@@ -59,12 +62,30 @@ pub(crate) fn render_modal(
             } else {
                 reason.clone()
             },
+            *feedback_mode,
+            feedback_draft,
             interaction_key_mode,
             approval_confirmation,
         ),
         InteractionModalView::Input { prompt, draft, .. } => {
             render_input(frame, area, prompt, draft, interaction_key_mode);
         }
+        InteractionModalView::PlanApproval {
+            plan,
+            offered_modes,
+            actions,
+            feedback_draft,
+            editing_feedback,
+            ..
+        } => render_plan_approval(
+            frame,
+            area,
+            plan,
+            offered_modes,
+            actions,
+            feedback_draft,
+            *editing_feedback,
+        ),
     }
 }
 
@@ -78,6 +99,7 @@ pub(crate) fn modal_area(viewport: Rect, modal: &InteractionModalView) -> Rect {
     let max_height = match modal {
         InteractionModalView::Approval { .. } => MAX_APPROVAL_HEIGHT,
         InteractionModalView::Input { .. } => MAX_INPUT_HEIGHT,
+        InteractionModalView::PlanApproval { .. } => MAX_PLAN_APPROVAL_HEIGHT,
     };
     let width = viewport
         .width
@@ -97,12 +119,15 @@ pub(crate) fn modal_area(viewport: Rect, modal: &InteractionModalView) -> Rect {
     Rect::new(x, y, width, height)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_approval(
     frame: &mut Frame<'_>,
     area: Rect,
     name: &str,
     args: &serde_json::Value,
     reason: &str,
+    feedback_mode: bool,
+    feedback_draft: &str,
     interaction_key_mode: InteractionKeyMode,
     approval_confirmation: bool,
 ) {
@@ -128,7 +153,7 @@ fn render_approval(
         .min(after_tool.height.saturating_sub(1))
         .max(1);
     let reason_area = take_top(after_tool, reason_height);
-    let arguments_area = trim_top(after_tool, reason_height);
+    let remaining_area = trim_top(after_tool, reason_height);
 
     frame.render_widget(
         Paragraph::new(labeled_text("Tool", &safe_name, accent)).wrap(Wrap { trim: false }),
@@ -139,13 +164,28 @@ fn render_approval(
         reason_area,
     );
 
+    if feedback_mode && remaining_area.height >= 2 {
+        let note_label = take_top(remaining_area, 1);
+        let note_draft = trim_top(remaining_area, 1);
+        frame.render_widget(
+            Paragraph::new(Span::styled("Rejection note", accent)),
+            note_label,
+        );
+        frame.render_widget(draft_paragraph(feedback_draft, note_draft), note_draft);
+    } else {
+        frame.render_widget(
+            Paragraph::new(labeled_text("Arguments", &safe_arguments, accent))
+                .wrap(Wrap { trim: false }),
+            remaining_area,
+        );
+    }
     frame.render_widget(
-        Paragraph::new(labeled_text("Arguments", &safe_arguments, accent))
-            .wrap(Wrap { trim: false }),
-        arguments_area,
-    );
-    frame.render_widget(
-        approval_actions(actions.width, interaction_key_mode, approval_confirmation),
+        approval_actions(
+            actions.width,
+            interaction_key_mode,
+            approval_confirmation,
+            feedback_mode,
+        ),
         actions,
     );
 }
@@ -196,28 +236,54 @@ fn render_compact(
 ) {
     match modal {
         InteractionModalView::Approval {
-            name, args, reason, ..
+            name,
+            args,
+            reason,
+            feedback_mode,
+            feedback_draft,
+            ..
         } => render_compact_approval(
             frame,
             area,
             name,
             args,
             reason,
+            *feedback_mode,
+            feedback_draft,
             interaction_key_mode,
             approval_confirmation,
         ),
         InteractionModalView::Input { prompt, draft, .. } => {
             render_compact_input(frame, area, prompt, draft, interaction_key_mode);
         }
+        InteractionModalView::PlanApproval {
+            plan,
+            offered_modes,
+            actions,
+            feedback_draft,
+            editing_feedback,
+            ..
+        } => render_compact_plan_approval(
+            frame,
+            area,
+            plan,
+            offered_modes,
+            actions,
+            feedback_draft,
+            *editing_feedback,
+        ),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_compact_approval(
     frame: &mut Frame<'_>,
     area: Rect,
     name: &str,
     args: &serde_json::Value,
     reason: &str,
+    feedback_mode: bool,
+    feedback_draft: &str,
     interaction_key_mode: InteractionKeyMode,
     approval_confirmation: bool,
 ) {
@@ -229,7 +295,16 @@ fn render_compact_approval(
         .fg(Color::Yellow)
         .add_modifier(Modifier::BOLD);
 
-    if body.height >= 3 {
+    if feedback_mode && body.height >= 2 {
+        frame.render_widget(
+            compact_line("Reject", &safe_name, accent),
+            take_top(body, 1),
+        );
+        frame.render_widget(
+            draft_paragraph(feedback_draft, trim_top(body, 1)),
+            trim_top(body, 1),
+        );
+    } else if body.height >= 3 {
         frame.render_widget(
             compact_line("Approval", &safe_name, accent),
             take_top(body, 1),
@@ -255,7 +330,12 @@ fn render_compact_approval(
     }
 
     frame.render_widget(
-        approval_actions(actions.width, interaction_key_mode, approval_confirmation),
+        approval_actions(
+            actions.width,
+            interaction_key_mode,
+            approval_confirmation,
+            feedback_mode,
+        ),
         actions,
     );
 }
@@ -350,10 +430,19 @@ fn approval_actions(
     width: u16,
     interaction_key_mode: InteractionKeyMode,
     approval_confirmation: bool,
+    feedback_mode: bool,
 ) -> Paragraph<'static> {
     let text = match interaction_key_mode {
         InteractionKeyMode::Direct => {
-            if width >= 46 {
+            if feedback_mode {
+                if width >= 36 {
+                    "[Enter] Reject with note   [Esc] Back"
+                } else {
+                    "Enter reject | Esc back"
+                }
+            } else if width >= 62 {
+                "[Y] Approve once   [R] Reject note   [N / Esc] Reject once"
+            } else if width >= 46 {
                 "[Y] Approve once   [N / Esc] Reject once"
             } else if width >= 24 {
                 "Y approve | N/Esc reject"
@@ -366,7 +455,9 @@ fn approval_actions(
             }
         }
         InteractionKeyMode::ConfirmWithFunctionKey => {
-            if approval_confirmation {
+            if feedback_mode {
+                "[F8] Reject with note   [Esc] Back"
+            } else if approval_confirmation {
                 "[F8] Confirm approve   [N / Esc] Reject"
             } else if width >= 24 {
                 "Y select | F8 confirm | N/Esc reject"
@@ -379,6 +470,168 @@ fn approval_actions(
     Paragraph::new(text).style(
         Style::default()
             .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+    )
+}
+
+fn render_plan_approval(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    plan: &rove_foundation::types::TaskPlan,
+    offered_modes: &[rove_foundation::types::ApprovalPolicy],
+    actions_list: &[rove_foundation::types::PlanApprovalAction],
+    feedback_draft: &str,
+    editing_feedback: bool,
+) {
+    let accent = Style::default()
+        .fg(Color::Magenta)
+        .add_modifier(Modifier::BOLD);
+    let block = modal_block(" Plan review ", accent);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let (body, actions) = split_actions(inner);
+    let safe_goal = sanitize_tool_text(&plan.goal, MAX_TOOL_DETAIL_TEXT_BYTES);
+    let goal_height = wrapped_height(&labeled_text("Goal", &safe_goal, accent), body.width)
+        .min(2)
+        .min(body.height.saturating_sub(2))
+        .max(1);
+    let goal_area = take_top(body, goal_height);
+    let after_goal = trim_top(body, goal_height);
+    frame.render_widget(
+        Paragraph::new(labeled_text("Goal", &safe_goal, accent)).wrap(Wrap { trim: false }),
+        goal_area,
+    );
+
+    let note_height = if editing_feedback || !feedback_draft.is_empty() {
+        3.min(after_goal.height.saturating_sub(1))
+    } else {
+        1.min(after_goal.height)
+    };
+    let steps_height = after_goal.height.saturating_sub(note_height);
+    let steps_area = take_top(after_goal, steps_height);
+    let note_area = trim_top(after_goal, steps_height);
+
+    let steps_lines = if plan.steps.is_empty() {
+        "(no steps)".to_string()
+    } else {
+        plan.steps
+            .iter()
+            .enumerate()
+            .map(|(index, step)| {
+                let title = sanitize_tool_text(&step.title, MAX_TOOL_DETAIL_TEXT_BYTES);
+                format!("{}. {}", index + 1, title)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    frame.render_widget(
+        Paragraph::new(labeled_text("Steps", &steps_lines, accent)).wrap(Wrap { trim: false }),
+        steps_area,
+    );
+
+    if note_area.height > 0 {
+        if editing_feedback {
+            let label = take_top(note_area, 1);
+            let draft_area = trim_top(note_area, 1);
+            frame.render_widget(
+                Paragraph::new(Span::styled("Note (editing)", accent)),
+                label,
+            );
+            if draft_area.height > 0 {
+                frame.render_widget(draft_paragraph(feedback_draft, draft_area), draft_area);
+            }
+        } else {
+            let note_text = if feedback_draft.trim().is_empty() {
+                "(optional note - press F to edit)".to_string()
+            } else {
+                sanitize_display_text(feedback_draft, MAX_COMPOSER_BYTES)
+            };
+            frame.render_widget(
+                Paragraph::new(labeled_text("Note", &note_text, accent)).wrap(Wrap { trim: false }),
+                note_area,
+            );
+        }
+    }
+
+    frame.render_widget(
+        plan_approval_actions_bar(offered_modes, actions_list, editing_feedback),
+        actions,
+    );
+}
+
+fn render_compact_plan_approval(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    plan: &rove_foundation::types::TaskPlan,
+    offered_modes: &[rove_foundation::types::ApprovalPolicy],
+    actions_list: &[rove_foundation::types::PlanApprovalAction],
+    feedback_draft: &str,
+    editing_feedback: bool,
+) {
+    let accent = Style::default()
+        .fg(Color::Magenta)
+        .add_modifier(Modifier::BOLD);
+    let (body, actions) = split_actions(area);
+    let safe_goal = sanitize_tool_text(&plan.goal, MAX_TOOL_DETAIL_TEXT_BYTES);
+    if editing_feedback && body.height >= 2 {
+        frame.render_widget(compact_line("Plan", &safe_goal, accent), take_top(body, 1));
+        frame.render_widget(
+            draft_paragraph(feedback_draft, trim_top(body, 1)),
+            trim_top(body, 1),
+        );
+    } else if body.height > 0 {
+        frame.render_widget(
+            Paragraph::new(format!("Plan ({} steps): {safe_goal}", plan.steps.len()))
+                .wrap(Wrap { trim: false }),
+            body,
+        );
+    }
+    frame.render_widget(
+        plan_approval_actions_bar(offered_modes, actions_list, editing_feedback),
+        actions,
+    );
+}
+
+fn plan_approval_actions_bar(
+    offered_modes: &[rove_foundation::types::ApprovalPolicy],
+    actions: &[rove_foundation::types::PlanApprovalAction],
+    editing_feedback: bool,
+) -> Paragraph<'static> {
+    use rove_foundation::types::{ApprovalPolicy, PlanApprovalAction};
+
+    let text = if editing_feedback {
+        "[Enter / Tab / Esc] Done editing note".to_string()
+    } else {
+        let mut parts = Vec::new();
+        if actions.contains(&PlanApprovalAction::Approve) {
+            for (index, mode) in offered_modes.iter().enumerate() {
+                let label = match mode {
+                    ApprovalPolicy::Ask => "ask",
+                    ApprovalPolicy::Auto => "auto",
+                    ApprovalPolicy::Never => "never",
+                };
+                if index == 0 {
+                    parts.push(format!("[1/A] Approve ({label})"));
+                } else {
+                    parts.push(format!("[{}] Approve ({label})", index + 1));
+                }
+            }
+        }
+        if actions.contains(&PlanApprovalAction::Revise) {
+            parts.push("[R/V] Revise".to_string());
+        }
+        if actions.contains(&PlanApprovalAction::EndDiscussion) {
+            parts.push("[E/Esc] End".to_string());
+        } else if actions.contains(&PlanApprovalAction::Reject) {
+            parts.push("[N/Esc] Reject".to_string());
+        }
+        parts.push("[F] Note".to_string());
+        parts.join("  ")
+    };
+    Paragraph::new(text).style(
+        Style::default()
+            .fg(Color::Magenta)
             .add_modifier(Modifier::BOLD),
     )
 }

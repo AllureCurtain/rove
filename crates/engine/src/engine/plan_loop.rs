@@ -328,16 +328,19 @@ pub(crate) fn run_planned_loop<'a>(
                     if let Some(provider) = ctx.plan_approval_provider.clone() {
                         let approval_id = rove_core::CallId::new();
                         let offered_modes = offered_plan_modes(ctx.approval_policy);
+                        let actions = rove_foundation::types::PlanApprovalAction::legacy_actions();
                         emit!(StreamEvent::PlanApprovalNeeded {
                             approval_id,
                             plan: drafted.clone(),
                             identity: plan_identity.clone(),
                             offered_modes: offered_modes.clone(),
+                            actions: actions.clone(),
                         });
                         let request = rove_foundation::types::PlanApprovalRequest {
                             approval_id,
                             plan: drafted.clone(),
                             offered_modes,
+                            actions,
                         };
                         check_deadline!();
                         let decision = {
@@ -348,6 +351,7 @@ pub(crate) fn run_planned_loop<'a>(
                                     drop(_wait);
                                     emit!(StreamEvent::PlanApprovalResolved {
                                         approval_id,
+                                        action: Some(rove_foundation::types::PlanApprovalAction::Reject),
                                         approved_policy: None,
                                         feedback: None,
                                     });
@@ -363,22 +367,27 @@ pub(crate) fn run_planned_loop<'a>(
                                 } => decision,
                             }
                         };
+                        let action = decision.action();
                         match decision {
-                            rove_foundation::types::PlanApprovalDecision::Approve(policy) => {
+                            rove_foundation::types::PlanApprovalDecision::Approve(policy, feedback) => {
                                 ctx.approval_policy = policy;
                                 emit!(StreamEvent::PlanApprovalResolved {
                                     approval_id,
+                                    action: Some(action),
                                     approved_policy: Some(policy),
-                                    feedback: None,
+                                    feedback: feedback.map(Box::new),
                                 });
                             }
-                            rove_foundation::types::PlanApprovalDecision::Reject(feedback) => {
+                            rove_foundation::types::PlanApprovalDecision::Reject(feedback)
+                            | rove_foundation::types::PlanApprovalDecision::EndDiscussion(feedback)
+                            | rove_foundation::types::PlanApprovalDecision::Revise(feedback) => {
                                 // The reviewer's feedback lands on the resolved
                                 // event itself so the trace/report record the
                                 // rejection review verbatim — the re-gate on the
                                 // next turn is unchanged.
                                 emit!(StreamEvent::PlanApprovalResolved {
                                     approval_id,
+                                    action: Some(action),
                                     approved_policy: None,
                                     feedback: feedback.map(Box::new),
                                 });

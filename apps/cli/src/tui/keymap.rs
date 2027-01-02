@@ -261,8 +261,38 @@ fn map_modal_key_event(
         InteractionModalView::Approval {
             call_id,
             supports_rules,
+            feedback_mode,
             ..
         } => {
+            if *feedback_mode {
+                return match (event.kind, event.code, event.modifiers) {
+                    (KeyEventKind::Press, KeyCode::Enter, _)
+                        if interaction_key_mode == InteractionKeyMode::Direct =>
+                    {
+                        Some(TuiAction::RejectInteraction { call_id: *call_id })
+                    }
+                    (KeyEventKind::Press, KeyCode::F(8), KeyModifiers::NONE)
+                        if interaction_key_mode == InteractionKeyMode::ConfirmWithFunctionKey =>
+                    {
+                        Some(TuiAction::RejectInteraction { call_id: *call_id })
+                    }
+                    (KeyEventKind::Press, KeyCode::Esc, KeyModifiers::NONE) => {
+                        Some(TuiAction::CancelApprovalFeedback { call_id: *call_id })
+                    }
+                    (
+                        KeyEventKind::Press | KeyEventKind::Repeat,
+                        KeyCode::Backspace,
+                        KeyModifiers::NONE,
+                    ) => Some(TuiAction::Backspace),
+                    (
+                        KeyEventKind::Press | KeyEventKind::Repeat,
+                        KeyCode::Char(ch),
+                        KeyModifiers::NONE | KeyModifiers::SHIFT,
+                    ) => Some(TuiAction::InsertChar(ch)),
+                    _ => None,
+                };
+            }
+
             if event.kind != KeyEventKind::Press {
                 return None;
             }
@@ -284,7 +314,7 @@ fn map_modal_key_event(
                     })
                 }
                 (KeyCode::Char(ch), KeyModifiers::NONE | KeyModifiers::SHIFT)
-                    if ch.eq_ignore_ascii_case(&'y') =>
+                    if ch.eq_ignore_ascii_case(&'y') || ch.eq_ignore_ascii_case(&'a') =>
                 {
                     match interaction_key_mode {
                         InteractionKeyMode::Direct => {
@@ -295,6 +325,11 @@ fn map_modal_key_event(
                         }
                         InteractionKeyMode::Unavailable => None,
                     }
+                }
+                (KeyCode::Char(ch), KeyModifiers::NONE | KeyModifiers::SHIFT)
+                    if ch.eq_ignore_ascii_case(&'r') =>
+                {
+                    Some(TuiAction::StartApprovalFeedback { call_id: *call_id })
                 }
                 (KeyCode::Char(ch), KeyModifiers::NONE | KeyModifiers::SHIFT)
                     if ch.eq_ignore_ascii_case(&'n') =>
@@ -341,6 +376,129 @@ fn map_modal_key_event(
                 _ => None,
             }
         }
+        InteractionModalView::PlanApproval {
+            approval_id,
+            offered_modes,
+            actions,
+            editing_feedback,
+            ..
+        } => {
+            use rove_foundation::types::PlanApprovalAction;
+
+            if *editing_feedback {
+                return match (event.kind, event.code, event.modifiers) {
+                    (
+                        KeyEventKind::Press,
+                        KeyCode::Enter | KeyCode::Tab | KeyCode::Esc,
+                        KeyModifiers::NONE,
+                    )
+                    | (KeyEventKind::Press, KeyCode::Enter, KeyModifiers::SHIFT) => {
+                        Some(TuiAction::StopPlanFeedback {
+                            approval_id: *approval_id,
+                        })
+                    }
+                    (
+                        KeyEventKind::Press | KeyEventKind::Repeat,
+                        KeyCode::Backspace,
+                        KeyModifiers::NONE,
+                    ) => Some(TuiAction::Backspace),
+                    (
+                        KeyEventKind::Press | KeyEventKind::Repeat,
+                        KeyCode::Char(ch),
+                        KeyModifiers::NONE | KeyModifiers::SHIFT,
+                    ) => Some(TuiAction::InsertChar(ch)),
+                    _ => None,
+                };
+            }
+
+            if event.kind != KeyEventKind::Press {
+                return None;
+            }
+
+            match (event.code, event.modifiers) {
+                (KeyCode::Char(ch), KeyModifiers::NONE | KeyModifiers::SHIFT)
+                    if ch.eq_ignore_ascii_case(&'f') =>
+                {
+                    Some(TuiAction::StartPlanFeedback {
+                        approval_id: *approval_id,
+                    })
+                }
+                (KeyCode::Tab, KeyModifiers::NONE) => Some(TuiAction::StartPlanFeedback {
+                    approval_id: *approval_id,
+                }),
+                (KeyCode::Char(ch @ '1'..='9'), KeyModifiers::NONE | KeyModifiers::SHIFT)
+                    if actions.contains(&PlanApprovalAction::Approve) =>
+                {
+                    let index = usize::from((ch as u8) - b'1');
+                    offered_modes
+                        .get(index)
+                        .copied()
+                        .map(|policy| TuiAction::ResolvePlanApproval {
+                            approval_id: *approval_id,
+                            action: PlanApprovalAction::Approve,
+                            policy: Some(policy),
+                        })
+                }
+                (KeyCode::Char(ch), KeyModifiers::NONE | KeyModifiers::SHIFT)
+                    if ch.eq_ignore_ascii_case(&'a')
+                        && actions.contains(&PlanApprovalAction::Approve) =>
+                {
+                    offered_modes
+                        .first()
+                        .copied()
+                        .map(|policy| TuiAction::ResolvePlanApproval {
+                            approval_id: *approval_id,
+                            action: PlanApprovalAction::Approve,
+                            policy: Some(policy),
+                        })
+                }
+                (KeyCode::Char(ch), KeyModifiers::NONE | KeyModifiers::SHIFT)
+                    if (ch.eq_ignore_ascii_case(&'r') || ch.eq_ignore_ascii_case(&'v'))
+                        && actions.contains(&PlanApprovalAction::Revise) =>
+                {
+                    Some(TuiAction::ResolvePlanApproval {
+                        approval_id: *approval_id,
+                        action: PlanApprovalAction::Revise,
+                        policy: None,
+                    })
+                }
+                (KeyCode::Char(ch), KeyModifiers::NONE | KeyModifiers::SHIFT)
+                    if ch.eq_ignore_ascii_case(&'e')
+                        && actions.contains(&PlanApprovalAction::EndDiscussion) =>
+                {
+                    Some(TuiAction::ResolvePlanApproval {
+                        approval_id: *approval_id,
+                        action: PlanApprovalAction::EndDiscussion,
+                        policy: None,
+                    })
+                }
+                (KeyCode::Char(ch), KeyModifiers::NONE | KeyModifiers::SHIFT)
+                    if ch.eq_ignore_ascii_case(&'n')
+                        && actions.contains(&PlanApprovalAction::Reject) =>
+                {
+                    Some(TuiAction::ResolvePlanApproval {
+                        approval_id: *approval_id,
+                        action: PlanApprovalAction::Reject,
+                        policy: None,
+                    })
+                }
+                (KeyCode::Esc, KeyModifiers::NONE) => {
+                    let action = if actions.contains(&PlanApprovalAction::EndDiscussion) {
+                        PlanApprovalAction::EndDiscussion
+                    } else {
+                        PlanApprovalAction::Reject
+                    };
+                    actions
+                        .contains(&action)
+                        .then_some(TuiAction::ResolvePlanApproval {
+                            approval_id: *approval_id,
+                            action,
+                            policy: None,
+                        })
+                }
+                _ => None,
+            }
+        }
     }
 }
 
@@ -365,6 +523,8 @@ mod tests {
             name: "write_file".to_string(),
             args: serde_json::json!({"path":"out.txt"}),
             reason: "writes a file".to_string(),
+            feedback_mode: false,
+            feedback_draft: String::new(),
         }
     }
 
@@ -660,5 +820,139 @@ mod tests {
         for documented in ["Ctrl+Q", "Ctrl+C", "Ctrl+R", "Ctrl+T", "F1", "Esc", "F8"] {
             assert!(keys.contains(&documented), "missing {documented} from help");
         }
+    }
+
+    #[test]
+    fn approval_modal_supports_rejection_feedback_mode_without_breaking_shortcuts() {
+        let call_id = CallId::new();
+        let mut modal = approval_modal(call_id);
+        assert_eq!(
+            map_key_event_with_modal(
+                KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
+                Some(&modal),
+            ),
+            Some(TuiAction::StartApprovalFeedback { call_id })
+        );
+
+        if let InteractionModalView::Approval { feedback_mode, .. } = &mut modal {
+            *feedback_mode = true;
+        }
+        assert_eq!(
+            map_key_event_with_modal(
+                KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+                Some(&modal),
+            ),
+            Some(TuiAction::InsertChar('x'))
+        );
+        assert_eq!(
+            map_key_event_with_modal(
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+                Some(&modal),
+            ),
+            Some(TuiAction::RejectInteraction { call_id })
+        );
+        assert_eq!(
+            map_key_event_with_modal(
+                KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+                Some(&modal),
+            ),
+            Some(TuiAction::CancelApprovalFeedback { call_id })
+        );
+    }
+
+    #[test]
+    fn plan_approval_modal_maps_modes_actions_and_feedback_editing() {
+        use rove_foundation::types::{ApprovalPolicy, PlanApprovalAction, PlanStep, TaskPlan};
+
+        let approval_id = CallId::new();
+        let mut modal = InteractionModalView::PlanApproval {
+            approval_id,
+            plan: TaskPlan {
+                goal: "Refactor".to_string(),
+                steps: vec![PlanStep {
+                    id: "s1".to_string(),
+                    title: "Inspect".to_string(),
+                    done: false,
+                }],
+                current_step: 0,
+            },
+            offered_modes: vec![ApprovalPolicy::Ask, ApprovalPolicy::Auto],
+            actions: PlanApprovalAction::shared_plan_actions(),
+            feedback_draft: String::new(),
+            editing_feedback: false,
+        };
+
+        assert_eq!(
+            map_key_event_with_modal(
+                KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+                Some(&modal),
+            ),
+            Some(TuiAction::ResolvePlanApproval {
+                approval_id,
+                action: PlanApprovalAction::Approve,
+                policy: Some(ApprovalPolicy::Ask),
+            })
+        );
+        assert_eq!(
+            map_key_event_with_modal(
+                KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE),
+                Some(&modal),
+            ),
+            Some(TuiAction::ResolvePlanApproval {
+                approval_id,
+                action: PlanApprovalAction::Approve,
+                policy: Some(ApprovalPolicy::Auto),
+            })
+        );
+        assert_eq!(
+            map_key_event_with_modal(
+                KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE),
+                Some(&modal),
+            ),
+            Some(TuiAction::ResolvePlanApproval {
+                approval_id,
+                action: PlanApprovalAction::Revise,
+                policy: None,
+            })
+        );
+        assert_eq!(
+            map_key_event_with_modal(
+                KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+                Some(&modal),
+            ),
+            Some(TuiAction::ResolvePlanApproval {
+                approval_id,
+                action: PlanApprovalAction::EndDiscussion,
+                policy: None,
+            })
+        );
+        assert_eq!(
+            map_key_event_with_modal(
+                KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE),
+                Some(&modal),
+            ),
+            Some(TuiAction::StartPlanFeedback { approval_id })
+        );
+
+        if let InteractionModalView::PlanApproval {
+            editing_feedback, ..
+        } = &mut modal
+        {
+            *editing_feedback = true;
+        }
+        assert_eq!(
+            map_key_event_with_modal(
+                KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+                Some(&modal),
+            ),
+            Some(TuiAction::InsertChar('a'))
+        );
+        assert_eq!(
+            map_key_event_with_modal(
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+                Some(&modal),
+            ),
+            Some(TuiAction::StopPlanFeedback { approval_id })
+        );
     }
 }

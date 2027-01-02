@@ -464,6 +464,7 @@ pub(crate) async fn pending_plan_approvals_response(
             approval_id: *approval_id,
             plan: pending.request.plan.clone(),
             offered_modes: pending.request.offered_modes.clone(),
+            actions: pending.request.actions.clone(),
         })
         .collect()
 }

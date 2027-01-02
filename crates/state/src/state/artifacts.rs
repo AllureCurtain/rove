@@ -646,6 +646,11 @@ impl RunArtifactRecorder {
                     .push_revision(revision.as_ref().clone());
                 self.write_snapshot(state_store).await;
             }
+            StreamEvent::PlanModeUpdated { state } => {
+                self.execution_lifecycle.plan_session =
+                    (!state.is_empty()).then(|| (**state).clone());
+                self.write_snapshot(state_store).await;
+            }
             StreamEvent::PlanStepStarted { attempt, .. } => {
                 if attempt.is_complete() {
                     self.step_ledger.active_step_attempt = Some(attempt.clone());
@@ -1602,5 +1607,70 @@ mod tests {
                 .iter()
                 .all(|message| message.content != "this must not be replayed")
         );
+    }
+
+    #[tokio::test]
+    async fn recorder_persists_plan_mode_updated_to_task_state_snapshot() {
+        use rove_foundation::execution::{PlanIdentity, PlanSessionState};
+        use rove_foundation::types::{PlanStep, TaskPlan};
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let state_store = StateStore::new(tmp.path());
+        let session_id = SessionId::new();
+        let job_id = JobId::new();
+        let run_id = RunId::new();
+        let approval_id = CallId::new();
+        let mut recorder = RunArtifactRecorder::new(
+            session_id,
+            job_id,
+            run_id,
+            "plan task".to_string(),
+            None,
+            None,
+        );
+
+        let plan_state = PlanSessionState {
+            active: true,
+            submitted: true,
+            pending_approval_id: Some(approval_id),
+            previous_approval_policy: Some(ApprovalPolicy::Ask),
+            approved_policy: None,
+            plan_identity: Some(PlanIdentity::fresh()),
+            draft: Some(TaskPlan {
+                goal: "plan task".to_string(),
+                steps: vec![PlanStep {
+                    id: "1".to_string(),
+                    title: "inspect".to_string(),
+                    done: false,
+                }],
+                current_step: 0,
+            }),
+            approved_plan: None,
+            approval_feedback: None,
+        };
+
+        recorder
+            .record_event(
+                &StreamEvent::PlanModeUpdated {
+                    state: Box::new(plan_state.clone()),
+                },
+                &state_store,
+            )
+            .await;
+
+        let loaded = state_store.load_task_state(run_id).await.unwrap();
+        assert_eq!(loaded.execution_lifecycle.plan_session, Some(plan_state));
+
+        recorder
+            .record_event(
+                &StreamEvent::PlanModeUpdated {
+                    state: Box::new(PlanSessionState::default()),
+                },
+                &state_store,
+            )
+            .await;
+
+        let cleared = state_store.load_task_state(run_id).await.unwrap();
+        assert!(cleared.execution_lifecycle.plan_session.is_none());
     }
 }

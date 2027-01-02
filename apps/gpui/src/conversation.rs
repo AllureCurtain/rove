@@ -1,7 +1,7 @@
 //! Product transcript and Job SSE share one ordered projection. Only the live
 //! job snapshot can supply actions, never an approval in the transcript.
 use crate::generated::{
-    JobStateResponse, JobStreamEvent, PendingInputResponse,
+    JobStateResponse, JobStreamEvent, PendingInputResponse, PlanApprovalAction,
     ProductTranscriptPartialReasonCode as Reason, ProductTranscriptResponse,
     ProductTranscriptStatus, StreamEvent, TerminationReason,
 };
@@ -19,11 +19,22 @@ pub struct Row {
     pub text: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PlanModeOption {
+    pub mode: &'static str,
+    pub label: &'static str,
+}
+
 pub struct Gate {
     pub id: String,
     pub route: &'static str,
     pub details: String,
     pub accept: Option<&'static str>,
+    pub accept_mode: Option<&'static str>,
+    pub offered_modes: Vec<PlanModeOption>,
+    pub revise: bool,
+    pub end_discussion: bool,
+    pub reject: bool,
 }
 
 pub struct Turn {
@@ -34,6 +45,7 @@ pub struct Turn {
     pub cursor: u64,
     pub claimed: Vec<String>,
     pub status: &'static str,
+    pub plan_mode: bool,
     rejected: bool,
     streaming: bool,
     finished: bool,
@@ -44,15 +56,56 @@ impl Turn {
         self.rows.push(Row { role, text });
     }
 
+    fn push_notice(&mut self, text: String) {
+        if self.streaming {
+            // Keep the provisional streaming assistant row at the tail so
+            // subsequent LlmChunk / LlmMessage events still target it.
+            let index = self.rows.len().saturating_sub(1);
+            self.rows.insert(
+                index,
+                Row {
+                    role: Role::Notice,
+                    text,
+                },
+            );
+        } else {
+            self.push(Role::Notice, text);
+        }
+    }
+
     fn project(&mut self, event: StreamEvent) {
         match event {
             StreamEvent::RunStarted { user_message, .. } => self.push(Role::User, user_message),
             StreamEvent::MessageClaimedSuccessor { id }
             | StreamEvent::MessageAppliedCurrentRun { id, .. } => self.claimed.push(id),
+            StreamEvent::PlanModeUpdated { state } => {
+                let Some(active) = state.active else {
+                    return;
+                };
+                let notice = if !self.plan_mode && active {
+                    Some("已进入计划模式（只读规划，批准前不会修改工作区）".to_string())
+                } else if self.plan_mode && !active {
+                    if matches!(state.approved_policy, Some(Some(_))) {
+                        Some("已退出计划模式，开始执行计划".to_string())
+                    } else {
+                        Some("已退出计划模式".to_string())
+                    }
+                } else {
+                    None
+                };
+                self.plan_mode = active;
+                if let Some(text) = notice {
+                    self.push_notice(text);
+                }
+            }
             StreamEvent::PlanApprovalResolved {
-                approved_policy, ..
+                action,
+                approved_policy,
+                ..
             } => {
-                self.rejected = matches!(approved_policy, Some(None));
+                let action = action.flatten();
+                self.rejected = matches!(action, Some(PlanApprovalAction::Reject))
+                    || (action.is_none() && matches!(approved_policy, Some(None)));
             }
             StreamEvent::LlmChunk { delta } => {
                 if self.streaming {
@@ -195,6 +248,7 @@ impl Conversation {
                 cursor: 0,
                 claimed: Vec::new(),
                 rows: Vec::new(),
+                plan_mode: false,
                 rejected: false,
                 streaming: false,
                 finished: false,
@@ -314,6 +368,7 @@ impl Conversation {
         turn.rows.clear();
         turn.claimed.clear();
         turn.streaming = false;
+        turn.plan_mode = false;
         turn.rejected = false;
         turn.cursor = 0;
         turn.replay(state.events, false)?;
@@ -365,9 +420,31 @@ impl Conversation {
             StreamEvent::LlmMessage { .. } => "message",
             _ => "continue",
         };
+        let prev_rows = turn.rows.len();
         turn.project(event);
         turn.cursor = seq;
+        if action == "continue" && turn.rows.len() != prev_rows {
+            return Some("message");
+        }
         Some(action)
+    }
+}
+
+fn plan_mode_option(mode: &str) -> Option<PlanModeOption> {
+    match mode {
+        "ask" => Some(PlanModeOption {
+            mode: "ask",
+            label: "按需询问并执行",
+        }),
+        "auto" => Some(PlanModeOption {
+            mode: "auto",
+            label: "自动执行",
+        }),
+        "never" => Some(PlanModeOption {
+            mode: "never",
+            label: "仅允许只读操作",
+        }),
+        _ => None,
     }
 }
 
@@ -384,15 +461,45 @@ fn pending_gate(state: &JobStateResponse) -> Option<Gate> {
             .iter()
             .map(|step| format!("• {}", step.title))
             .collect::<Vec<_>>();
+        let actions = plan.actions.as_deref().unwrap_or_default();
+        let (approve, revise, end_discussion, reject) = if actions.is_empty() {
+            // Legacy 2-action plan gates omit `actions` or send an empty list.
+            (true, false, false, true)
+        } else {
+            (
+                actions
+                    .iter()
+                    .any(|item| matches!(item, PlanApprovalAction::Approve)),
+                actions
+                    .iter()
+                    .any(|item| matches!(item, PlanApprovalAction::Revise)),
+                actions
+                    .iter()
+                    .any(|item| matches!(item, PlanApprovalAction::EndDiscussion)),
+                actions
+                    .iter()
+                    .any(|item| matches!(item, PlanApprovalAction::Reject)),
+            )
+        };
+        let offered_modes = if approve {
+            plan.offered_modes
+                .iter()
+                .filter_map(|mode| plan_mode_option(mode))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let first = offered_modes.first().copied();
         return Some(Gate {
             id: plan.approval_id.clone(),
             route: "plan-approvals",
             details: format!("执行计划　{}\n{}", plan.plan.goal, steps.join("\n")),
-            accept: plan
-                .offered_modes
-                .iter()
-                .any(|mode| mode == "ask")
-                .then_some("按需询问并执行"),
+            accept: first.map(|option| option.label),
+            accept_mode: first.map(|option| option.mode),
+            offered_modes,
+            revise,
+            end_discussion,
+            reject,
         });
     }
     let tool = state.pending_approvals.first()?;
@@ -402,6 +509,11 @@ fn pending_gate(state: &JobStateResponse) -> Option<Gate> {
         route: "approvals",
         details: format!("工具请求　{}\n{}\n{args}", tool.name, tool.reason),
         accept: Some("允许一次"),
+        accept_mode: None,
+        offered_modes: Vec::new(),
+        revise: false,
+        end_discussion: false,
+        reject: true,
     })
 }
 

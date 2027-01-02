@@ -5,31 +5,59 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 use rove_core::ToolError;
 use rove_foundation::types::{
-    ApprovalDecision, CallId, PendingToolApproval, PendingUserInput, ToolApprovalProvider,
-    ToolApprovalRequest, UserInputProvider, UserInputRequest,
+    ApprovalDecision, CallId, PendingPlanApproval, PendingToolApproval, PendingUserInput,
+    PlanApprovalAction, PlanApprovalDecision, PlanApprovalProvider, PlanApprovalRequest,
+    ToolApprovalProvider, ToolApprovalRequest, ToolApprovalResolution, UserInputProvider,
+    UserInputRequest,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminalInteractionKind {
     Approval,
     Input,
+    PlanApproval,
 }
 
 /// An interaction request waiting for the terminal application to answer it.
 ///
 /// These requests are process-local coordination messages. They do not define
 /// or replace canonical runtime events.
-#[derive(Debug)]
 pub enum TerminalInteractionRequest {
     Approval {
         request: ToolApprovalRequest,
-        respond_to: oneshot::Sender<ApprovalDecision>,
+        respond_to: oneshot::Sender<ToolApprovalResolution>,
     },
     Input {
         input_id: CallId,
         request: UserInputRequest,
         respond_to: oneshot::Sender<String>,
     },
+    PlanApproval {
+        request: PlanApprovalRequest,
+        respond_to: oneshot::Sender<PlanApprovalDecision>,
+    },
+}
+
+impl std::fmt::Debug for TerminalInteractionRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Approval { request, .. } => f
+                .debug_struct("Approval")
+                .field("request", request)
+                .finish_non_exhaustive(),
+            Self::Input {
+                input_id, request, ..
+            } => f
+                .debug_struct("Input")
+                .field("input_id", input_id)
+                .field("request", request)
+                .finish_non_exhaustive(),
+            Self::PlanApproval { request, .. } => f
+                .debug_struct("PlanApproval")
+                .field("request", request)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 impl TerminalInteractionRequest {
@@ -37,6 +65,7 @@ impl TerminalInteractionRequest {
         match self {
             Self::Approval { .. } => TerminalInteractionKind::Approval,
             Self::Input { .. } => TerminalInteractionKind::Input,
+            Self::PlanApproval { .. } => TerminalInteractionKind::PlanApproval,
         }
     }
 
@@ -44,6 +73,7 @@ impl TerminalInteractionRequest {
         match self {
             Self::Approval { request, .. } => request.call_id,
             Self::Input { input_id, .. } => *input_id,
+            Self::PlanApproval { request, .. } => request.approval_id,
         }
     }
 
@@ -51,6 +81,7 @@ impl TerminalInteractionRequest {
         match self {
             Self::Approval { respond_to, .. } => respond_to.is_closed(),
             Self::Input { respond_to, .. } => respond_to.is_closed(),
+            Self::PlanApproval { respond_to, .. } => respond_to.is_closed(),
         }
     }
 }
@@ -184,6 +215,7 @@ impl TerminalInteractionReceiver {
 pub struct TerminalInteractionProviders {
     pub approval_provider: Arc<dyn ToolApprovalProvider>,
     pub input_provider: Arc<dyn UserInputProvider>,
+    pub plan_approval_provider: Arc<dyn PlanApprovalProvider>,
 }
 
 /// Creates fail-closed provider adapters backed by one bounded request queue.
@@ -206,7 +238,10 @@ pub fn bounded_interaction_channel(
             approval_provider: Arc::new(ChannelApprovalProvider {
                 sender: sender.clone(),
             }),
-            input_provider: Arc::new(ChannelInputProvider { sender }),
+            input_provider: Arc::new(ChannelInputProvider {
+                sender: sender.clone(),
+            }),
+            plan_approval_provider: Arc::new(ChannelPlanApprovalProvider { sender }),
         },
         TerminalInteractionReceiver {
             receiver,
@@ -237,8 +272,41 @@ impl ToolApprovalProvider for ChannelApprovalProvider {
             return Err(approval_transport_error(error));
         }
 
-        Ok(PendingToolApproval::new(async move {
-            response.await.unwrap_or(ApprovalDecision::Reject)
+        Ok(PendingToolApproval::with_feedback(async move {
+            response
+                .await
+                .unwrap_or_else(|_| ApprovalDecision::Reject.into())
+        }))
+    }
+}
+
+struct ChannelPlanApprovalProvider {
+    sender: InteractionSender,
+}
+
+#[async_trait]
+impl PlanApprovalProvider for ChannelPlanApprovalProvider {
+    async fn begin_plan_approval(
+        &self,
+        request: PlanApprovalRequest,
+    ) -> Result<PendingPlanApproval, ToolError> {
+        let default_decision = if request.actions.contains(&PlanApprovalAction::EndDiscussion) {
+            PlanApprovalDecision::EndDiscussion(None)
+        } else {
+            PlanApprovalDecision::Reject(None)
+        };
+        let (respond_to, response) = oneshot::channel();
+        let message = TerminalInteractionRequest::PlanApproval {
+            request,
+            respond_to,
+        };
+
+        if let Err(error) = self.sender.try_send(message) {
+            return Err(plan_approval_transport_error(error));
+        }
+
+        Ok(PendingPlanApproval::new(async move {
+            response.await.unwrap_or(default_decision)
         }))
     }
 }
@@ -292,12 +360,29 @@ fn approval_error(reason: &str) -> ToolError {
     }
 }
 
+fn plan_approval_transport_error(error: InteractionSendError) -> ToolError {
+    match error {
+        InteractionSendError::Full => plan_approval_error("request channel is full"),
+        InteractionSendError::Closed => plan_approval_error("request channel is closed"),
+    }
+}
+
+fn plan_approval_error(reason: &str) -> ToolError {
+    ToolError::ExecutionFailed {
+        reason: format!("terminal plan approval unavailable: {reason}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use rove_core::ToolError;
-    use rove_foundation::types::{ApprovalDecision, CallId, ToolApprovalRequest, UserInputRequest};
+    use rove_foundation::types::{
+        ApprovalDecision, ApprovalPolicy, CallId, PlanApprovalAction, PlanApprovalDecision,
+        PlanApprovalFeedback, PlanApprovalRequest, PlanStep, TaskPlan, ToolApprovalRequest,
+        ToolApprovalResolution, UserInputRequest,
+    };
 
     use super::{TerminalInteractionKind, TerminalInteractionRequest, bounded_interaction_channel};
 
@@ -319,6 +404,23 @@ mod tests {
         }
     }
 
+    fn plan_request(actions: Vec<PlanApprovalAction>) -> PlanApprovalRequest {
+        PlanApprovalRequest {
+            approval_id: CallId::new(),
+            plan: TaskPlan {
+                goal: "Draft plan".to_string(),
+                steps: vec![PlanStep {
+                    id: "step-1".to_string(),
+                    title: "Inspect workspace".to_string(),
+                    done: false,
+                }],
+                current_step: 0,
+            },
+            offered_modes: vec![ApprovalPolicy::Ask, ApprovalPolicy::Auto],
+            actions,
+        }
+    }
+
     #[tokio::test]
     async fn approval_provider_returns_terminal_response() {
         let (providers, mut receiver) = bounded_interaction_channel(1);
@@ -334,12 +436,103 @@ mod tests {
                 respond_to,
             } => {
                 assert_eq!(request.name, "write_file");
-                respond_to.send(ApprovalDecision::Approve).unwrap();
+                respond_to
+                    .send(ApprovalDecision::Approve.into())
+                    .ok()
+                    .expect("approval responder send");
             }
-            TerminalInteractionRequest::Input { .. } => panic!("expected approval request"),
+            _ => panic!("expected approval request"),
         }
 
         assert_eq!(decision.await.unwrap(), ApprovalDecision::Approve);
+    }
+
+    #[tokio::test]
+    async fn approval_provider_forwards_rejection_feedback() {
+        let (providers, mut receiver) = bounded_interaction_channel(1);
+        let provider = Arc::clone(&providers.approval_provider);
+        let resolution = tokio::spawn(async move {
+            provider
+                .begin_approval(approval_request())
+                .await
+                .unwrap()
+                .resolution()
+                .await
+        });
+
+        match receiver.recv().await.unwrap() {
+            TerminalInteractionRequest::Approval { respond_to, .. } => {
+                respond_to
+                    .send(ToolApprovalResolution {
+                        decision: ApprovalDecision::Reject,
+                        feedback: Some("use read_file instead".to_string()),
+                    })
+                    .ok()
+                    .expect("approval feedback responder send");
+            }
+            _ => panic!("expected approval request"),
+        }
+
+        let resolution = resolution.await.unwrap();
+        assert_eq!(resolution.decision, ApprovalDecision::Reject);
+        assert_eq!(
+            resolution.feedback.as_deref(),
+            Some("use read_file instead")
+        );
+    }
+
+    #[tokio::test]
+    async fn plan_approval_provider_forwards_decisions_and_fails_closed() {
+        let (providers, mut receiver) = bounded_interaction_channel(1);
+        let provider = Arc::clone(&providers.plan_approval_provider);
+        let req = plan_request(PlanApprovalAction::shared_plan_actions());
+        let expected_id = req.approval_id;
+        let decision = tokio::spawn(async move {
+            provider
+                .begin_plan_approval(req)
+                .await
+                .unwrap()
+                .resolve()
+                .await
+        });
+
+        let request = receiver.recv().await.unwrap();
+        assert_eq!(request.kind(), TerminalInteractionKind::PlanApproval);
+        assert_eq!(request.request_id(), expected_id);
+        match request {
+            TerminalInteractionRequest::PlanApproval { respond_to, .. } => {
+                respond_to
+                    .send(PlanApprovalDecision::Revise(Some(PlanApprovalFeedback {
+                        feedback: Some("add tests".to_string()),
+                        step_comments: Vec::new(),
+                    })))
+                    .unwrap();
+            }
+            _ => panic!("expected plan approval request"),
+        }
+        assert_eq!(
+            decision.await.unwrap(),
+            PlanApprovalDecision::Revise(Some(PlanApprovalFeedback {
+                feedback: Some("add tests".to_string()),
+                step_comments: Vec::new(),
+            }))
+        );
+
+        let provider = Arc::clone(&providers.plan_approval_provider);
+        let req = plan_request(PlanApprovalAction::shared_plan_actions());
+        let dropped = tokio::spawn(async move {
+            provider
+                .begin_plan_approval(req)
+                .await
+                .unwrap()
+                .resolve()
+                .await
+        });
+        drop(receiver.recv().await.unwrap());
+        assert_eq!(
+            dropped.await.unwrap(),
+            PlanApprovalDecision::EndDiscussion(None)
+        );
     }
 
     #[tokio::test]
@@ -371,7 +564,7 @@ mod tests {
                 respond_to.send("feat/tui".to_string()).unwrap();
                 input_id
             }
-            TerminalInteractionRequest::Approval { .. } => panic!("expected input request"),
+            _ => panic!("expected input request"),
         };
         assert_eq!(answer.await.unwrap().unwrap(), "feat/tui");
         assert_eq!(first_id, expected_first_id);
@@ -401,7 +594,7 @@ mod tests {
                 assert_eq!(request.prompt, "Which branch?");
                 input_id
             }
-            TerminalInteractionRequest::Approval { .. } => panic!("expected input request"),
+            _ => panic!("expected input request"),
         };
         assert_eq!(answer.await.unwrap().unwrap(), "main");
         assert_eq!(second_id, expected_second_id);
@@ -547,9 +740,12 @@ mod tests {
         assert_eq!(request.kind(), TerminalInteractionKind::Approval);
         match request {
             TerminalInteractionRequest::Approval { respond_to, .. } => {
-                respond_to.send(ApprovalDecision::Approve).unwrap();
+                respond_to
+                    .send(ApprovalDecision::Approve.into())
+                    .ok()
+                    .expect("approval responder send");
             }
-            TerminalInteractionRequest::Input { .. } => panic!("expected approval request"),
+            _ => panic!("expected approval request"),
         }
         assert_eq!(live.resolve().await, ApprovalDecision::Approve);
         assert_eq!(receiver.capacity(), receiver.max_capacity());
@@ -579,7 +775,7 @@ mod tests {
             TerminalInteractionRequest::Input { respond_to, .. } => {
                 respond_to.send("main".to_string()).unwrap();
             }
-            TerminalInteractionRequest::Approval { .. } => panic!("expected input request"),
+            _ => panic!("expected input request"),
         }
         assert_eq!(live.resolve().await.unwrap(), "main");
         assert_eq!(receiver.capacity(), receiver.max_capacity());
@@ -637,15 +833,18 @@ mod tests {
         assert_eq!(second.request_id(), input_id);
         match first {
             TerminalInteractionRequest::Approval { respond_to, .. } => {
-                respond_to.send(ApprovalDecision::Reject).unwrap();
+                respond_to
+                    .send(ApprovalDecision::Reject.into())
+                    .ok()
+                    .expect("approval reject responder send");
             }
-            TerminalInteractionRequest::Input { .. } => panic!("expected approval request"),
+            _ => panic!("expected approval request"),
         }
         match second {
             TerminalInteractionRequest::Input { respond_to, .. } => {
                 respond_to.send("main".to_string()).unwrap();
             }
-            TerminalInteractionRequest::Approval { .. } => panic!("expected input request"),
+            _ => panic!("expected input request"),
         }
         assert_eq!(approval.resolve().await, ApprovalDecision::Reject);
         assert_eq!(input.resolve().await.unwrap(), "main");

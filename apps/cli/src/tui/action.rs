@@ -6,7 +6,7 @@ use crate::tui::state::{
 use crate::tui::state::{ModelCandidate, ModelPickerError};
 use rove_app_bootstrap::ModelSelection;
 use rove_engine::conversation::{ConversationMessage, MessageDomainError};
-use rove_foundation::types::{CallId, RunId};
+use rove_foundation::types::{ApprovalPolicy, CallId, PlanApprovalAction, RunId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TuiAction {
@@ -27,11 +27,28 @@ pub enum TuiAction {
         scope: rove_foundation::approval_rules::ApprovalRuleScope,
         command_prefix: bool,
     },
+    StartApprovalFeedback {
+        call_id: CallId,
+    },
+    CancelApprovalFeedback {
+        call_id: CallId,
+    },
     RejectInteraction {
         call_id: CallId,
     },
     SubmitInteraction {
         input_id: CallId,
+    },
+    StartPlanFeedback {
+        approval_id: CallId,
+    },
+    StopPlanFeedback {
+        approval_id: CallId,
+    },
+    ResolvePlanApproval {
+        approval_id: CallId,
+        action: PlanApprovalAction,
+        policy: Option<ApprovalPolicy>,
     },
     OpenSessionPicker,
     OpenHistory,

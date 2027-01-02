@@ -66,6 +66,7 @@ impl Session {
 
     fn decision(&self, cx: &Context<Self>) -> Option<Div> {
         let job = self.chat.live()?.job.clone();
+        let feedback_composing = self.feedback.read(cx).is_composing();
         let disabled = self.writing || self.navigating || !self.connected;
         let panel = gpui::div()
             .flex()
@@ -79,33 +80,161 @@ impl Session {
             .w_full()
             .max_h(gpui::px(148.))
             .overflow_y_scroll();
-        let controls = gpui::div().flex().gap_2().items_center().justify_end();
+        let controls = gpui::div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .items_center()
+            .justify_end();
         if let Some(gate) = &self.chat.gate {
             let id = gate.id.clone();
-            let decision = |allow| {
-                let job = job.clone();
-                let id = id.clone();
-                cx.listener(move |s, _, w, cx| s.act(&job, &id, Decision::Approve(allow), w, cx))
+            let gate_disabled = disabled || feedback_composing;
+            let feedback_label = if gate.route == "plan-approvals" {
+                "计划反馈（可选）"
+            } else {
+                "拒绝原因（可选）"
             };
-            return Some(
-                panel.child(details.child(gate.details.clone())).child(
-                    controls
-                        .child(
+            let controls = if gate.route == "plan-approvals" {
+                let job_reject = job.clone();
+                let id_reject = id.clone();
+                let job_end = job.clone();
+                let id_end = id.clone();
+                let job_revise = job.clone();
+                let id_revise = id.clone();
+                let controls = controls
+                    .when(gate.reject, |d| {
+                        d.child(
                             Button::new("deny")
                                 .label("拒绝")
-                                .disabled(disabled)
-                                .on_click(decision(false)),
+                                .disabled(gate_disabled)
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    let feedback = s.feedback_text(cx);
+                                    s.act(
+                                        &job_reject,
+                                        &id_reject,
+                                        Decision::Plan {
+                                            action: "reject",
+                                            mode: None,
+                                            feedback,
+                                        },
+                                        w,
+                                        cx,
+                                    );
+                                })),
                         )
-                        .when_some(gate.accept, |d, label| {
-                            d.child(
-                                Button::new("approve")
-                                    .primary()
-                                    .label(label)
-                                    .disabled(disabled)
-                                    .on_click(decision(true)),
-                            )
-                        }),
-                ),
+                    })
+                    .when(gate.end_discussion, |d| {
+                        d.child(
+                            Button::new("end-discussion")
+                                .label("结束讨论")
+                                .disabled(gate_disabled)
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    let feedback = s.feedback_text(cx);
+                                    s.act(
+                                        &job_end,
+                                        &id_end,
+                                        Decision::Plan {
+                                            action: "end_discussion",
+                                            mode: None,
+                                            feedback,
+                                        },
+                                        w,
+                                        cx,
+                                    );
+                                })),
+                        )
+                    })
+                    .when(gate.revise, |d| {
+                        d.child(
+                            Button::new("revise")
+                                .label("修改计划")
+                                .disabled(gate_disabled)
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    let feedback = s.feedback_text(cx);
+                                    s.act(
+                                        &job_revise,
+                                        &id_revise,
+                                        Decision::Plan {
+                                            action: "revise",
+                                            mode: None,
+                                            feedback,
+                                        },
+                                        w,
+                                        cx,
+                                    );
+                                })),
+                        )
+                    });
+                controls.children(gate.offered_modes.iter().enumerate().map(|(idx, option)| {
+                    let job = job.clone();
+                    let id = id.clone();
+                    let mode = option.mode;
+                    let button_id = if idx == 0 {
+                        SharedString::from("approve")
+                    } else {
+                        SharedString::from(format!("approve-{mode}"))
+                    };
+                    let button = Button::new(button_id)
+                        .label(option.label)
+                        .disabled(gate_disabled)
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            let feedback = s.feedback_text(cx);
+                            s.act(
+                                &job,
+                                &id,
+                                Decision::Plan {
+                                    action: "approve",
+                                    mode: Some(mode),
+                                    feedback,
+                                },
+                                w,
+                                cx,
+                            );
+                        }));
+                    if idx == 0 { button.primary() } else { button }
+                }))
+            } else {
+                let job_reject = job.clone();
+                let id_reject = id.clone();
+                controls
+                    .when(gate.reject, |d| {
+                        d.child(
+                            Button::new("deny")
+                                .label("拒绝")
+                                .disabled(gate_disabled)
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    let feedback = s.feedback_text(cx);
+                                    s.act(
+                                        &job_reject,
+                                        &id_reject,
+                                        Decision::RejectTool { feedback },
+                                        w,
+                                        cx,
+                                    );
+                                })),
+                        )
+                    })
+                    .when_some(gate.accept, |d, label| {
+                        d.child(
+                            Button::new("approve")
+                                .primary()
+                                .label(label)
+                                .disabled(gate_disabled)
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    s.act(&job, &id, Decision::ApproveTool, w, cx);
+                                })),
+                        )
+                    })
+            };
+            return Some(
+                panel
+                    .child(details.child(gate.details.clone()))
+                    .child(
+                        Input::new(&self.feedback)
+                            .id("gate-feedback")
+                            .aria_label(feedback_label),
+                    )
+                    .child(controls),
             );
         }
         let input = self.chat.pending_input.as_ref()?;

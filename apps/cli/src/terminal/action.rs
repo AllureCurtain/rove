@@ -1,4 +1,4 @@
-use rove_foundation::types::CallId;
+use rove_foundation::types::{ApprovalPolicy, CallId, PlanApprovalAction};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalAction {
@@ -14,10 +14,17 @@ pub enum TerminalAction {
     },
     RejectTool {
         call_id: CallId,
+        feedback: Option<String>,
     },
     SubmitInput {
         input_id: CallId,
         answer: String,
+    },
+    ResolvePlanApproval {
+        approval_id: CallId,
+        action: PlanApprovalAction,
+        policy: Option<ApprovalPolicy>,
+        feedback: Option<String>,
     },
     ResumeLatest,
     ResumeRun(String),

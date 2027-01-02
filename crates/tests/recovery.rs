@@ -319,6 +319,7 @@ async fn collect_with_cancel(
             user_message: message.to_string(),
             content_blocks: Vec::new(),
             resume_state: None,
+            start_in_plan_mode: false,
         },
         None,
         cancel,
@@ -605,6 +606,7 @@ async fn cancelling_during_backoff_ends_the_turn_without_another_call() {
             user_message: "answer the request".to_string(),
             content_blocks: Vec::new(),
             resume_state: None,
+            start_in_plan_mode: false,
         },
         None,
     );
@@ -1088,6 +1090,7 @@ async fn cancellation_during_the_recovery_turn_cancels_normally() {
             user_message: "answer the request".to_string(),
             content_blocks: Vec::new(),
             resume_state: None,
+            start_in_plan_mode: false,
         },
         None,
         cancel.clone(),
@@ -1320,6 +1323,7 @@ async fn a_recovered_run_is_durable_and_resumable() {
             user_message: "keep going".to_string(),
             content_blocks: Vec::new(),
             resume_state: Some(task_state),
+            start_in_plan_mode: false,
         },
         None,
     );

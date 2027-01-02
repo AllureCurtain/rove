@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::terminal::interaction::{TerminalInteractionProviders, bounded_interaction_channel};
-use rove_foundation::types::{ToolApprovalProvider, UserInputProvider};
+use rove_foundation::types::{PlanApprovalProvider, ToolApprovalProvider, UserInputProvider};
 
 pub use crate::terminal::interaction::{
     TerminalInteractionKind as TuiInteractionKind,
@@ -15,6 +15,7 @@ pub const DEFAULT_TUI_INTERACTION_CAPACITY: usize = 8;
 pub struct TuiInteractionBroker {
     pub approval_provider: Arc<dyn ToolApprovalProvider>,
     pub input_provider: Arc<dyn UserInputProvider>,
+    pub plan_approval_provider: Arc<dyn PlanApprovalProvider>,
     pub receiver: TuiInteractionReceiver,
 }
 
@@ -24,6 +25,7 @@ impl TuiInteractionBroker {
             TerminalInteractionProviders {
                 approval_provider,
                 input_provider,
+                plan_approval_provider,
             },
             receiver,
         ) = bounded_interaction_channel(capacity);
@@ -31,6 +33,7 @@ impl TuiInteractionBroker {
         Self {
             approval_provider,
             input_provider,
+            plan_approval_provider,
             receiver,
         }
     }
@@ -42,6 +45,7 @@ impl TuiInteractionBroker {
             TuiInteractionProviders {
                 approval_provider: self.approval_provider,
                 input_provider: self.input_provider,
+                plan_approval_provider: self.plan_approval_provider,
             },
             self.receiver,
         )
@@ -69,6 +73,10 @@ mod tests {
         assert_eq!(broker.receiver.capacity(), DEFAULT_TUI_INTERACTION_CAPACITY);
         assert_eq!(std::sync::Arc::strong_count(&broker.approval_provider), 1);
         assert_eq!(std::sync::Arc::strong_count(&broker.input_provider), 1);
+        assert_eq!(
+            std::sync::Arc::strong_count(&broker.plan_approval_provider),
+            1
+        );
     }
 
     #[test]
@@ -84,5 +92,9 @@ mod tests {
             1
         );
         assert_eq!(std::sync::Arc::strong_count(&providers.input_provider), 1);
+        assert_eq!(
+            std::sync::Arc::strong_count(&providers.plan_approval_provider),
+            1
+        );
     }
 }
