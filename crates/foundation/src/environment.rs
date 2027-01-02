@@ -3403,20 +3403,13 @@ mod process_lifecycle_tests {
 
     #[tokio::test]
     async fn container_env_maps_workspace_cwd_and_executes_via_runtime_bin() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().unwrap();
         let sub = dir.path().join("pkg").join("sub");
         std::fs::create_dir_all(&sub).unwrap();
-        let fake_bin = dir.path().join("fake-docker.sh");
-        std::fs::write(&fake_bin, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
-        let mut perms = std::fs::metadata(&fake_bin).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&fake_bin, perms).unwrap();
 
         let workspace = Workspace::detect(dir.path()).unwrap();
         let config = ContainerEnvironmentConfig {
-            runtime_bin: fake_bin.to_string_lossy().into_owned(),
+            runtime_bin: "/bin/echo".to_string(),
             container_id: "swebench-test-1".to_string(),
             container_workdir: "/testbed".to_string(),
             docker_host: None,
@@ -3448,13 +3441,13 @@ mod process_lifecycle_tests {
             .await
             .unwrap();
         assert_eq!(out.status_code, Some(0));
-        let lines: Vec<String> = String::from_utf8(out.stdout)
+        let tokens: Vec<String> = String::from_utf8(out.stdout)
             .unwrap()
-            .lines()
+            .split_whitespace()
             .map(str::to_string)
             .collect();
         assert_eq!(
-            lines,
+            tokens,
             vec![
                 "exec",
                 "-w",
