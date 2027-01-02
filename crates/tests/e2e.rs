@@ -1122,6 +1122,7 @@ async fn command_hooks_reserve_tool_budget_before_any_side_effect() {
                     timeout_ms: None,
                 }],
                 post_tool: vec![],
+                stop: Vec::new(),
             })
             .unwrap(),
     );
@@ -1204,6 +1205,7 @@ async fn command_hooks_keep_native_call_results_and_recovery_history_separate() 
                     } else {
                         "printf hook-only-output"
                     })],
+                    stop: Vec::new(),
                 })
                 .unwrap(),
         );
@@ -1389,6 +1391,7 @@ async fn command_hooks_delegation_inherits_parent_capabilities() {
                         timeout_ms: Some(5000),
                     }],
                     post_tool: vec![],
+                    stop: Vec::new(),
                 })
                 .unwrap(),
         );

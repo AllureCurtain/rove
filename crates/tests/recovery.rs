@@ -904,6 +904,13 @@ async fn a_silent_turn_is_recovered_once_with_the_fixed_nudge() {
         1,
         "the recovery turn's conversation must contain the nudge exactly once"
     );
+    assert!(
+        model
+            .last_messages()
+            .last()
+            .is_some_and(|message| message.role == Role::User && message.content == NUDGE),
+        "the silent-turn nudge must be injected as a tail Role::User message"
+    );
     assert_eq!(
         llm_messages(&events),
         vec![String::new(), "recovered answer".to_string()],
@@ -1114,9 +1121,9 @@ async fn cancellation_during_the_recovery_turn_cancels_normally() {
 }
 
 #[tokio::test]
-async fn a_tool_using_run_that_ends_empty_is_not_recovered() {
-    // Detection rule 2: a run that started a tool call already made inspectable
-    // progress, so an empty final answer after tool work is not a silent turn.
+async fn a_tool_using_run_that_ends_empty_is_recovered_once() {
+    // Empty final answer after tool work is recovered once with a tail User
+    // nudge, and stops after that one recovery turn if still empty.
     let (engine, model) = engine_with_observation(
         vec![
             FakeTurn::ToolUse {
@@ -1125,6 +1132,7 @@ async fn a_tool_using_run_that_ends_empty_is_not_recovered() {
                 args: serde_json::json!({"message": "progress"}),
             },
             FakeTurn::Text(String::new()),
+            FakeTurn::Text(String::new()),
             FakeTurn::Text("must never be reached".to_string()),
         ],
         SilentTurnRecoveryPolicy::default(),
@@ -1132,14 +1140,28 @@ async fn a_tool_using_run_that_ends_empty_is_not_recovered() {
 
     let events = collect(&engine, "answer the request").await;
 
-    assert!(recovery_notices(&events).is_empty());
-    assert!(silent_turn_degradations(&events).is_empty());
+    assert_eq!(
+        recovery_notices(&events),
+        vec![("recovering_silent_turn".to_string(), NUDGE.to_string())]
+    );
+    assert_eq!(
+        silent_turn_degradations(&events),
+        vec!["silent_turn_recovery".to_string()]
+    );
     assert_eq!(
         model.call_count(),
-        2,
-        "a tool-using run must terminate without spending a recovery turn"
+        3,
+        "tool turn, empty final turn, and one recovery turn"
     );
-    assert_eq!(model.nudges_in_last_prompt(), 0);
+    assert_eq!(model.nudges_in_last_prompt(), 1);
+    assert!(
+        model
+            .last_messages()
+            .last()
+            .is_some_and(|message| message.role == Role::User && message.content == NUDGE),
+        "recovery nudge must be injected as a tail Role::User message"
+    );
+    assert!(!saw_text(&events, "must never be reached"));
     assert_eq!(final_output(&events).as_deref(), Some(""));
 }
 

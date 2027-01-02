@@ -1201,7 +1201,8 @@
         "description": "Position of a command hook relative to its target tool.",
         "enum": [
           "pre_tool",
-          "post_tool"
+          "post_tool",
+          "stop"
         ],
         "type": "string"
       },
@@ -3154,6 +3155,7 @@
           "model_repairs",
           "finalization_turns",
           "wall_time",
+          "active_time",
           "total_tokens",
           "cost"
         ],
@@ -3194,6 +3196,18 @@
       "ExecutionBudgetLimits": {
         "description": "Independent limits for the lifecycle phases and their observable work.\n`None` means that this phase has not resolved that dimension yet.",
         "properties": {
+          "max_active_time_ms": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            ]
+          },
           "max_cost_microunits": {
             "default": null,
             "description": "Cost enforcement is deferred until provider price metadata exists.",
@@ -3377,6 +3391,11 @@
       "ExecutionBudgetUsage": {
         "description": "Counters consumed by an execution policy.",
         "properties": {
+          "active_execution_ms": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "cache_creation_tokens": {
             "format": "int32",
             "minimum": 0,
@@ -3384,6 +3403,11 @@
           },
           "cached_tokens": {
             "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "compaction_turns": {
+            "format": "int32",
             "minimum": 0,
             "type": "integer"
           },
@@ -3398,14 +3422,32 @@
             "minimum": 0,
             "type": "integer"
           },
+          "cost_unknown": {
+            "type": "boolean"
+          },
+          "dispatched_tool_calls": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "evaluator_turns": {
             "default": 0,
             "format": "int32",
             "minimum": 0,
             "type": "integer"
           },
+          "failed_tool_calls": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "finalization_turns": {
             "default": 0,
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "model_attempts": {
             "format": "int32",
             "minimum": 0,
             "type": "integer"
@@ -3419,6 +3461,11 @@
           "model_turns": {
             "default": 0,
             "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "offline_gap_ms": {
+            "format": "int64",
             "minimum": 0,
             "type": "integer"
           },
@@ -3451,8 +3498,28 @@
             "minimum": 0,
             "type": "integer"
           },
+          "requested_tool_calls": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skipped_tool_calls": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "step_attempts": {
             "default": 0,
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "subagent_turns": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "succeeded_tool_calls": {
             "format": "int32",
             "minimum": 0,
             "type": "integer"
@@ -3465,6 +3532,14 @@
           },
           "total_tokens": {
             "default": 0,
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "usage_incomplete": {
+            "type": "boolean"
+          },
+          "user_wait_ms": {
             "format": "int64",
             "minimum": 0,
             "type": "integer"
@@ -3715,6 +3790,16 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "evidence": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RunEvidenceLedger"
+              }
             ]
           },
           "evidence_refs": {
@@ -12627,6 +12712,53 @@
         ],
         "type": "string"
       },
+      "RunEvidenceLedger": {
+        "description": "Append-only projection of verifiable runtime facts observed during a run.",
+        "properties": {
+          "changes": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ToolMutation"
+            },
+            "type": "array"
+          },
+          "checks": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/VerificationReceipt"
+            },
+            "type": "array"
+          },
+          "degradations": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failures": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "permission_denials": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "skipped": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unknown_effects": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "RunModelSnapshot": {
         "description": "Secret-free provider/model fact pinned for one run.\n\nThis contract lives in Runtime so every shell can persist and compare it\nwithout making Runtime depend on first-party bootstrap configuration.",
         "properties": {
@@ -15734,6 +15866,13 @@
           "status": {
             "$ref": "#/components/schemas/ToolExecutionStatus"
           },
+          "verification_exit_code": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "workspace_changed": {
             "type": "boolean"
           }
@@ -16503,6 +16642,29 @@
           "id",
           "label"
         ],
+        "type": "object"
+      },
+      "VerificationReceipt": {
+        "description": "Receipt for a shell verification command observed during a run.",
+        "properties": {
+          "call_id": {
+            "default": "",
+            "type": "string"
+          },
+          "exit_code": {
+            "default": null,
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "status": {
+            "default": "",
+            "description": "`\"fresh\"`, `\"stale\"`, or `\"failed\"`.",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "WikiBacklink": {

@@ -211,9 +211,43 @@ pub(crate) struct ToolTurnContext<'a> {
     /// run loop drains it when it charges its `ExecutionBudgetTracker`.
     pub subagent_usage_ledger: Arc<std::sync::Mutex<SubUsageLedger>>,
     pub tool_budget: rove_core::SharedToolBudget,
+    pub shared: super::budget::SharedRunBudget,
+    pub retry_policy: super::recovery::ProviderRetryPolicy,
+    pub deadline_cancel: CancellationToken,
     /// Live child cancel handles for this run's `task` calls, shared with the
     /// embedding so a per-subagent stop can reach exactly one subagent.
     pub subagents: SubagentRegistry,
+}
+
+struct TimedInputProvider {
+    inner: Arc<dyn UserInputProvider>,
+    shared: super::budget::SharedRunBudget,
+}
+
+#[async_trait::async_trait]
+impl UserInputProvider for TimedInputProvider {
+    async fn request_input(
+        &self,
+        request: rove_foundation::types::UserInputRequest,
+    ) -> Result<String, ToolError> {
+        let _wait = self.shared.waiting();
+        self.inner.request_input(request).await
+    }
+
+    async fn begin_input(
+        &self,
+        input_id: CallId,
+        request: rove_foundation::types::UserInputRequest,
+    ) -> Result<rove_foundation::types::PendingUserInput, ToolError> {
+        let wait = self.shared.waiting();
+        match self.inner.begin_input(input_id, request).await {
+            Ok(pending) => Ok(rove_foundation::types::PendingUserInput::new(async move {
+                let _wait = wait;
+                pending.resolve().await
+            })),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -221,7 +255,7 @@ pub(crate) struct ToolExecutionRecord {
     pub call: ToolCallAction,
     pub history_output: String,
     pub error_reason: Option<String>,
-    rejected: bool,
+    pub(crate) rejected: bool,
     pub artifacts: Vec<rove_core::ToolArtifactRef>,
 }
 
@@ -316,6 +350,30 @@ impl<'a> ToolTurnContext<'a> {
             && self.hooks.commands().call_cost(tool_name) == 1
     }
 
+    fn is_parallel_readonly_task(&self, call: &ToolCallAction) -> bool {
+        call.name == rove_tools::delegate::DELEGATE_TOOL_NAME
+            && call
+                .args
+                .get("read_only")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            && self
+                .hooks
+                .commands()
+                .pre_tool
+                .iter()
+                .all(|hook| !hook.matches(&call.name))
+            && self.check_agent_capability(&call.name).is_ok()
+            && self.preflight(call, self.approval_decision).is_ok()
+    }
+
+    fn can_run_parallel_readonly_tasks(&self, calls: &[ToolCallAction]) -> bool {
+        (2..=3).contains(&calls.len())
+            && calls
+                .iter()
+                .all(|call| self.is_parallel_readonly_task(call))
+    }
+
     async fn begin_approval(
         &self,
         call_id: CallId,
@@ -351,13 +409,19 @@ impl<'a> ToolTurnContext<'a> {
                 result: Err(error),
             };
         }
+        let input_provider = self.input_provider.as_ref().map(|inner| {
+            Arc::new(TimedInputProvider {
+                inner: Arc::clone(inner),
+                shared: self.shared.clone(),
+            }) as Arc<dyn UserInputProvider>
+        });
         let executor = Executor::with_hooks(self.registry, self.hooks.clone());
         let mut tool_context = runtime_tool_context_with_mode_and_artifacts(
             call.call_id,
             self.workspace,
             self.memory_paths.clone(),
             self.effective_approval_policy(&call.name, approval_decision),
-            self.input_provider.clone(),
+            input_provider,
             self.cancel_token.clone(),
             self.environment.clone(),
             self.tool_artifacts.clone(),
@@ -458,6 +522,9 @@ impl<'a> ToolTurnContext<'a> {
                 self.subagent_depth.saturating_add(1),
                 Arc::clone(&self.subagent_usage_ledger),
                 self.tool_budget.clone(),
+                self.shared.clone(),
+                self.retry_policy.clone(),
+                self.deadline_cancel.clone(),
                 self.subagents.clone(),
                 self.memory_visibility.clone(),
             )
@@ -652,33 +719,77 @@ pub(crate) fn run_tool_turn<'a>(
     action: ToolAction,
 ) -> BoxStream<'a, ToolTurnItem> {
     Box::pin(stream! {
-        if let ToolAction::Batch(calls) = &action
-            && (calls.len() > 8 || !ctx.can_run_parallel_batch(calls) || calls.iter().any(|c| ctx.preflight(c, ctx.approval_decision).is_err()))
-        {
-            let mut records = Vec::new();
-            let mut index = 0;
-            let mut failed = false;
-            while index < calls.len() {
-                let reads = calls[index..].iter().take(8).take_while(|c| ctx.tool_is_parallel_safe(&c.name) && ctx.preflight(c, ctx.approval_decision).is_ok()).count();
-                let end = index + reads.max(1);
-                let action = if reads > 1 { ToolAction::Batch(calls[index..end].to_vec()) } else { ToolAction::Call(calls[index].clone()) };
-                let mut turn = if failed {
-                    defer_tool_turn(action, "earlier tool in this batch failed; remaining calls were not executed".into())
-                } else { run_tool_turn(ctx.clone(), action) };
-                while let Some(item) = turn.next().await {
-                    match item {
-                        ToolTurnItem::Finished(outcome) => {
-                            failed |= reads == 0 && outcome.first_error_reason().is_some();
-                            records.extend(outcome.records);
+        if let ToolAction::Batch(calls) = &action {
+            let is_parallel_reads = calls.len() <= 8
+                && ctx.can_run_parallel_batch(calls)
+                && calls
+                    .iter()
+                    .all(|c| ctx.preflight(c, ctx.approval_decision).is_ok());
+            let is_parallel_tasks = ctx.can_run_parallel_readonly_tasks(calls);
+            if !is_parallel_reads && !is_parallel_tasks {
+                let mut records = Vec::new();
+                let mut index = 0;
+                let mut failed = false;
+                while index < calls.len() {
+                    let reads = calls[index..]
+                        .iter()
+                        .take(8)
+                        .take_while(|c| {
+                            ctx.tool_is_parallel_safe(&c.name)
+                                && ctx.preflight(c, ctx.approval_decision).is_ok()
+                        })
+                        .count();
+                    let readonly_tasks = if reads == 0 {
+                        calls[index..]
+                            .iter()
+                            .take(3)
+                            .take_while(|c| ctx.is_parallel_readonly_task(c))
+                            .count()
+                    } else {
+                        0
+                    };
+                    let count = if reads > 0 {
+                        reads
+                    } else if readonly_tasks > 0 {
+                        readonly_tasks
+                    } else {
+                        1
+                    };
+                    let end = index + count;
+                    let action = if count > 1 {
+                        ToolAction::Batch(calls[index..end].to_vec())
+                    } else {
+                        ToolAction::Call(calls[index].clone())
+                    };
+                    let mut turn = if failed {
+                        defer_tool_turn(
+                            action,
+                            "earlier tool in this batch failed; remaining calls were not executed"
+                                .into(),
+                        )
+                    } else {
+                        run_tool_turn(ctx.clone(), action)
+                    };
+                    while let Some(item) = turn.next().await {
+                        match item {
+                            ToolTurnItem::Finished(outcome) => {
+                                failed |= reads == 0
+                                    && readonly_tasks <= 1
+                                    && outcome.first_error_reason().is_some();
+                                records.extend(outcome.records);
+                            }
+                            ToolTurnItem::Cancelled => {
+                                yield ToolTurnItem::Cancelled;
+                                return;
+                            }
+                            ToolTurnItem::Event(event) => yield ToolTurnItem::Event(event),
                         }
-                        ToolTurnItem::Cancelled => { yield ToolTurnItem::Cancelled; return; }
-                        ToolTurnItem::Event(event) => yield ToolTurnItem::Event(event),
                     }
+                    index = end;
                 }
-                index = end;
+                yield ToolTurnItem::Finished(ToolTurnOutcome { records });
+                return;
             }
-            yield ToolTurnItem::Finished(ToolTurnOutcome { records });
-            return;
         }
         if ctx.has_steer().await {
             let mut deferred = defer_tool_turn(action, "New user input arrived. Reconsider this call.".into());
@@ -686,6 +797,7 @@ pub(crate) fn run_tool_turn<'a>(
             return;
         }
         let mut executions = Vec::new();
+        let mut pre_skipped_records: Vec<(usize, ToolExecutionRecord)> = Vec::new();
         match action {
             ToolAction::Call(call) => {
                 if let Err(error) = ctx.preflight(&call, ApprovalDecision::Approve) {
@@ -721,6 +833,7 @@ pub(crate) fn run_tool_turn<'a>(
                                 reason: APPROVAL_REASON.to_string(),
                             });
                         }
+                        let _wait = pending_approval.rule_id().is_none().then(|| ctx.shared.waiting());
                         tokio::select! {
                             biased;
                             _ = ctx.cancel_token.cancelled() => {
@@ -795,6 +908,44 @@ pub(crate) fn run_tool_turn<'a>(
                         }
                         executions = ctx.execute_parallel_tool_batch(calls) => executions,
                     };
+                } else if ctx.can_run_parallel_readonly_tasks(&calls) {
+                    let count = calls.len();
+                    let streams = calls.into_iter().enumerate().map(|(idx, call)| {
+                        ctx.execute_tool_call_stream(call, ctx.approval_decision)
+                            .map(move |item| (idx, item))
+                    });
+                    let mut merged = futures::stream::select_all(streams);
+                    let mut ordered: Vec<Option<ToolExecution>> =
+                        (0..count).map(|_| None).collect();
+                    while let Some((idx, item)) = merged.next().await {
+                        match item {
+                            ToolExecutionItem::Skipped(call, reason) => {
+                                let (event, record) =
+                                    skip_call(call, reason, ToolSkipStatus::Blocked);
+                                yield ToolTurnItem::Event(event);
+                                pre_skipped_records.push((idx, record));
+                            }
+                            ToolExecutionItem::InputNeeded(input) => {
+                                yield ToolTurnItem::Event(StreamEvent::InputNeeded {
+                                    input_id: input.input_id,
+                                    prompt: input.request.prompt,
+                                    options: input.request.options,
+                                });
+                                let _ = input.acknowledged.send(());
+                            }
+                            ToolExecutionItem::Event(event) => {
+                                yield ToolTurnItem::Event(event);
+                            }
+                            ToolExecutionItem::Finished(execution) => {
+                                ordered[idx] = Some(*execution);
+                            }
+                            ToolExecutionItem::Cancelled => {
+                                yield ToolTurnItem::Cancelled;
+                                return;
+                            }
+                        }
+                    }
+                    executions = ordered.into_iter().flatten().collect();
                 }
             }
         }
@@ -892,6 +1043,12 @@ pub(crate) fn run_tool_turn<'a>(
             }
         }
 
+        pre_skipped_records.sort_by_key(|(idx, _)| *idx);
+        for (idx, record) in pre_skipped_records {
+            let pos = idx.min(records.len());
+            records.insert(pos, record);
+        }
+
         yield ToolTurnItem::Finished(ToolTurnOutcome { records });
     })
 }
@@ -916,6 +1073,7 @@ fn failure_metadata(error: &ToolError) -> ToolExecutionMetadata {
         affected_paths: Vec::new(),
         workspace_changed: false,
         diff_summary: Vec::new(),
+        verification_exit_code: None,
     }
 }
 
@@ -1131,6 +1289,9 @@ mod tests {
             subagent_depth: 0,
             subagent_usage_ledger: Arc::new(std::sync::Mutex::new(SubUsageLedger::default())),
             tool_budget: rove_core::SharedToolBudget::default(),
+            shared: crate::engine::budget::SharedRunBudget::default(),
+            retry_policy: crate::engine::recovery::ProviderRetryPolicy::default(),
+            deadline_cancel: CancellationToken::new(),
             subagents: SubagentRegistry::default(),
         }
     }
@@ -1146,6 +1307,7 @@ mod tests {
             .with_commands(CommandHookConfig {
                 pre_tool: pre.map(entry).into_iter().collect(),
                 post_tool: post.map(entry).into_iter().collect(),
+                stop: Vec::new(),
             })
             .unwrap()
     }
@@ -1418,6 +1580,9 @@ mod tests {
             subagent_depth: 0,
             subagent_usage_ledger: Arc::new(std::sync::Mutex::new(SubUsageLedger::default())),
             tool_budget: rove_core::SharedToolBudget::default(),
+            shared: crate::engine::budget::SharedRunBudget::default(),
+            retry_policy: crate::engine::recovery::ProviderRetryPolicy::default(),
+            deadline_cancel: CancellationToken::new(),
             subagents: SubagentRegistry::default(),
         };
 
@@ -1469,6 +1634,9 @@ mod tests {
             subagent_depth: 1,
             subagent_usage_ledger: Arc::new(std::sync::Mutex::new(SubUsageLedger::default())),
             tool_budget: rove_core::SharedToolBudget::default(),
+            shared: crate::engine::budget::SharedRunBudget::default(),
+            retry_policy: crate::engine::recovery::ProviderRetryPolicy::default(),
+            deadline_cancel: CancellationToken::new(),
             subagents: SubagentRegistry::default(),
         };
         let events = run_tool_turn(ctx, ToolAction::Call(ToolCallAction {
@@ -1517,6 +1685,9 @@ mod tests {
             subagent_depth: 0,
             subagent_usage_ledger: Arc::new(std::sync::Mutex::new(SubUsageLedger::default())),
             tool_budget: rove_core::SharedToolBudget::default(),
+            shared: crate::engine::budget::SharedRunBudget::default(),
+            retry_policy: crate::engine::recovery::ProviderRetryPolicy::default(),
+            deadline_cancel: CancellationToken::new(),
             subagents: SubagentRegistry::default(),
         };
         let action = ToolAction::Call(ToolCallAction {
@@ -1573,6 +1744,9 @@ mod tests {
             subagent_depth: 0,
             subagent_usage_ledger: Arc::new(std::sync::Mutex::new(SubUsageLedger::default())),
             tool_budget: rove_core::SharedToolBudget::default(),
+            shared: crate::engine::budget::SharedRunBudget::default(),
+            retry_policy: crate::engine::recovery::ProviderRetryPolicy::default(),
+            deadline_cancel: CancellationToken::new(),
             subagents: SubagentRegistry::default(),
         };
         let items = run_tool_turn(

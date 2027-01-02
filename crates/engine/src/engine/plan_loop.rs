@@ -1,5 +1,10 @@
 //! Durable plan lifecycle, bounded step attempts and finalization.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
 use async_stream::stream;
 use futures::StreamExt;
 use futures::stream::BoxStream;
@@ -22,8 +27,9 @@ use rove_foundation::execution::{
     ExecutionBudgetUsage, ExecutionDegradation, ExecutionLifecycleState, ExecutionPhase,
     FinalizationMode, FinalizerPolicy, PlanAmbiguity, PlanAmbiguityKind, PlanDecisionKind,
     PlanDecisionRecord, PlanFinishReason, PlanIdentity, PlanRevision, ProcedureApplication,
-    ProcedureDeviation, ProcedureDeviationReason, StepAttempt, StepCompletionBasis,
-    StepLedgerState, StepRecord, StepRecordStatus, planned_step_failure_message,
+    ProcedureDeviation, ProcedureDeviationReason, RunEvidenceLedger, StepAttempt,
+    StepCompletionBasis, StepLedgerState, StepRecord, StepRecordStatus,
+    planned_step_failure_message,
 };
 use rove_foundation::types::{Message, PlanStep, TaskPlan, TerminationReason, Usage};
 
@@ -82,25 +88,63 @@ pub(crate) fn run_planned_loop<'a>(
             goal_message.content_blocks = state.content_blocks.clone();
             state.working_memory.push(goal_message);
         }
+        let mut consumed = state.execution_lifecycle.budget_usage.clone();
+        if let Some(last_active_ms) = state.execution_lifecycle.last_active_at_ms {
+            let gap = chrono::Utc::now()
+                .timestamp_millis()
+                .saturating_sub(last_active_ms)
+                .max(0) as u64;
+            consumed.offline_gap_ms = consumed.offline_gap_ms.saturating_add(gap);
+        }
         let mut budget = ExecutionBudgetTracker::new(
             ctx.execution_policy.budgets.clone(),
-            state.execution_lifecycle.budget_usage.clone(),
+            consumed,
             false,
         );
+        let shared = super::budget::SharedRunBudget::new(
+            ctx.execution_policy.budgets.clone(),
+            budget.usage().clone(),
+        );
+        ctx.shared = shared.clone();
+        let remaining_tools = ctx
+            .execution_policy
+            .budgets
+            .max_tool_calls
+            .map(|limit| limit.saturating_sub(budget.usage().tool_calls));
+        ctx.tool_budget = rove_core::SharedToolBudget::new(remaining_tools);
+        let mut evidence = state.execution_lifecycle.evidence.clone().unwrap_or_default();
         let cancel_token = cancel_token.child_token();
         let _cancel_on_exit = cancel_token.clone().drop_guard();
         let deadline_cancel = CancellationToken::new();
+        ctx.deadline_cancel = deadline_cancel.clone();
         let deadline = budget.wall_time_deadline().map(tokio::time::Instant::from_std);
-        if let Some(deadline) = deadline {
+        let wall_timed_out = Arc::new(AtomicBool::new(false));
+        let active_timed_out = Arc::new(AtomicBool::new(false));
+        if deadline.is_some() || ctx.execution_policy.budgets.max_active_time_ms.is_some() {
             let run_cancel = cancel_token.clone();
             let deadline_cancel = deadline_cancel.clone();
+            let shared_watch = ctx.shared.clone();
+            let wall_timed_out = Arc::clone(&wall_timed_out);
+            let active_timed_out = Arc::clone(&active_timed_out);
             tokio::spawn(async move {
                 tokio::select! {
-                    _ = tokio::time::sleep_until(deadline) => {
+                    biased;
+                    _ = run_cancel.cancelled() => {}
+                    _ = async {
+                        match deadline {
+                            Some(deadline) => tokio::time::sleep_until(deadline).await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        wall_timed_out.store(true, Ordering::Release);
                         deadline_cancel.cancel();
                         run_cancel.cancel();
                     }
-                    _ = run_cancel.cancelled() => {}
+                    _ = shared_watch.active_deadline() => {
+                        active_timed_out.store(true, Ordering::Release);
+                        deadline_cancel.cancel();
+                        run_cancel.cancel();
+                    }
                 }
             });
         }
@@ -108,10 +152,28 @@ pub(crate) fn run_planned_loop<'a>(
         macro_rules! check_deadline {
             () => {
                 if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+                    wall_timed_out.store(true, Ordering::Release);
+                    deadline_cancel.cancel();
+                    cancel_token.cancel();
+                } else if ctx
+                    .execution_policy
+                    .budgets
+                    .max_active_time_ms
+                    .is_some_and(|limit| ctx.shared.snapshot().active_execution_ms >= limit)
+                {
+                    active_timed_out.store(true, Ordering::Release);
                     deadline_cancel.cancel();
                     cancel_token.cancel();
                 }
             };
+        }
+        macro_rules! emit {
+            ($event:expr) => {{
+                let event = $event;
+                ctx.shared.observe(&event);
+                evidence.observe(&event);
+                yield LoopItem::Event(event);
+            }};
         }
         let mut plan_identity = ledger.plan_identity().unwrap_or_else(PlanIdentity::fresh);
         let capability_summary = ctx.capability_snapshot.planner_summary();
@@ -123,8 +185,15 @@ pub(crate) fn run_planned_loop<'a>(
         macro_rules! finish_planned {
             ($finish_reason:expr, $direct_output:expr) => {{
                 check_deadline!();
-                let finish_reason = if deadline_cancel.is_cancelled() {
+                budget.record_runtime_metrics(&ctx.shared.snapshot());
+                let timed_out_wall = wall_timed_out.load(Ordering::Acquire);
+                let timed_out_active = active_timed_out.load(Ordering::Acquire);
+                let finish_reason = if timed_out_wall {
                     let exhaustion = budget.exhaust_wall_time(ExecutionPhase::Step);
+                    budget.mark_exhausted(exhaustion);
+                    PlanFinishReason::BudgetExhausted
+                } else if timed_out_active {
+                    let exhaustion = budget.exhaust_active_time(ExecutionPhase::Step);
                     budget.mark_exhausted(exhaustion);
                     PlanFinishReason::BudgetExhausted
                 } else {
@@ -139,6 +208,7 @@ pub(crate) fn run_planned_loop<'a>(
                         policy: &ctx.execution_policy,
                         original_goal: &state.user_message,
                         cancel: cancel_token.clone(),
+                        shared: &ctx.shared,
                     },
                     finalizer,
                     FinalizationEvidence {
@@ -146,16 +216,19 @@ pub(crate) fn run_planned_loop<'a>(
                         revisions: &revisions,
                         records: &records,
                         direct_output: direct_output.as_deref(),
+                        evidence: (!evidence.is_empty()).then_some(&evidence),
                     },
                     &mut budget,
                     &deadline_cancel,
+                    timed_out_wall,
+                    timed_out_active,
                 )
                 .await;
                 for event in transition.events {
-                    yield LoopItem::Event(event);
+                    emit!(event);
                 }
                 yield LoopItem::Complete {
-                    reason: if deadline_cancel.is_cancelled() {
+                    reason: if timed_out_wall || timed_out_active {
                         TerminationReason::TimeLimit
                     } else {
                         transition.reason
@@ -168,6 +241,7 @@ pub(crate) fn run_planned_loop<'a>(
 
         check_deadline!();
         if budget.refresh_wall_time(ExecutionPhase::Run).is_err() {
+            wall_timed_out.store(true, Ordering::Release);
             deadline_cancel.cancel();
             cancel_token.cancel();
         }
@@ -177,10 +251,13 @@ pub(crate) fn run_planned_loop<'a>(
         if state.plan.is_none() {
             if let Err(exhaustion) = budget.reserve_model_turn(ExecutionPhase::Planner) {
                 budget.mark_exhausted(exhaustion);
-                yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+                emit!(StreamEvent::ExecutionBudgetUpdated {
                     phase: ExecutionPhase::Planner,
                     snapshot: Box::new(budget.snapshot()),
                 });
+                finish_planned!(PlanFinishReason::BudgetExhausted, None);
+            }
+            if ctx.shared.reserve(false, false).is_err() {
                 finish_planned!(PlanFinishReason::BudgetExhausted, None);
             }
             let mut usage = Usage::default();
@@ -190,9 +267,10 @@ pub(crate) fn run_planned_loop<'a>(
                 // A new plan is scoped to this goal. Replanning supplies its own failure history.
                 result = planner.draft_accounted(ctx.model, &state.user_message, &[], planner_context, &mut usage) => Some(result),
             };
+            ctx.shared.charge(&usage);
             if let Err(exhaustion) = budget.record_tokens(&usage, ExecutionPhase::Planner) {
                 budget.mark_exhausted(exhaustion);
-                yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+                emit!(StreamEvent::ExecutionBudgetUpdated {
                     phase: ExecutionPhase::Planner,
                     snapshot: Box::new(budget.snapshot()),
                 });
@@ -208,7 +286,7 @@ pub(crate) fn run_planned_loop<'a>(
                         ExecutionPhase::Planner,
                     ) {
                         budget.mark_exhausted(exhaustion);
-                        yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+                        emit!(StreamEvent::ExecutionBudgetUpdated {
                             phase: ExecutionPhase::Planner,
                             snapshot: Box::new(budget.snapshot()),
                         });
@@ -229,12 +307,12 @@ pub(crate) fn run_planned_loop<'a>(
                         }
                     };
                     ledger.plan_lifecycle.push_revision(revision.clone());
-                    yield LoopItem::Event(StreamEvent::PlanCreated {
+                    emit!(StreamEvent::PlanCreated {
                         plan: drafted.clone(),
                         identity: plan_identity.clone(),
                         plan_revision: Some(Box::new(revision)),
                     });
-                    yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+                    emit!(StreamEvent::ExecutionBudgetUpdated {
                         phase: ExecutionPhase::Planner,
                         snapshot: Box::new(budget.snapshot()),
                     });
@@ -250,7 +328,7 @@ pub(crate) fn run_planned_loop<'a>(
                     if let Some(provider) = ctx.plan_approval_provider.clone() {
                         let approval_id = rove_core::CallId::new();
                         let offered_modes = offered_plan_modes(ctx.approval_policy);
-                        yield LoopItem::Event(StreamEvent::PlanApprovalNeeded {
+                        emit!(StreamEvent::PlanApprovalNeeded {
                             approval_id,
                             plan: drafted.clone(),
                             identity: plan_identity.clone(),
@@ -262,29 +340,33 @@ pub(crate) fn run_planned_loop<'a>(
                             offered_modes,
                         };
                         check_deadline!();
-                        let decision = tokio::select! {
-                            biased;
-                            _ = cancel_token.cancelled() => {
-                                yield LoopItem::Event(StreamEvent::PlanApprovalResolved {
-                                    approval_id,
-                                    approved_policy: None,
-                                    feedback: None,
-                                });
-                                finish_planned!(PlanFinishReason::Cancelled, None);
-                            }
-                            decision = async {
-                                match provider.begin_plan_approval(request).await {
-                                    Ok(pending) => pending.resolve().await,
-                                    Err(_) => rove_foundation::types::PlanApprovalDecision::Reject(
-                                        None,
-                                    ),
+                        let decision = {
+                            let _wait = ctx.shared.waiting();
+                            tokio::select! {
+                                biased;
+                                _ = cancel_token.cancelled() => {
+                                    drop(_wait);
+                                    emit!(StreamEvent::PlanApprovalResolved {
+                                        approval_id,
+                                        approved_policy: None,
+                                        feedback: None,
+                                    });
+                                    finish_planned!(PlanFinishReason::Cancelled, None);
                                 }
-                            } => decision,
+                                decision = async {
+                                    match provider.begin_plan_approval(request).await {
+                                        Ok(pending) => pending.resolve().await,
+                                        Err(_) => rove_foundation::types::PlanApprovalDecision::Reject(
+                                            None,
+                                        ),
+                                    }
+                                } => decision,
+                            }
                         };
                         match decision {
                             rove_foundation::types::PlanApprovalDecision::Approve(policy) => {
                                 ctx.approval_policy = policy;
-                                yield LoopItem::Event(StreamEvent::PlanApprovalResolved {
+                                emit!(StreamEvent::PlanApprovalResolved {
                                     approval_id,
                                     approved_policy: Some(policy),
                                     feedback: None,
@@ -295,7 +377,7 @@ pub(crate) fn run_planned_loop<'a>(
                                 // event itself so the trace/report record the
                                 // rejection review verbatim — the re-gate on the
                                 // next turn is unchanged.
-                                yield LoopItem::Event(StreamEvent::PlanApprovalResolved {
+                                emit!(StreamEvent::PlanApprovalResolved {
                                     approval_id,
                                     approved_policy: None,
                                     feedback: feedback.map(Box::new),
@@ -345,7 +427,7 @@ pub(crate) fn run_planned_loop<'a>(
                 }
             };
             ledger.plan_lifecycle.push_revision(revision.clone());
-            yield LoopItem::Event(StreamEvent::PlanCreated {
+            emit!(StreamEvent::PlanCreated {
                 plan: active_plan.clone(),
                 identity: plan_identity.clone(),
                 plan_revision: Some(Box::new(revision)),
@@ -362,7 +444,7 @@ pub(crate) fn run_planned_loop<'a>(
                 budget.validate_plan_steps(active_plan.steps.len(), ExecutionPhase::Planner)
         {
             budget.mark_exhausted(exhaustion);
-            yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+            emit!(StreamEvent::ExecutionBudgetUpdated {
                 phase: ExecutionPhase::Planner,
                 snapshot: Box::new(budget.snapshot()),
             });
@@ -379,7 +461,7 @@ pub(crate) fn run_planned_loop<'a>(
         {
             let record = interrupted_step_record(&active_attempt);
             ledger.step_records.push(record.clone());
-            yield LoopItem::Event(StreamEvent::StepResult {
+            emit!(StreamEvent::StepResult {
                 record: Box::new(record),
             });
         }
@@ -426,6 +508,7 @@ pub(crate) fn run_planned_loop<'a>(
                         policy: &ctx.execution_policy,
                         original_goal: &state.user_message,
                         cancel: cancel_token.clone(),
+                        shared: &ctx.shared,
                     },
                     evaluator,
                     EvaluationEvidence {
@@ -439,11 +522,11 @@ pub(crate) fn run_planned_loop<'a>(
                 )
                 .await;
                 for event in evaluation.events {
-                    yield LoopItem::Event(event);
+                    emit!(event);
                 }
                 let decision = evaluation.decision;
                 ledger.plan_lifecycle.push_decision(decision.clone());
-                yield LoopItem::Event(StreamEvent::PlanDecision {
+                emit!(StreamEvent::PlanDecision {
                     record: Box::new(decision.clone()),
                 });
 
@@ -457,7 +540,7 @@ pub(crate) fn run_planned_loop<'a>(
                     PlanDecisionKind::ReplaceRemaining => {
                         if let Err(exhaustion) = budget.reserve_plan_revision() {
                             budget.mark_exhausted(exhaustion);
-                            yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+                            emit!(StreamEvent::ExecutionBudgetUpdated {
                                 phase: ExecutionPhase::Replanner,
                                 snapshot: Box::new(budget.snapshot()),
                             });
@@ -465,10 +548,13 @@ pub(crate) fn run_planned_loop<'a>(
                         }
                         if let Err(exhaustion) = budget.reserve_model_turn(ExecutionPhase::Replanner) {
                             budget.mark_exhausted(exhaustion);
-                            yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+                            emit!(StreamEvent::ExecutionBudgetUpdated {
                                 phase: ExecutionPhase::Replanner,
                                 snapshot: Box::new(budget.snapshot()),
                             });
+                            finish_planned!(PlanFinishReason::BudgetExhausted, final_output.clone());
+                        }
+                        if ctx.shared.reserve(false, false).is_err() {
                             finish_planned!(PlanFinishReason::BudgetExhausted, final_output.clone());
                         }
                         let mut usage = Usage::default();
@@ -488,9 +574,10 @@ pub(crate) fn run_planned_loop<'a>(
                             cancel_token.clone(),
                             &mut usage,
                         ).await;
+                        ctx.shared.charge(&usage);
                         if let Err(exhaustion) = budget.record_tokens(&usage, ExecutionPhase::Replanner) {
                             budget.mark_exhausted(exhaustion);
-                            yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+                            emit!(StreamEvent::ExecutionBudgetUpdated {
                                 phase: ExecutionPhase::Replanner,
                                 snapshot: Box::new(budget.snapshot()),
                             });
@@ -510,7 +597,7 @@ pub(crate) fn run_planned_loop<'a>(
                             ExecutionPhase::Replanner,
                         ) {
                             budget.mark_exhausted(exhaustion);
-                            yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+                            emit!(StreamEvent::ExecutionBudgetUpdated {
                                 phase: ExecutionPhase::Replanner,
                                 snapshot: Box::new(budget.snapshot()),
                             });
@@ -520,11 +607,11 @@ pub(crate) fn run_planned_loop<'a>(
                         plan_identity = revision.identity();
                         ledger.set_plan_identity(&plan_identity);
                         ledger.plan_lifecycle.push_revision(revision.clone());
-                        yield LoopItem::Event(StreamEvent::PlanRevised {
+                        emit!(StreamEvent::PlanRevised {
                             plan: replacement.clone(),
                             revision: Box::new(revision),
                         });
-                        yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+                        emit!(StreamEvent::ExecutionBudgetUpdated {
                             phase: ExecutionPhase::Replanner,
                             snapshot: Box::new(budget.snapshot()),
                         });
@@ -574,7 +661,7 @@ pub(crate) fn run_planned_loop<'a>(
                 let reason = record_reason(&record);
                 if let Err(exhaustion) = budget.reserve_plan_revision() {
                     budget.mark_exhausted(exhaustion);
-                    yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+                    emit!(StreamEvent::ExecutionBudgetUpdated {
                         phase: ExecutionPhase::Replanner,
                         snapshot: Box::new(budget.snapshot()),
                     });
@@ -582,10 +669,13 @@ pub(crate) fn run_planned_loop<'a>(
                 }
                 if let Err(exhaustion) = budget.reserve_model_turn(ExecutionPhase::Replanner) {
                     budget.mark_exhausted(exhaustion);
-                    yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+                    emit!(StreamEvent::ExecutionBudgetUpdated {
                         phase: ExecutionPhase::Replanner,
                         snapshot: Box::new(budget.snapshot()),
                     });
+                    finish_planned!(PlanFinishReason::BudgetExhausted, final_output.clone());
+                }
+                if ctx.shared.reserve(false, false).is_err() {
                     finish_planned!(PlanFinishReason::BudgetExhausted, final_output.clone());
                 }
                 let mut usage = Usage::default();
@@ -605,9 +695,10 @@ pub(crate) fn run_planned_loop<'a>(
                     cancel_token.clone(),
                     &mut usage,
                 ).await;
+                ctx.shared.charge(&usage);
                 if let Err(exhaustion) = budget.record_tokens(&usage, ExecutionPhase::Replanner) {
                     budget.mark_exhausted(exhaustion);
-                    yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+                    emit!(StreamEvent::ExecutionBudgetUpdated {
                         phase: ExecutionPhase::Replanner,
                         snapshot: Box::new(budget.snapshot()),
                     });
@@ -627,7 +718,7 @@ pub(crate) fn run_planned_loop<'a>(
                     ExecutionPhase::Replanner,
                 ) {
                     budget.mark_exhausted(exhaustion);
-                    yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+                    emit!(StreamEvent::ExecutionBudgetUpdated {
                         phase: ExecutionPhase::Replanner,
                         snapshot: Box::new(budget.snapshot()),
                     });
@@ -637,11 +728,11 @@ pub(crate) fn run_planned_loop<'a>(
                 plan_identity = revision.identity();
                 ledger.set_plan_identity(&plan_identity);
                 ledger.plan_lifecycle.push_revision(revision.clone());
-                yield LoopItem::Event(StreamEvent::PlanRevised {
+                emit!(StreamEvent::PlanRevised {
                     plan: replacement.clone(),
                     revision: Box::new(revision),
                 });
-                yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+                emit!(StreamEvent::ExecutionBudgetUpdated {
                     phase: ExecutionPhase::Replanner,
                     snapshot: Box::new(budget.snapshot()),
                 });
@@ -653,7 +744,7 @@ pub(crate) fn run_planned_loop<'a>(
                 if let Some(rx) = ctx.steer_rx.as_ref() {
                     let mut r = rx.lock().await;
                     while let Ok(msg) = r.try_recv() {
-                        yield LoopItem::Event(crate::engine::control::steer_dropped_event(
+                        emit!(crate::engine::control::steer_dropped_event(
                             msg.id.0,
                             msg.unified_message,
                             "cancelled".to_string(),
@@ -681,7 +772,7 @@ pub(crate) fn run_planned_loop<'a>(
                     if let Some(lifecycle) = ctx.steer_lifecycle.as_ref() {
                         lifecycle.accepted(accepted.clone()).await;
                     }
-                    yield LoopItem::Event(crate::engine::control::steer_accepted_event(msg));
+                    emit!(crate::engine::control::steer_accepted_event(msg));
                     accepted_steer_ids.push(accepted);
                 }
             }
@@ -692,7 +783,7 @@ pub(crate) fn run_planned_loop<'a>(
 
             if let Err(exhaustion) = budget.refresh_wall_time(ExecutionPhase::Step) {
                 budget.mark_exhausted(exhaustion);
-                yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+                emit!(StreamEvent::ExecutionBudgetUpdated {
                     phase: ExecutionPhase::Step,
                     snapshot: Box::new(budget.snapshot()),
                 });
@@ -726,7 +817,7 @@ pub(crate) fn run_planned_loop<'a>(
 
             if let Err(exhaustion) = budget.reserve_step_attempt() {
                 budget.mark_exhausted(exhaustion);
-                yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+                emit!(StreamEvent::ExecutionBudgetUpdated {
                     phase: ExecutionPhase::Step,
                     snapshot: Box::new(budget.snapshot()),
                 });
@@ -736,7 +827,7 @@ pub(crate) fn run_planned_loop<'a>(
                 Ok(limit) => limit,
                 Err(exhaustion) => {
                     budget.mark_exhausted(exhaustion);
-                    yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+                    emit!(StreamEvent::ExecutionBudgetUpdated {
                         phase: ExecutionPhase::Step,
                         snapshot: Box::new(budget.snapshot()),
                     });
@@ -782,14 +873,14 @@ pub(crate) fn run_planned_loop<'a>(
                 started_at: chrono::Utc::now().to_rfc3339(),
             };
             ledger.active_step_attempt = Some(attempt.clone());
-            yield LoopItem::Event(StreamEvent::PlanStepStarted {
+            emit!(StreamEvent::PlanStepStarted {
                 step: current_step.clone(),
                 index: current_index,
                 attempt: attempt.clone(),
                 budget: Box::new(budget.snapshot()),
             });
             for application in &procedure_context.applications {
-                yield LoopItem::Event(StreamEvent::ProcedureApplied {
+                emit!(StreamEvent::ProcedureApplied {
                     application: Box::new(application.clone()),
                 });
             }
@@ -816,7 +907,7 @@ pub(crate) fn run_planned_loop<'a>(
             let runner_result = loop {
                 check_deadline!();
                 match runner.next().await {
-                    Some(StepRunnerItem::Event(event)) => yield LoopItem::Event(event),
+                    Some(StepRunnerItem::Event(event)) => emit!(event),
                     Some(StepRunnerItem::Finished(result)) => break Some(result),
                     None => break None,
                 }
@@ -834,11 +925,11 @@ pub(crate) fn run_planned_loop<'a>(
                 );
                 ledger.active_step_attempt = None;
                 ledger.step_records.push(record.clone());
-                yield LoopItem::Event(StreamEvent::StepResult {
+                emit!(StreamEvent::StepResult {
                     record: Box::new(record.clone()),
                 });
                 for deviation in &record.procedure_deviations {
-                    yield LoopItem::Event(StreamEvent::ProcedureDeviation {
+                    emit!(StreamEvent::ProcedureDeviation {
                         record_id: record.record_id.clone(),
                         deviation: Box::new(deviation.clone()),
                     });
@@ -860,11 +951,11 @@ pub(crate) fn run_planned_loop<'a>(
             }
             ledger.active_step_attempt = None;
             ledger.step_records.push(record.clone());
-            yield LoopItem::Event(StreamEvent::StepResult {
+            emit!(StreamEvent::StepResult {
                 record: Box::new(record.clone()),
             });
             for deviation in &record.procedure_deviations {
-                yield LoopItem::Event(StreamEvent::ProcedureDeviation {
+                emit!(StreamEvent::ProcedureDeviation {
                     record_id: record.record_id.clone(),
                     deviation: Box::new(deviation.clone()),
                 });
@@ -891,7 +982,8 @@ pub(crate) fn run_planned_loop<'a>(
                     budget.mark_exhausted(exhaustion);
                 }
             }
-            yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+            budget.record_runtime_metrics(&ctx.shared.snapshot());
+            emit!(StreamEvent::ExecutionBudgetUpdated {
                 phase: ExecutionPhase::Step,
                 snapshot: Box::new(budget.snapshot()),
             });
@@ -912,6 +1004,7 @@ struct LifecycleContext<'a> {
     policy: &'a rove_foundation::execution::ExecutionPolicy,
     original_goal: &'a str,
     cancel: CancellationToken,
+    shared: &'a super::budget::SharedRunBudget,
 }
 
 /// The recorded evidence one evaluator decision is made from.
@@ -934,6 +1027,7 @@ async fn evaluate_record_transition(
         policy,
         original_goal,
         cancel,
+        shared,
     } = lifecycle;
     let EvaluationEvidence {
         revision,
@@ -991,6 +1085,23 @@ async fn evaluate_record_transition(
                 events,
             };
         }
+        if shared.reserve(false, false).is_err() {
+            events.push(StreamEvent::ExecutionBudgetUpdated {
+                phase: ExecutionPhase::Evaluator,
+                snapshot: Box::new(budget.snapshot()),
+            });
+            events.push(StreamEvent::ExecutionDegraded {
+                record: degradation(
+                    ExecutionPhase::Evaluator,
+                    "evaluator_budget_fallback",
+                    "Model evaluation was skipped because its execution budget was unavailable.",
+                ),
+            });
+            return EvaluationTransition {
+                decision: fallback,
+                events,
+            };
+        }
         let budget_snapshot = budget.snapshot();
         let context = ModelEvaluationContext {
             original_goal,
@@ -1005,6 +1116,7 @@ async fn evaluate_record_transition(
         let evaluation = evaluator
             .evaluate_model(model, context, cancel.clone(), &mut usage)
             .await;
+        shared.charge(&usage);
         if let Err(exhaustion) = budget.record_tokens(&usage, ExecutionPhase::Evaluator) {
             budget.mark_exhausted(exhaustion);
         }
@@ -1057,6 +1169,7 @@ struct FinalizationEvidence<'a> {
     revisions: &'a [PlanRevision],
     records: &'a [StepRecord],
     direct_output: Option<&'a str>,
+    evidence: Option<&'a RunEvidenceLedger>,
 }
 
 async fn finalize_planned_run(
@@ -1065,18 +1178,22 @@ async fn finalize_planned_run(
     evidence: FinalizationEvidence<'_>,
     budget: &mut ExecutionBudgetTracker,
     deadline_cancel: &CancellationToken,
+    wall_timed_out: bool,
+    active_timed_out: bool,
 ) -> PlannedFinalization {
     let LifecycleContext {
         model,
         policy,
         original_goal,
         cancel,
+        shared,
     } = lifecycle;
     let FinalizationEvidence {
         finish_reason,
         revisions,
         records,
         direct_output,
+        evidence,
     } = evidence;
     let preferred_mode = if policy.finalizer_policy == FinalizerPolicy::ModelPreferred {
         FinalizationMode::Model
@@ -1092,6 +1209,7 @@ async fn finalize_planned_run(
         records,
         budget: &budget_before,
         direct_output,
+        evidence,
     };
     let started = finalizer.started_record(&context, preferred_mode);
     let mut events = vec![StreamEvent::FinalizationStarted {
@@ -1114,6 +1232,7 @@ async fn finalize_planned_run(
                         &mut usage,
                     )
                     .await;
+                shared.charge(&usage);
                 if let Err(exhaustion) = budget.record_tokens(&usage, ExecutionPhase::Finalizer) {
                     budget.mark_exhausted(exhaustion);
                 }
@@ -1144,8 +1263,16 @@ async fn finalize_planned_run(
         }
     }
 
-    let timed_out = deadline_cancel.is_cancelled();
-    let finish_reason = if timed_out {
+    budget.record_runtime_metrics(&shared.snapshot());
+    let finish_reason = if wall_timed_out {
+        let exhaustion = budget.exhaust_wall_time(ExecutionPhase::Finalizer);
+        budget.mark_exhausted(exhaustion);
+        PlanFinishReason::BudgetExhausted
+    } else if active_timed_out {
+        let exhaustion = budget.exhaust_active_time(ExecutionPhase::Finalizer);
+        budget.mark_exhausted(exhaustion);
+        PlanFinishReason::BudgetExhausted
+    } else if deadline_cancel.is_cancelled() {
         let exhaustion = budget.exhaust_wall_time(ExecutionPhase::Finalizer);
         budget.mark_exhausted(exhaustion);
         PlanFinishReason::BudgetExhausted
@@ -1193,7 +1320,9 @@ async fn finalize_planned_run(
             });
             match exhausted_dimension {
                 Some(ExecutionBudgetDimension::TotalTokens) => TerminationReason::TokenLimit,
-                Some(ExecutionBudgetDimension::WallTime) => TerminationReason::TimeLimit,
+                Some(ExecutionBudgetDimension::WallTime | ExecutionBudgetDimension::ActiveTime) => {
+                    TerminationReason::TimeLimit
+                }
                 _ if context_token_limited => TerminationReason::TokenLimit,
                 _ => TerminationReason::StepLimit,
             }
@@ -1850,6 +1979,7 @@ fn budget_dimension_code(dimension: ExecutionBudgetDimension) -> &'static str {
         ExecutionBudgetDimension::ModelRepairs => "model_repairs",
         ExecutionBudgetDimension::FinalizationTurns => "finalization_turns",
         ExecutionBudgetDimension::WallTime => "wall_time",
+        ExecutionBudgetDimension::ActiveTime => "active_time",
         ExecutionBudgetDimension::TotalTokens => "total_tokens",
         ExecutionBudgetDimension::Cost => "cost",
     }

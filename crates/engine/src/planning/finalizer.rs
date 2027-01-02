@@ -4,8 +4,8 @@ use tokio_util::sync::CancellationToken;
 
 use rove_foundation::execution::{
     ExecutionBudgetUsage, ExecutionStrategy, FinalOutcomeStatus, FinalizationMode,
-    FinalizationPhase, FinalizationRecord, PlanFinishReason, PlanRevision, StepRecord,
-    StepRecordStatus,
+    FinalizationPhase, FinalizationRecord, PlanFinishReason, PlanRevision, RunEvidenceLedger,
+    StepRecord, StepRecordStatus,
 };
 use rove_foundation::types::{Message, Usage};
 use rove_models::ModelClient;
@@ -30,6 +30,7 @@ pub(crate) struct FinalizationContext<'a> {
     pub records: &'a [StepRecord],
     pub budget: &'a ExecutionBudgetUsage,
     pub direct_output: Option<&'a str>,
+    pub evidence: Option<&'a RunEvidenceLedger>,
 }
 
 #[derive(Debug, Clone)]
@@ -78,6 +79,7 @@ impl Finalizer {
             incomplete_step_ids: incomplete_step_ids(context.records),
             budget_before: context.budget.clone(),
             budget_after: context.budget.clone(),
+            evidence: context.evidence.cloned(),
         }
     }
 
@@ -154,6 +156,7 @@ impl Finalizer {
             "plan_revisions": revisions,
             "step_records": records,
             "budget_usage": context.budget,
+            "evidence": context.evidence,
             "required_outcome": outcome_for_reason(context.finish_reason),
         });
         let messages = vec![
@@ -277,6 +280,62 @@ fn deterministic_output(context: &FinalizationContext<'_>) -> String {
     if !mutations.is_empty() {
         lines.push(format!("Workspace mutations: {}", mutations.join(", ")));
     }
+    if let Some(ledger) = context.evidence
+        && !ledger.is_empty()
+    {
+        if mutations.is_empty() && !ledger.changes.is_empty() {
+            lines.push("Changed files:".to_string());
+            for change in ledger.changes.iter().take(128) {
+                let hash_note = match (
+                    change.before_version.as_deref(),
+                    change.after_version.as_deref(),
+                ) {
+                    (Some(before), Some(after)) => format!(
+                        " ({} -> {})",
+                        short_hash_prefix(before),
+                        short_hash_prefix(after)
+                    ),
+                    (None, Some(after)) => format!(" (after {})", short_hash_prefix(after)),
+                    (Some(before), None) => format!(" (before {})", short_hash_prefix(before)),
+                    (None, None) => String::new(),
+                };
+                lines.push(format!(
+                    "- {:?}:{}{}",
+                    change.operation, change.path, hash_note
+                ));
+            }
+        }
+        if !ledger.checks.is_empty() {
+            lines.push("Verification checks:".to_string());
+            for check in ledger.checks.iter().take(64) {
+                let exit = check
+                    .exit_code
+                    .map_or_else(|| "none".to_string(), |code| code.to_string());
+                lines.push(format!(
+                    "- {} ({}, exit_code={})",
+                    bounded(&check.call_id, 128),
+                    bounded(&check.status, 32),
+                    exit
+                ));
+            }
+        }
+        if !ledger.permission_denials.is_empty() {
+            lines.push("Blocked or rejected calls:".to_string());
+            for denial in ledger.permission_denials.iter().take(32) {
+                lines.push(format!("- {}", bounded(denial, 512)));
+            }
+        }
+        if ledger.unknown_effects > 0
+            || ledger.failures > 0
+            || ledger.degradations > 0
+            || ledger.skipped > 0
+        {
+            lines.push(format!(
+                "Evidence summary: skipped={}, failures={}, unknown_effects={}, degradations={}",
+                ledger.skipped, ledger.failures, ledger.unknown_effects, ledger.degradations
+            ));
+        }
+    }
     if context.finish_reason != PlanFinishReason::Completed {
         lines.push(
             "A fuller success answer was not produced because the recorded outcome is non-success."
@@ -344,6 +403,11 @@ fn bounded(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
 }
 
+fn short_hash_prefix(version: &str) -> String {
+    let raw = version.strip_prefix("sha256:").unwrap_or(version);
+    raw.chars().take(8).collect()
+}
+
 fn extract_json_object(raw: &str) -> Option<&str> {
     let start = raw.find('{')?;
     let mut depth = 0usize;
@@ -373,9 +437,11 @@ fn extract_json_object(raw: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::{FinalizationContext, Finalizer, outcome_for_reason};
+    use rove_core::{ToolMutation, ToolMutationOperation};
     use rove_foundation::execution::{
         ExecutionBudgetUsage, ExecutionStrategy, FinalOutcomeStatus, FinalizationMode,
-        PlanFinishReason, StepCompletionBasis, StepRecord, StepRecordStatus,
+        PlanFinishReason, RunEvidenceLedger, StepCompletionBasis, StepRecord, StepRecordStatus,
+        VerificationReceipt,
     };
 
     fn record(status: StepRecordStatus, summary: &str) -> StepRecord {
@@ -421,6 +487,7 @@ mod tests {
             records: &records,
             budget: &budget,
             direct_output: None,
+            evidence: None,
         };
         let finalizer = Finalizer::default();
         let started = finalizer.started_record(&context, FinalizationMode::Model);
@@ -446,5 +513,107 @@ mod tests {
             outcome_for_reason(PlanFinishReason::Rejected),
             FinalOutcomeStatus::Rejected
         );
+    }
+
+    #[test]
+    fn direct_finalizer_preserves_evidence_on_finalization_record() {
+        let budget = ExecutionBudgetUsage::default();
+        let ledger = RunEvidenceLedger {
+            changes: vec![ToolMutation {
+                path: "src/main.rs".to_string(),
+                operation: ToolMutationOperation::Create,
+                diff: None,
+                before_version: None,
+                after_version: Some("sha256:abcdef0123456789".to_string()),
+            }],
+            checks: vec![VerificationReceipt {
+                call_id: "call-1".to_string(),
+                exit_code: Some(0),
+                status: "fresh".to_string(),
+            }],
+            ..RunEvidenceLedger::default()
+        };
+        let context = FinalizationContext {
+            original_goal: "create main.rs",
+            strategy: ExecutionStrategy::React,
+            finish_reason: PlanFinishReason::Completed,
+            revisions: &[],
+            records: &[],
+            budget: &budget,
+            direct_output: Some("Created src/main.rs and ran checks."),
+            evidence: Some(&ledger),
+        };
+        let finalizer = Finalizer::default();
+        let started = finalizer.started_record(&context, FinalizationMode::Direct);
+        let result = finalizer.direct(&context, started, budget.clone());
+
+        assert_eq!(result.record.outcome, Some(FinalOutcomeStatus::Success));
+        assert_eq!(result.record.evidence.as_ref(), Some(&ledger));
+        assert_eq!(
+            result.record.output.as_deref(),
+            Some("Created src/main.rs and ran checks.")
+        );
+    }
+
+    #[test]
+    fn deterministic_finalizer_renders_evidence_changes_checks_denials_and_counts() {
+        let budget = ExecutionBudgetUsage::default();
+        let ledger = RunEvidenceLedger {
+            changes: vec![ToolMutation {
+                path: "src/lib.rs".to_string(),
+                operation: ToolMutationOperation::Update,
+                diff: None,
+                before_version: Some("sha256:1111222233334444".to_string()),
+                after_version: Some("sha256:aaaabbbbccccdddd".to_string()),
+            }],
+            checks: vec![
+                VerificationReceipt {
+                    call_id: "verify-1".to_string(),
+                    exit_code: Some(0),
+                    status: "fresh".to_string(),
+                },
+                VerificationReceipt {
+                    call_id: "verify-2".to_string(),
+                    exit_code: Some(0),
+                    status: "stale".to_string(),
+                },
+                VerificationReceipt {
+                    call_id: "verify-3".to_string(),
+                    exit_code: Some(1),
+                    status: "failed".to_string(),
+                },
+            ],
+            permission_denials: vec!["write_file: rejected by user".to_string()],
+            skipped: 3,
+            failures: 1,
+            unknown_effects: 2,
+            degradations: 1,
+        };
+        let context = FinalizationContext {
+            original_goal: "update lib.rs and verify",
+            strategy: ExecutionStrategy::React,
+            finish_reason: PlanFinishReason::Partial,
+            revisions: &[],
+            records: &[],
+            budget: &budget,
+            direct_output: None,
+            evidence: Some(&ledger),
+        };
+        let finalizer = Finalizer::default();
+        let started = finalizer.started_record(&context, FinalizationMode::Deterministic);
+        let result = finalizer.deterministic(&context, started, false, budget.clone());
+        let output = result.record.output.unwrap();
+
+        assert!(output.contains("Changed files:"));
+        assert!(output.contains("Update:src/lib.rs (11112222 -> aaaabbbb)"));
+        assert!(output.contains("Verification checks:"));
+        assert!(output.contains("verify-1 (fresh, exit_code=0)"));
+        assert!(output.contains("verify-2 (stale, exit_code=0)"));
+        assert!(output.contains("verify-3 (failed, exit_code=1)"));
+        assert!(output.contains("Blocked or rejected calls:"));
+        assert!(output.contains("write_file: rejected by user"));
+        assert!(output.contains(
+            "Evidence summary: skipped=3, failures=1, unknown_effects=2, degradations=1"
+        ));
     }
 }

@@ -180,6 +180,7 @@ pub struct ExecutionConfig {
     pub max_model_repairs: Option<u32>,
     pub max_finalization_turns: Option<u32>,
     pub max_wall_time_ms: Option<u64>,
+    pub max_active_time_ms: Option<u64>,
     pub max_total_tokens: Option<u64>,
     /// Cost enforcement applies only when the active provider supplies priced
     /// usage. Configuring it never fabricates enforcement.
@@ -260,6 +261,7 @@ impl ExecutionConfig {
             self.max_finalization_turns,
         );
         overlay(&mut budgets.max_wall_time_ms, self.max_wall_time_ms);
+        overlay(&mut budgets.max_active_time_ms, self.max_active_time_ms);
         overlay(&mut budgets.max_total_tokens, self.max_total_tokens);
         overlay(&mut budgets.max_cost_microunits, self.max_cost_microunits);
         policy
@@ -1593,6 +1595,7 @@ impl AppConfig {
         }
         for (field, value) in [
             ("max_wall_time_ms", execution.max_wall_time_ms),
+            ("max_active_time_ms", execution.max_active_time_ms),
             ("max_total_tokens", execution.max_total_tokens),
             ("max_cost_microunits", execution.max_cost_microunits),
         ] {
@@ -1798,6 +1801,8 @@ struct ExecutionConfigLayer {
     #[serde(skip_serializing_if = "Option::is_none")]
     max_wall_time_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    max_active_time_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     max_total_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_cost_microunits: Option<u64>,
@@ -1817,6 +1822,7 @@ impl ExecutionConfigLayer {
             && self.max_model_repairs.is_none()
             && self.max_finalization_turns.is_none()
             && self.max_wall_time_ms.is_none()
+            && self.max_active_time_ms.is_none()
             && self.max_total_tokens.is_none()
             && self.max_cost_microunits.is_none()
     }
@@ -1837,6 +1843,7 @@ impl From<&ExecutionConfig> for ExecutionConfigLayer {
             max_model_repairs: config.max_model_repairs,
             max_finalization_turns: config.max_finalization_turns,
             max_wall_time_ms: config.max_wall_time_ms,
+            max_active_time_ms: config.max_active_time_ms,
             max_total_tokens: config.max_total_tokens,
             max_cost_microunits: config.max_cost_microunits,
         }
@@ -2140,6 +2147,10 @@ fn env_layer(
         (
             "ROVE_EXECUTION_MAX_WALL_TIME_MS",
             &mut execution.max_wall_time_ms,
+        ),
+        (
+            "ROVE_EXECUTION_MAX_ACTIVE_TIME_MS",
+            &mut execution.max_active_time_ms,
         ),
         (
             "ROVE_EXECUTION_MAX_TOTAL_TOKENS",
@@ -2669,6 +2680,7 @@ mod tests {
             "ROVE_EXECUTION_MAX_MODEL_REPAIRS",
             "ROVE_EXECUTION_MAX_FINALIZATION_TURNS",
             "ROVE_EXECUTION_MAX_WALL_TIME_MS",
+            "ROVE_EXECUTION_MAX_ACTIVE_TIME_MS",
             "ROVE_EXECUTION_MAX_TOTAL_TOKENS",
             "ROVE_EXECUTION_MAX_COST_MICROUNITS",
             "ROVE_AGENT",
@@ -3758,6 +3770,7 @@ system_prompt_path = "../outside/prompt.md"
             max_tool_calls: Some(40),
             max_tool_calls_per_step: Some(5),
             max_wall_time_ms: Some(120_000),
+            max_active_time_ms: Some(90_000),
             ..ExecutionConfig::default()
         };
         let derived = ExecutionPolicy::from_max_steps_and_plan_flag(12, true);
@@ -3768,6 +3781,7 @@ system_prompt_path = "../outside/prompt.md"
         assert_eq!(resolved.budgets.max_tool_calls, Some(40));
         assert_eq!(resolved.budgets.max_tool_calls_per_step, Some(5));
         assert_eq!(resolved.budgets.max_wall_time_ms, Some(120_000));
+        assert_eq!(resolved.budgets.max_active_time_ms, Some(90_000));
         assert_eq!(
             resolved.selection_source,
             StrategySelectionSource::Config,

@@ -2930,7 +2930,7 @@ export interface components {
          * @description Position of a command hook relative to its target tool.
          * @enum {string}
          */
-        CommandHookPhase: "pre_tool" | "post_tool";
+        CommandHookPhase: "pre_tool" | "post_tool" | "stop";
         /**
          * @description Provider-neutral content in an assistant or tool result.
          *
@@ -3459,7 +3459,7 @@ export interface components {
          * @description A specific exhausted execution dimension.
          * @enum {string}
          */
-        ExecutionBudgetDimension: "plan_steps" | "step_attempts" | "model_turns" | "model_turns_per_step" | "tool_calls" | "tool_calls_per_step" | "plan_revisions" | "model_repairs" | "finalization_turns" | "wall_time" | "total_tokens" | "cost";
+        ExecutionBudgetDimension: "plan_steps" | "step_attempts" | "model_turns" | "model_turns_per_step" | "tool_calls" | "tool_calls_per_step" | "plan_revisions" | "model_repairs" | "finalization_turns" | "wall_time" | "active_time" | "total_tokens" | "cost";
         /**
          * @description Typed budget refusal emitted before new work begins, or immediately after
          *     an indivisible model response crosses a token/cost boundary.
@@ -3478,6 +3478,7 @@ export interface components {
          *     `None` means that this phase has not resolved that dimension yet.
          */
         ExecutionBudgetLimits: {
+            max_active_time_ms?: null | number;
             /**
              * Format: int64
              * @description Cost enforcement is deferred until provider price metadata exists.
@@ -3592,10 +3593,14 @@ export interface components {
         };
         /** @description Counters consumed by an execution policy. */
         ExecutionBudgetUsage: {
+            /** Format: int64 */
+            active_execution_ms?: number;
             /** Format: int32 */
             cache_creation_tokens?: number;
             /** Format: int64 */
             cached_tokens?: number;
+            /** Format: int32 */
+            compaction_turns?: number;
             /** Format: int64 */
             completion_tokens?: number;
             /**
@@ -3603,16 +3608,23 @@ export interface components {
              * @default 0
              */
             cost_microunits: number;
+            cost_unknown?: boolean;
+            /** Format: int32 */
+            dispatched_tool_calls?: number;
             /**
              * Format: int32
              * @default 0
              */
             evaluator_turns: number;
+            /** Format: int32 */
+            failed_tool_calls?: number;
             /**
              * Format: int32
              * @default 0
              */
             finalization_turns: number;
+            /** Format: int32 */
+            model_attempts?: number;
             /**
              * Format: int32
              * @default 0
@@ -3623,6 +3635,8 @@ export interface components {
              * @default 0
              */
             model_turns: number;
+            /** Format: int64 */
+            offline_gap_ms?: number;
             /**
              * Format: int32
              * @default 0
@@ -3645,11 +3659,19 @@ export interface components {
              * @default 0
              */
             replanner_turns: number;
+            /** Format: int32 */
+            requested_tool_calls?: number;
+            /** Format: int32 */
+            skipped_tool_calls?: number;
             /**
              * Format: int32
              * @default 0
              */
             step_attempts: number;
+            /** Format: int32 */
+            subagent_turns?: number;
+            /** Format: int32 */
+            succeeded_tool_calls?: number;
             /**
              * Format: int32
              * @default 0
@@ -3660,6 +3682,9 @@ export interface components {
              * @default 0
              */
             total_tokens: number;
+            usage_incomplete?: boolean;
+            /** Format: int64 */
+            user_wait_ms?: number;
             /**
              * Format: int64
              * @default 0
@@ -3767,6 +3792,7 @@ export interface components {
             budget_after?: components["schemas"]["ExecutionBudgetUsage"];
             budget_before?: components["schemas"]["ExecutionBudgetUsage"];
             completed_at?: string | null;
+            evidence?: null | components["schemas"]["RunEvidenceLedger"];
             evidence_refs?: string[];
             finalization_id: string;
             finish_reason: components["schemas"]["PlanFinishReason"];
@@ -6584,6 +6610,23 @@ export interface components {
          * @enum {string}
          */
         RiskLevel: "low" | "medium" | "high";
+        /** @description Append-only projection of verifiable runtime facts observed during a run. */
+        RunEvidenceLedger: {
+            /** @default [] */
+            changes: components["schemas"]["ToolMutation"][];
+            /** @default [] */
+            checks: components["schemas"]["VerificationReceipt"][];
+            /** Format: int32 */
+            degradations?: number;
+            /** Format: int32 */
+            failures?: number;
+            /** @default [] */
+            permission_denials: string[];
+            /** Format: int32 */
+            skipped?: number;
+            /** Format: int32 */
+            unknown_effects?: number;
+        };
         /**
          * @description Secret-free provider/model fact pinned for one run.
          *
@@ -7407,6 +7450,8 @@ export interface components {
             risk_level: components["schemas"]["ToolRiskLevel"];
             security_event_type?: string | null;
             status: components["schemas"]["ToolExecutionStatus"];
+            /** Format: int32 */
+            verification_exit_code?: number | null;
             workspace_changed: boolean;
         };
         /** @enum {string} */
@@ -7633,6 +7678,21 @@ export interface components {
             description?: string | null;
             id: string;
             label: string;
+        };
+        /** @description Receipt for a shell verification command observed during a run. */
+        VerificationReceipt: {
+            /** @default  */
+            call_id: string;
+            /**
+             * Format: int32
+             * @default null
+             */
+            exit_code: number | null;
+            /**
+             * @description `"fresh"`, `"stale"`, or `"failed"`.
+             * @default
+             */
+            status: string;
         };
         /** @description The incoming view of a [`WikiLink`]. */
         WikiBacklink: {

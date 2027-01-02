@@ -43,8 +43,8 @@ use rove_foundation::capability::CapabilitySnapshot;
 use rove_foundation::environment::ExecutionEnvironment;
 use rove_foundation::events::StreamEvent;
 use rove_foundation::execution::{
-    ExecutionBudgetTracker, ExecutionLifecycleState, ExecutionPhase, ExecutionPolicy,
-    ExecutionStrategy, FinalizationMode, PlanFinishReason,
+    ExecutionBudgetDimension, ExecutionBudgetTracker, ExecutionLifecycleState, ExecutionPhase,
+    ExecutionPolicy, ExecutionStrategy, FinalizationMode, PlanFinishReason,
 };
 use rove_foundation::prompt_metadata::{
     PromptBuildMetadata, estimate_messages_tokens, tool_signature, workspace_fingerprint,
@@ -125,6 +125,10 @@ pub(crate) struct LoopContext<'a> {
     /// Shared pre-dispatch allowance for this direct run or plan step and all
     /// inline children. The owning loop initializes it from remaining usage.
     pub tool_budget: SharedToolBudget,
+    /// Thread-safe cross-subagent execution budget and active-time tracker.
+    pub shared: super::budget::SharedRunBudget,
+    /// Deadline cancellation token for wall-time / active-time limits.
+    pub deadline_cancel: CancellationToken,
     /// Live child cancel handles for this run's `task` calls, shared with the
     /// embedding so a per-subagent stop can reach exactly one subagent.
     pub subagents: rove_tools::delegate::SubagentRegistry,
@@ -160,6 +164,9 @@ impl<'a> LoopContext<'a> {
             subagent_depth: 0,
             subagent_usage_ledger: Arc::clone(&self.subagent_usage_ledger),
             tool_budget: self.tool_budget.clone(),
+            shared: self.shared.clone(),
+            retry_policy: self.provider_retry.clone(),
+            deadline_cancel: self.deadline_cancel.clone(),
             subagents: self.subagents.clone(),
         }
     }
@@ -548,11 +555,24 @@ pub(crate) fn run_unplanned_loop<'a>(
         // Old snapshots recorded the React model-turn count only as `step`.
         // Migrate it once without inventing tool/token usage.
         consumed.model_turns = consumed.model_turns.max(state.step);
+        if let Some(last_active_ms) = state.execution_lifecycle.last_active_at_ms {
+            let gap = chrono::Utc::now()
+                .timestamp_millis()
+                .saturating_sub(last_active_ms)
+                .max(0) as u64;
+            consumed.offline_gap_ms = consumed.offline_gap_ms.saturating_add(gap);
+        }
         let mut budget = ExecutionBudgetTracker::new(
             policy.budgets.clone(),
             consumed,
             false,
         );
+        let shared = super::budget::SharedRunBudget::new(
+            policy.budgets.clone(),
+            budget.usage().clone(),
+        );
+        ctx.shared = shared.clone();
+        let mut evidence = state.execution_lifecycle.evidence.clone().unwrap_or_default();
         let remaining_turns = policy
             .budgets
             .max_model_turns
@@ -572,7 +592,6 @@ pub(crate) fn run_unplanned_loop<'a>(
             .max_model_repairs
             .map(|limit| limit.saturating_sub(budget.usage().model_repairs))
             .unwrap_or(remaining_turns);
-        let initial_total_tokens = budget.usage().total_tokens;
         let inherited_history_len = state.history.len();
         let goal_position = if state.resumes_execution
             && state
@@ -594,6 +613,7 @@ pub(crate) fn run_unplanned_loop<'a>(
         let deadline = budget.wall_time_deadline().map(tokio::time::Instant::from_std);
         let run_cancel = cancel_token.child_token();
         let deadline_cancel = CancellationToken::new();
+        ctx.deadline_cancel = deadline_cancel.clone();
         let host = UnplannedKernelHost {
             window,
             ctx,
@@ -605,9 +625,6 @@ pub(crate) fn run_unplanned_loop<'a>(
             compaction: None,
             deadline_cancel: deadline_cancel.clone(),
             pending_steer_ids: Vec::new(),
-            initial_total_tokens,
-            max_total_tokens: policy.budgets.max_total_tokens,
-            max_model_turns: Some(remaining_turns),
             silent_turn_attempts: 0,
             silence: Arc::new(Mutex::new(SilentTurnEvidence::default())),
             active_instruction_target,
@@ -615,6 +632,8 @@ pub(crate) fn run_unplanned_loop<'a>(
             ptl_trimmed: Arc::new(AtomicBool::new(false)),
             pending_cache_break_reason: None,
             observed_paths: Arc::new(Mutex::new(BTreeSet::new())),
+            convergence: super::convergence::Convergence::default(),
+            next_max_output_tokens: None,
         };
         let mut kernel = run_agent_kernel(
             host,
@@ -626,8 +645,12 @@ pub(crate) fn run_unplanned_loop<'a>(
             },
             run_cancel.clone(),
         );
-        let mut timed_out = budget.refresh_wall_time(ExecutionPhase::Run).is_err();
-        if timed_out {
+        let mut timed_out_wall = budget.refresh_wall_time(ExecutionPhase::Run).is_err();
+        let mut timed_out_active = policy
+            .budgets
+            .max_active_time_ms
+            .is_some_and(|limit| shared.snapshot().active_execution_ms >= limit);
+        if timed_out_wall || timed_out_active {
             deadline_cancel.cancel();
             run_cancel.cancel();
         }
@@ -640,8 +663,14 @@ pub(crate) fn run_unplanned_loop<'a>(
                         Some(deadline) => tokio::time::sleep_until(deadline).await,
                         None => std::future::pending().await,
                     }
-                }, if !timed_out => {
-                    timed_out = true;
+                }, if !timed_out_wall => {
+                    timed_out_wall = true;
+                    deadline_cancel.cancel();
+                    run_cancel.cancel();
+                    continue;
+                }
+                _ = shared.active_deadline(), if !timed_out_active => {
+                    timed_out_active = true;
                     deadline_cancel.cancel();
                     run_cancel.cancel();
                     continue;
@@ -651,15 +680,51 @@ pub(crate) fn run_unplanned_loop<'a>(
             let Some(item) = item else { break; };
             match item {
                 KernelItem::Event(event) => {
+                    shared.observe(&event);
+                    evidence.observe(&event);
                     observed_usage.observe_model_usage(&event);
                     let reserved = tool_budget.consumed();
                     if reserved != published_tool_reservations {
                         let _ = budget.refresh_wall_time(ExecutionPhase::Run);
-                        let mut snapshot = budget.snapshot();
-                        let mut usage = observed_usage.clone();
-                        usage.tool_calls = initial_tool_calls.saturating_add(reserved);
-                        usage.wall_time_ms = snapshot.consumed.wall_time_ms;
-                        snapshot.consumed = usage;
+                        let shared_usage = shared.snapshot();
+                        let mut mid_budget = ExecutionBudgetTracker::new(
+                            budget.limits().clone(),
+                            budget.usage().clone(),
+                            false,
+                        );
+                        mid_budget.record_runtime_metrics(&shared_usage);
+                        let mut snapshot = mid_budget.snapshot();
+                        snapshot.segment_baseline = budget.snapshot().segment_baseline;
+                        snapshot.consumed.tool_calls = initial_tool_calls.saturating_add(reserved);
+                        snapshot.consumed.model_turns = snapshot
+                            .consumed
+                            .model_turns
+                            .max(observed_usage.model_turns);
+                        snapshot.consumed.prompt_tokens = snapshot
+                            .consumed
+                            .prompt_tokens
+                            .max(observed_usage.prompt_tokens)
+                            .max(shared_usage.prompt_tokens);
+                        snapshot.consumed.completion_tokens = snapshot
+                            .consumed
+                            .completion_tokens
+                            .max(observed_usage.completion_tokens)
+                            .max(shared_usage.completion_tokens);
+                        snapshot.consumed.total_tokens = snapshot
+                            .consumed
+                            .total_tokens
+                            .max(observed_usage.total_tokens)
+                            .max(shared_usage.total_tokens);
+                        snapshot.consumed.cached_tokens = snapshot
+                            .consumed
+                            .cached_tokens
+                            .max(observed_usage.cached_tokens)
+                            .max(shared_usage.cached_tokens);
+                        snapshot.consumed.cache_creation_tokens = snapshot
+                            .consumed
+                            .cache_creation_tokens
+                            .max(observed_usage.cache_creation_tokens)
+                            .max(shared_usage.cache_creation_tokens);
                         yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
                             phase: ExecutionPhase::Run,
                             snapshot: Box::new(snapshot),
@@ -704,10 +769,32 @@ pub(crate) fn run_unplanned_loop<'a>(
                             PlanFinishReason::Indeterminate,
                         ),
                         KernelTermination::Extension {
-                            reason: RuntimeKernelStop::TokenLimit,
+                            reason: RuntimeKernelStop::Tokens,
                             output,
                         } => (
                             TerminationReason::TokenLimit,
+                            output,
+                            PlanFinishReason::BudgetExhausted,
+                        ),
+                        KernelTermination::Extension {
+                            reason: RuntimeKernelStop::Time(dimension),
+                            output,
+                        } => {
+                            match dimension {
+                                ExecutionBudgetDimension::ActiveTime => timed_out_active = true,
+                                _ => timed_out_wall = true,
+                            }
+                            (
+                                TerminationReason::TimeLimit,
+                                output,
+                                PlanFinishReason::BudgetExhausted,
+                            )
+                        }
+                        KernelTermination::Extension {
+                            reason: RuntimeKernelStop::Turns,
+                            output,
+                        } => (
+                            TerminationReason::StepLimit,
                             output,
                             PlanFinishReason::BudgetExhausted,
                         ),
@@ -738,13 +825,20 @@ pub(crate) fn run_unplanned_loop<'a>(
                             finish_reason = PlanFinishReason::BudgetExhausted;
                         }
                     }
-                    if timed_out {
+                    budget.record_runtime_metrics(&shared.snapshot());
+                    if timed_out_wall {
                         let exhaustion = budget.exhaust_wall_time(ExecutionPhase::Run);
                         budget.mark_exhausted(exhaustion);
                         reason = TerminationReason::TimeLimit;
                         finish_reason = PlanFinishReason::BudgetExhausted;
                     } else {
                         let _ = budget.refresh_wall_time(ExecutionPhase::Run);
+                    }
+                    if timed_out_active {
+                        let exhaustion = budget.exhaust_active_time(ExecutionPhase::Run);
+                        budget.mark_exhausted(exhaustion);
+                        reason = TerminationReason::TimeLimit;
+                        finish_reason = PlanFinishReason::BudgetExhausted;
                     }
                     yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
                         phase: ExecutionPhase::Run,
@@ -759,6 +853,7 @@ pub(crate) fn run_unplanned_loop<'a>(
                         records: &[],
                         budget: budget.usage(),
                         direct_output: direct_output.as_deref(),
+                        evidence: (!evidence.is_empty()).then_some(&evidence),
                     };
                     let mode = if finish_reason == PlanFinishReason::Completed {
                         FinalizationMode::Direct
@@ -798,7 +893,30 @@ pub(crate) fn run_unplanned_loop<'a>(
 
 #[derive(Debug)]
 enum RuntimeKernelStop {
-    TokenLimit,
+    Tokens,
+    Time(ExecutionBudgetDimension),
+    Turns,
+}
+
+fn map_budget_stop(dimension: ExecutionBudgetDimension) -> (RuntimeKernelStop, String) {
+    match dimension {
+        ExecutionBudgetDimension::TotalTokens | ExecutionBudgetDimension::Cost => (
+            RuntimeKernelStop::Tokens,
+            "global model token budget exhausted".to_string(),
+        ),
+        ExecutionBudgetDimension::ActiveTime => (
+            RuntimeKernelStop::Time(ExecutionBudgetDimension::ActiveTime),
+            "active execution time budget exhausted".to_string(),
+        ),
+        ExecutionBudgetDimension::WallTime => (
+            RuntimeKernelStop::Time(ExecutionBudgetDimension::WallTime),
+            "wall-clock execution time budget exhausted".to_string(),
+        ),
+        _ => (
+            RuntimeKernelStop::Turns,
+            "model turn budget exhausted".to_string(),
+        ),
+    }
 }
 
 struct UnplannedKernelHost<'a> {
@@ -817,11 +935,6 @@ struct UnplannedKernelHost<'a> {
     compaction: Option<CompactionRuntime>,
     deadline_cancel: CancellationToken,
     pending_steer_ids: Vec<AcceptedSteer>,
-    initial_total_tokens: u64,
-    max_total_tokens: Option<u64>,
-    /// Model turns the kernel was granted for this run, so a recovery turn can
-    /// check it is affordable before spending one.
-    max_model_turns: Option<u32>,
     /// Silent-turn recovery turns already spent by this run.
     silent_turn_attempts: u32,
     /// What the run has produced so far, recorded by the model and tool turn
@@ -833,6 +946,8 @@ struct UnplannedKernelHost<'a> {
     ptl_trimmed: Arc<AtomicBool>,
     pending_cache_break_reason: Option<String>,
     observed_paths: Arc<Mutex<BTreeSet<String>>>,
+    convergence: super::convergence::Convergence,
+    next_max_output_tokens: Option<u32>,
 }
 
 impl AgentKernelHost for UnplannedKernelHost<'_> {
@@ -847,14 +962,11 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
         cancel_token: CancellationToken,
     ) -> BoxStream<'a, KernelBeforeModelTurnItem<Self::Event, Self::Stop>> {
         Box::pin(stream! {
-            if self.max_total_tokens.is_some_and(|limit| {
-                self.initial_total_tokens
-                    .saturating_add(u64::from(state.usage.total_tokens))
-                    >= limit
-            }) {
+            if let Err(dim) = self.ctx.shared.check_available() {
+                let (reason, output) = map_budget_stop(dim);
                 yield KernelBeforeModelTurnItem::Stop {
-                    reason: RuntimeKernelStop::TokenLimit,
-                    output: Some("global model token budget exhausted".to_string()),
+                    reason,
+                    output: Some(output),
                 };
                 return;
             }
@@ -947,7 +1059,7 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
 
             if context.over_hard_limit && !ptl_triggered {
                 yield KernelBeforeModelTurnItem::Stop {
-                    reason: RuntimeKernelStop::TokenLimit,
+                    reason: RuntimeKernelStop::Tokens,
                     output: Some("context exceeds configured hard token budget".to_string()),
                 };
                 return;
@@ -1054,6 +1166,16 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                                 .with_cache_anchor(compaction.cache_key_anchor.clone()),
                         );
                     }
+                    if compaction.enabled && compaction.automatic_probe_allowed(chrono::Utc::now())
+                        && let Err(dim) = self.ctx.shared.reserve(false, true)
+                    {
+                        let (reason, output) = map_budget_stop(dim);
+                        yield KernelBeforeModelTurnItem::Stop {
+                            reason,
+                            output: Some(output),
+                        };
+                        return;
+                    }
                     let update = match maybe_compact_history(
                         compaction,
                         self.ctx.model,
@@ -1065,9 +1187,13 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                     )
                     .await
                     {
-                        Ok(update) => Some(update),
+                        Ok(update) => {
+                            self.ctx.shared.charge(&update.usage);
+                            Some(update)
+                        }
                         Err(CompactionDecline::Cancelled(usage)) => {
                             state.usage.accumulate(&usage);
+                            self.ctx.shared.charge(&usage);
                             return;
                         }
                         Err(_) => None,
@@ -1113,12 +1239,11 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                             summary: summary_for_event,
                             state: update.state,
                         });
-                        if self.max_total_tokens.is_some_and(|limit| {
-                            self.initial_total_tokens.saturating_add(u64::from(state.usage.total_tokens)) >= limit
-                        }) {
+                        if let Err(dim) = self.ctx.shared.check_available() {
+                            let (reason, output) = map_budget_stop(dim);
                             yield KernelBeforeModelTurnItem::Stop {
-                                reason: RuntimeKernelStop::TokenLimit,
-                                output: Some("global model token budget exhausted by compaction".to_string()),
+                                reason,
+                                output: Some(output),
                             };
                             return;
                         }
@@ -1151,7 +1276,7 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                     );
                     if context.over_hard_limit {
                         yield KernelBeforeModelTurnItem::Stop {
-                            reason: RuntimeKernelStop::TokenLimit,
+                            reason: RuntimeKernelStop::Tokens,
                             output: Some(
                                 "context exceeds configured hard token budget after compaction"
                                     .to_string(),
@@ -1161,13 +1286,21 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                     }
                 } else if context.over_hard_limit {
                     yield KernelBeforeModelTurnItem::Stop {
-                        reason: RuntimeKernelStop::TokenLimit,
+                        reason: RuntimeKernelStop::Tokens,
                         output: Some("context exceeds configured hard token budget".to_string()),
                     };
                     return;
                 }
             }
 
+            if let Err(dim) = self.ctx.shared.reserve(false, false) {
+                let (reason, output) = map_budget_stop(dim);
+                yield KernelBeforeModelTurnItem::Stop {
+                    reason,
+                    output: Some(output),
+                };
+                return;
+            }
             let tool_schemas = self.ctx.descriptors();
             self.window.sent(&context.messages, &context.metadata.prompt_hash);
             let mut metadata = enrich_prompt_metadata(&self.ctx, context.metadata.clone(), &tool_schemas);
@@ -1189,6 +1322,7 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
     ) -> BoxStream<'a, KernelModelTurnItem<Self::Event>> {
         let accepted = std::mem::take(&mut self.pending_steer_ids);
         let silence = Arc::clone(&self.silence);
+        let shared = self.ctx.shared.clone();
         let mut inner = run_kernel_model_turn(
             self.ctx.model,
             self.ctx.model_schemas(),
@@ -1202,15 +1336,23 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                 retry_policy: self.ctx.provider_retry.clone(),
                 deadline_cancel: self.deadline_cancel.clone(),
                 ptl_trimmed: Some(Arc::clone(&self.ptl_trimmed)),
+                max_output_tokens: self.next_max_output_tokens.take(),
+                live_usage: None,
             },
         );
         Box::pin(stream! {
             while let Some(item) = inner.next().await {
-                if let KernelModelTurnItem::Event(StreamEvent::LlmMessage { full, .. }) = &item {
-                    silence
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .record_model_message(full);
+                match &item {
+                    KernelModelTurnItem::Event(StreamEvent::LlmMessage { full, .. }) => {
+                        silence
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .record_model_message(full);
+                    }
+                    KernelModelTurnItem::Finished(turn) => shared.charge(&turn.usage),
+                    KernelModelTurnItem::Cancelled(usage)
+                    | KernelModelTurnItem::Failed(_, usage) => shared.charge(usage),
+                    KernelModelTurnItem::Event(_) => {}
                 }
                 yield item;
             }
@@ -1224,6 +1366,19 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
         _cancel_token: CancellationToken,
     ) -> BoxFuture<'a, KernelHook<(), Self::Event, Self::Stop>> {
         self.window.observe(turn.usage.prompt_tokens);
+        self.convergence.truncated = turn.stop_reason == rove_models::StopReason::MaxTokens;
+        if self.convergence.truncated {
+            self.next_max_output_tokens = Some(16_384);
+        }
+        match &turn.action {
+            rove_core::Action::ToolCall { .. } => self.ctx.shared.record_requested_tools(1),
+            rove_core::Action::ToolBatch { calls } => {
+                self.ctx
+                    .shared
+                    .record_requested_tools(u32::try_from(calls.len()).unwrap_or(u32::MAX));
+            }
+            rove_core::Action::Final { .. } | rove_core::Action::Malformed { .. } => {}
+        }
         Box::pin(async { KernelHook::continue_with(()) })
     }
 
@@ -1272,11 +1427,13 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
         );
         let silence = Arc::clone(&self.silence);
         let observed_paths = Arc::clone(&self.observed_paths);
+        let convergence = &mut self.convergence;
         Box::pin(stream! {
             let mut inner = inner;
             while let Some(item) = inner.next().await {
                 match item {
                     ToolTurnItem::Event(event) => {
+                        convergence.observe(&event);
                         if matches!(event, StreamEvent::ToolCallStarted { .. }) {
                             silence
                                 .lock()
@@ -1330,20 +1487,21 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
 
     fn after_tool_turn<'a>(
         &'a mut self,
-        _state: &'a mut KernelState,
-        _outcome: &'a Self::ToolOutcome,
+        state: &'a mut KernelState,
+        outcome: &'a Self::ToolOutcome,
         _cancel_token: CancellationToken,
     ) -> BoxFuture<'a, KernelHook<(), Self::Event, Self::Stop>> {
+        let usage = self.ctx.shared.snapshot();
+        let limits = self.ctx.shared.limits();
+        self.convergence
+            .after_tools(state, outcome, &usage, &limits);
         Box::pin(async { KernelHook::continue_with(()) })
     }
 
-    /// Spend the run's silent-turn recovery budget, if the run qualifies.
-    ///
-    /// A run is silent when it terminated with a final answer but produced no
-    /// visible text, started no tool call, and answered a real user message. The
-    /// recovery turn is an ordinary turn: the same budget, tools, approvals,
-    /// cancellation, and repair limits apply, and the kernel cap makes it
-    /// exactly one turn per configured attempt.
+    /// Post-final continuation chain:
+    /// 1. Pending steer;
+    /// 2. Plain-text `MaxTokens` continuation (max 2);
+    /// 3. Silent / empty-after-tool recovery (bounded by policy).
     fn after_final<'a>(
         &'a mut self,
         state: &'a mut KernelState,
@@ -1351,6 +1509,27 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
         _cancel_token: CancellationToken,
     ) -> BoxFuture<'a, KernelHook<KernelFinalAction, Self::Event, Self::Stop>> {
         Box::pin(async move {
+            if self.ctx.shared.available()
+                && let Some(rx) = self.ctx.steer_rx.as_ref()
+            {
+                let receiver = rx.lock().await;
+                if !receiver.is_empty() {
+                    return KernelHook::continue_with(KernelFinalAction::Continue);
+                }
+            }
+
+            if self.convergence.truncated
+                && self.convergence.continuations < 2
+                && self.ctx.shared.available()
+            {
+                self.convergence.continuations = self.convergence.continuations.saturating_add(1);
+                self.next_max_output_tokens = Some(16_384);
+                state.history.push(Message::user(
+                    "Continue the truncated answer from its last complete point.",
+                ));
+                return KernelHook::continue_with(KernelFinalAction::Continue);
+            }
+
             let policy = self.ctx.silent_turn_recovery;
             let observation = {
                 let evidence = self
@@ -1359,29 +1538,86 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 evidence.observe(output, &self.user_message)
             };
-            if !policy.is_enabled()
-                || !observation.is_silent()
-                || !policy.allows(self.silent_turn_attempts)
-                || !self.can_afford_another_model_turn(state)
+            if policy.is_enabled()
+                && observation.is_silent()
+                && policy.allows(self.silent_turn_attempts)
+                && self.ctx.shared.available()
             {
-                return KernelHook::continue_with(KernelFinalAction::Complete);
+                self.silent_turn_attempts = self.silent_turn_attempts.saturating_add(1);
+                state
+                    .history
+                    .push(Message::user(SILENT_TURN_NUDGE.to_string()));
+                return KernelHook::continue_with_events(
+                    KernelFinalAction::Continue,
+                    vec![
+                        StreamEvent::ModelStatus {
+                            status: SilentTurnRecoveryPolicy::STATUS.to_string(),
+                            message: SILENT_TURN_NUDGE.to_string(),
+                        },
+                        StreamEvent::ExecutionDegraded {
+                            record: policy.degradation(),
+                        },
+                    ],
+                );
             }
-            self.silent_turn_attempts = self.silent_turn_attempts.saturating_add(1);
-            state
-                .history
-                .push(Message::system(SILENT_TURN_NUDGE.to_string()));
-            KernelHook::continue_with_events(
-                KernelFinalAction::Continue,
-                vec![
-                    StreamEvent::ModelStatus {
-                        status: SilentTurnRecoveryPolicy::STATUS.to_string(),
-                        message: SILENT_TURN_NUDGE.to_string(),
-                    },
-                    StreamEvent::ExecutionDegraded {
-                        record: policy.degradation(),
-                    },
-                ],
-            )
+            KernelHook::continue_with(KernelFinalAction::Complete)
+        })
+    }
+
+    fn completion_checks<'a>(
+        &'a mut self,
+        state: &'a mut KernelState,
+        cancel_token: CancellationToken,
+    ) -> BoxStream<'a, KernelToolTurnItem<Self::Event, KernelFinalAction>> {
+        let ctx = &self.ctx;
+        let convergence = &mut self.convergence;
+        Box::pin(stream! {
+            let mut prevented = false;
+            {
+                let mut checks = convergence.stop_checks(ctx, state, false, cancel_token);
+                while let Some(item) = checks.next().await {
+                    match item {
+                        KernelToolTurnItem::Event(event) => {
+                            if matches!(
+                                &event,
+                                StreamEvent::ModelStatus { status, .. }
+                                    if status == "prevent_continuation"
+                            ) {
+                                prevented = true;
+                            }
+                            yield KernelToolTurnItem::Event(event);
+                        }
+                        KernelToolTurnItem::Cancelled => {
+                            yield KernelToolTurnItem::Cancelled;
+                            return;
+                        }
+                        KernelToolTurnItem::Finished(KernelFinalAction::Continue) => {
+                            yield KernelToolTurnItem::Finished(KernelFinalAction::Continue);
+                            return;
+                        }
+                        KernelToolTurnItem::Finished(KernelFinalAction::Complete) => {
+                            if prevented {
+                                if let Some(rx) = ctx.steer_rx.as_ref() {
+                                    rx.lock().await.close();
+                                }
+                                yield KernelToolTurnItem::Finished(KernelFinalAction::Complete);
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some(rx) = ctx.steer_rx.as_ref() {
+                let mut receiver = rx.lock().await;
+                if ctx.shared.available() && !receiver.is_empty() {
+                    drop(receiver);
+                    yield KernelToolTurnItem::Finished(KernelFinalAction::Continue);
+                    return;
+                }
+                receiver.close();
+            }
+            yield KernelToolTurnItem::Finished(KernelFinalAction::Complete);
         })
     }
 
@@ -1389,24 +1625,6 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
 }
 
 impl UnplannedKernelHost<'_> {
-    /// Whether this run can pay for one more model turn out of the budgets it is
-    /// already running under.
-    ///
-    /// A recovery turn is an ordinary turn, so when no turn or token budget is
-    /// left the run terminates exactly as it did before recovery existed instead
-    /// of converting a final answer into a budget boundary.
-    fn can_afford_another_model_turn(&self, state: &KernelState) -> bool {
-        let turns = self
-            .max_model_turns
-            .is_none_or(|limit| state.model_turns < limit);
-        let tokens = self.max_total_tokens.is_none_or(|limit| {
-            self.initial_total_tokens
-                .saturating_add(u64::from(state.usage.total_tokens))
-                < limit
-        });
-        turns && tokens
-    }
-
     fn prefix_tokens(&self, goal: &Message) -> usize {
         let mut prefix_messages = vec![Message::system(self.ctx.context_manager.system_prompt())];
         prefix_messages.extend_from_slice(&self.working_memory);
@@ -1497,6 +1715,8 @@ pub(crate) struct ModelTurnOptions {
     pub retry_policy: ProviderRetryPolicy,
     pub deadline_cancel: CancellationToken,
     pub ptl_trimmed: Option<Arc<AtomicBool>>,
+    pub max_output_tokens: Option<u32>,
+    pub live_usage: Option<Arc<Mutex<rove_models::Usage>>>,
 }
 
 /// Decide whether a failed attempt may be retried, charging its class budget.
@@ -1550,6 +1770,8 @@ pub(crate) fn run_kernel_model_turn<'a>(
             deadline_cancel,
             cache_key_anchor,
             ptl_trimmed,
+            max_output_tokens,
+            live_usage,
         } = options;
         // Steer application is a per-call fact: the retried attempt is the same
         // model call, so an accepted steer is announced exactly once.
@@ -1563,7 +1785,9 @@ pub(crate) fn run_kernel_model_turn<'a>(
         let mut rate_limit_attempts: u32 = 1;
         let mut transient_attempts: u32 = 1;
         // Retain a bounded request for provider retries and context-limit repair.
-        let request = rove_models::ModelTurnRequest::new(messages, tool_schemas).with_cache_anchor(cache_key_anchor);
+        let mut request =
+            rove_models::ModelTurnRequest::new(messages, tool_schemas).with_cache_anchor(cache_key_anchor);
+        request.max_output_tokens = max_output_tokens;
         let mut retry_request = request.clone();
         let mut truncations = 0;
         let mut first_request = Some(request);
@@ -1612,20 +1836,39 @@ pub(crate) fn run_kernel_model_turn<'a>(
                         }
                         yield KernelModelTurnItem::Event(event);
                     }
-                    ModelTurnItem::Usage(_) => {}
+                    ModelTurnItem::Usage(usage) => {
+                        if let Some(live) = &live_usage {
+                            let mut combined = retry_usage.clone();
+                            combined.accumulate(&usage);
+                            *live.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                combined;
+                        }
+                    }
                     ModelTurnItem::Finished(mut turn) => {
                         turn.usage.accumulate(&retry_usage);
                         turn.assistant_turn.usage = turn.usage.clone();
+                        if let Some(live) = &live_usage {
+                            *live.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                turn.usage.clone();
+                        }
                         yield KernelModelTurnItem::Finished(turn);
                         return;
                     }
                     ModelTurnItem::Cancelled(usage) => {
                         retry_usage.accumulate(&usage);
+                        if let Some(live) = &live_usage {
+                            *live.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                retry_usage.clone();
+                        }
                         yield KernelModelTurnItem::Cancelled(retry_usage);
                         return;
                     }
                     ModelTurnItem::Failed(error, usage) => {
                         retry_usage.accumulate(&usage);
+                        if let Some(live) = &live_usage {
+                            *live.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                retry_usage.clone();
+                        }
                         if !output_started && matches!(error, rove_models::ModelError::ContextLengthExceeded { .. }) && truncations < 2
                             && crate::context::window::shrink_rejected_prompt(&mut retry_request.messages) {
                             truncations += 1;
@@ -1733,6 +1976,8 @@ mod tests {
                 retry_policy: retry_immediately(),
                 deadline_cancel: CancellationToken::new(),
                 ptl_trimmed: None,
+                max_output_tokens: None,
+                live_usage: None,
             },
         );
 
@@ -1777,6 +2022,8 @@ mod tests {
                 retry_policy: retry_immediately(),
                 deadline_cancel: CancellationToken::new(),
                 ptl_trimmed: None,
+                max_output_tokens: None,
+                live_usage: None,
             },
         );
 
@@ -1898,6 +2145,8 @@ mod tests {
                 retry_policy: retry_immediately(),
                 deadline_cancel: CancellationToken::new(),
                 ptl_trimmed: None,
+                max_output_tokens: None,
+                live_usage: None,
             },
         );
 
@@ -1948,6 +2197,8 @@ mod tests {
                 retry_policy: policy,
                 deadline_cancel: deadline_cancel.clone(),
                 ptl_trimmed: None,
+                max_output_tokens: None,
+                live_usage: None,
             },
         );
 
