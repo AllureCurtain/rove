@@ -1617,6 +1617,8 @@ async fn submit_plan_approval_approve_preserves_feedback_and_step_comments() {
     let (state, record, _index) = test_job_record(&temp_dir).await;
     let approval_id = CallId::new();
     let (tx, rx) = oneshot::channel();
+    let credential = format!("plan-review-credential-{}", ulid::Ulid::new());
+    assert!(rove_foundation::secrets::registry().register_value(&credential));
     record.pending_plan_approvals.lock().await.insert(
         approval_id,
         PendingPlanApproval {
@@ -1644,10 +1646,10 @@ async fn submit_plan_approval_approve_preserves_feedback_and_step_comments() {
         Ok(Json(SubmitPlanApprovalRequest {
             action: Some(rove_foundation::types::PlanApprovalAction::Approve),
             mode: Some("ask".to_string()),
-            feedback: Some("  keep edits minimal  ".to_string()),
+            feedback: Some(format!("  keep {credential} private  ")),
             step_comments: Some(vec![rove_foundation::types::PlanStepComment {
                 step_id: "1".to_string(),
-                comment: "preserve existing docstrings".to_string(),
+                comment: format!("preserve {credential} in review text"),
             }]),
         })),
     )
@@ -1660,13 +1662,62 @@ async fn submit_plan_approval_approve_preserves_feedback_and_step_comments() {
         other => panic!("expected approve with feedback, got {other:?}"),
     };
     assert_eq!(policy, ApprovalPolicy::Ask);
-    assert_eq!(feedback.feedback.as_deref(), Some("keep edits minimal"));
+    let marker = rove_foundation::secrets::KNOWN_SECRET_MARKER;
+    assert_eq!(
+        feedback.feedback.as_deref(),
+        Some(format!("keep {marker} private").as_str())
+    );
     assert_eq!(feedback.step_comments.len(), 1);
     assert_eq!(feedback.step_comments[0].step_id, "1");
     assert_eq!(
         feedback.step_comments[0].comment,
-        "preserve existing docstrings"
+        format!("preserve {marker} in review text")
     );
+    assert!(!format!("{feedback:?}").contains(&credential));
+}
+
+#[tokio::test]
+async fn submit_plan_approval_rejects_unbounded_feedback_without_closing_the_gate() {
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    let (state, record, _index) = test_job_record(&temp_dir).await;
+    let approval_id = CallId::new();
+    let (tx, _rx) = oneshot::channel();
+    record.pending_plan_approvals.lock().await.insert(
+        approval_id,
+        PendingPlanApproval {
+            request: PlanApprovalRequest {
+                approval_id,
+                plan: rove_foundation::types::TaskPlan {
+                    goal: "ship plan".to_string(),
+                    steps: vec![rove_foundation::types::PlanStep {
+                        id: "1".to_string(),
+                        title: "edit".to_string(),
+                        done: false,
+                    }],
+                    current_step: 0,
+                },
+                offered_modes: vec![ApprovalPolicy::Ask],
+                actions: rove_foundation::types::PlanApprovalAction::shared_plan_actions(),
+            },
+            tx,
+        },
+    );
+
+    let error = submit_plan_approval(
+        State(state),
+        Path((record.job_id, approval_id)),
+        Ok(Json(SubmitPlanApprovalRequest {
+            action: Some(rove_foundation::types::PlanApprovalAction::Revise),
+            mode: None,
+            feedback: Some("x".repeat(4097)),
+            step_comments: None,
+        })),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(error.status, StatusCode::BAD_REQUEST);
+    assert_eq!(record.pending_plan_approvals.lock().await.len(), 1);
 }
 
 #[tokio::test]

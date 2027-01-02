@@ -92,15 +92,13 @@ pub fn build_engine_with_registry(
     } else {
         None
     };
-    let execution_policy =
-        options
-            .config
-            .runtime
-            .execution
-            .apply_to(ExecutionPolicy::from_max_steps_and_plan_flag(
-                options.max_steps,
-                true,
-            ));
+    let execution_policy = options
+        .config
+        .runtime
+        .execution
+        .resolve_policy(options.max_steps);
+    let plan_enabled =
+        execution_policy.strategy == rove_foundation::execution::ExecutionStrategy::PlanReact;
     let selector_text = options
         .agent_selector
         .as_deref()
@@ -140,7 +138,7 @@ pub fn build_engine_with_registry(
         context_manager,
         EngineConfig {
             max_steps: options.max_steps,
-            plan_enabled: true,
+            plan_enabled,
             // Configured dimensions overlay the deterministic projection, so an
             // unconfigured deployment keeps its existing behavior exactly.
             execution_policy: Some(execution_policy),
@@ -350,19 +348,17 @@ mod tests {
     }
 
     #[test]
-    fn configured_execution_budgets_reach_the_engine_policy() {
+    fn default_execution_uses_react_and_explicit_plan_react_preserves_step_budgets() {
         let temp = tempfile::TempDir::new().unwrap();
         let workspace = Workspace::detect(temp.path()).unwrap();
-        let mut config = AppConfig::default();
-        config.rebase_to_workspace(&workspace.root);
-        config.runtime.execution.max_model_turns_per_step = Some(32);
-        config.runtime.execution.max_tool_calls = Some(200);
+        let mut default_config = AppConfig::default();
+        default_config.rebase_to_workspace(&workspace.root);
 
-        let engine = build_engine_with_registry(
+        let default_engine = build_engine_with_registry(
             EngineOptions {
                 model: Box::new(FakeModelClient::new("unused".to_string())),
                 workspace: &workspace,
-                config: &config,
+                config: &default_config,
                 max_steps: 8,
                 agent_selector: None,
                 approval_policy: ApprovalPolicy::Never,
@@ -376,16 +372,59 @@ mod tests {
         )
         .unwrap();
 
-        let policy = engine
+        let default_policy = default_engine
             .runtime_identity()
             .execution_policy
             .expect("engine assembly always resolves an execution policy");
-        assert_eq!(policy.budgets.max_model_turns_per_step, Some(32));
-        assert_eq!(policy.budgets.max_tool_calls, Some(200));
         assert_eq!(
-            policy.budgets.max_step_attempts,
+            default_policy.strategy,
+            rove_foundation::execution::ExecutionStrategy::React
+        );
+        assert_eq!(
+            default_policy.budgets.max_model_turns,
+            Some(rove_foundation::execution::DEFAULT_MAX_MODEL_TURNS)
+        );
+        assert_eq!(default_policy.budgets.max_step_attempts, None);
+
+        let mut planned_config = AppConfig::default();
+        planned_config.rebase_to_workspace(&workspace.root);
+        planned_config.runtime.execution.strategy =
+            Some(rove_foundation::execution::ExecutionStrategy::PlanReact);
+        planned_config.runtime.execution.max_model_turns_per_step = Some(32);
+        planned_config.runtime.execution.max_tool_calls = Some(200);
+
+        let planned_engine = build_engine_with_registry(
+            EngineOptions {
+                model: Box::new(FakeModelClient::new("unused".to_string())),
+                workspace: &workspace,
+                config: &planned_config,
+                max_steps: 8,
+                agent_selector: None,
+                approval_policy: ApprovalPolicy::Never,
+                input_provider: None,
+                approval_provider: None,
+                plan_approval_provider: None,
+                environment: None,
+                run_model_snapshot: None,
+            },
+            ToolRegistry::new(),
+        )
+        .unwrap();
+
+        let planned_policy = planned_engine
+            .runtime_identity()
+            .execution_policy
+            .expect("engine assembly always resolves an execution policy");
+        assert_eq!(
+            planned_policy.strategy,
+            rove_foundation::execution::ExecutionStrategy::PlanReact
+        );
+        assert_eq!(planned_policy.budgets.max_model_turns_per_step, Some(32));
+        assert_eq!(planned_policy.budgets.max_tool_calls, Some(200));
+        assert_eq!(
+            planned_policy.budgets.max_step_attempts,
             Some(8),
-            "unset dimensions keep the max_steps projection"
+            "explicit plan_react keeps the max_steps projection"
         );
     }
 }

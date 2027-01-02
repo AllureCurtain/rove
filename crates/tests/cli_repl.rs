@@ -135,7 +135,7 @@ fn repl_fake_run_uses_compact_sections() {
     assert!(stderr.contains("final"));
     assert!(stderr.contains("report"));
     assert!(stderr.contains("Assistant"));
-    assert!(stderr.contains("final · 1 step"));
+    assert!(stderr.contains("final · 0 steps"));
     assert!(!stderr.contains("INFO"));
     assert!(!stderr.contains("Workspace detected"));
     assert!(!stderr.contains("Plan · 1 steps"));

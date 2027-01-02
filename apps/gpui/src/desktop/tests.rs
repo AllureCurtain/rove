@@ -36,6 +36,18 @@ fn embedded_fake_session() {
     let root = temp.path().canonicalize().unwrap();
     let workspace = root.join("workspace");
     fs::create_dir(&workspace).unwrap();
+    // This end-to-end test pauses turns at the legacy plan gate so it can
+    // exercise approval, rejection, cancellation, and multi-client queueing
+    // against `ROVE_MODEL=fake`. Opt into `plan_react` explicitly now that new
+    // runs default to the shared React loop; shared-loop Plan Mode is covered
+    // separately by `shared_plan_gate_actions_feedback_and_slash_plan_in_desktop_window`.
+    let config_root = root.join("config");
+    fs::create_dir_all(&config_root).unwrap();
+    fs::write(
+        config_root.join("config.toml"),
+        "schema_version = 1\n[runtime.execution]\nstrategy = \"plan_react\"\n",
+    )
+    .unwrap();
     let mut child = Command::new(env::current_exe().unwrap());
     child
         .args([

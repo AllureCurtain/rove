@@ -166,6 +166,9 @@ impl Default for AgentConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct ExecutionConfig {
+    /// Execution loop strategy. Defaults to `react` when omitted; set to
+    /// `plan_react` to opt back into the legacy planned loop.
+    pub strategy: Option<rove_foundation::execution::ExecutionStrategy>,
     /// Bounded model evaluation for typed plan ambiguity. Rule-only by default.
     pub evaluator_mode: Option<ExecutionEvaluatorMode>,
     /// Independent finalization authority. Deterministic by default.
@@ -208,6 +211,18 @@ impl ExecutionConfig {
         *self == Self::default()
     }
 
+    /// Resolve the runtime execution policy for a new run. Unconfigured
+    /// deployments default to the shared `react` loop; setting
+    /// `strategy = "plan_react"` opts back into the legacy planned loop.
+    pub fn resolve_policy(&self, max_steps: u32) -> ExecutionPolicy {
+        let plan_enabled =
+            self.strategy == Some(rove_foundation::execution::ExecutionStrategy::PlanReact);
+        self.apply_to(ExecutionPolicy::from_max_steps_and_plan_flag(
+            max_steps,
+            plan_enabled,
+        ))
+    }
+
     /// Apply configured dimensions on top of the deterministic policy derived
     /// from `max_steps` / `plan_enabled`.
     ///
@@ -215,6 +230,24 @@ impl ExecutionConfig {
     /// so partial configuration cannot silently remove a budget the strategy
     /// projection established.
     pub fn apply_to(&self, mut policy: ExecutionPolicy) -> ExecutionPolicy {
+        if let Some(strategy) = self.strategy
+            && policy.strategy != strategy
+        {
+            policy.strategy = strategy;
+            match strategy {
+                rove_foundation::execution::ExecutionStrategy::React => {
+                    policy
+                        .budgets
+                        .max_model_turns
+                        .get_or_insert(rove_foundation::execution::DEFAULT_MAX_MODEL_TURNS);
+                }
+                rove_foundation::execution::ExecutionStrategy::PlanReact => {
+                    policy.budgets.max_model_turns_per_step.get_or_insert(
+                        rove_foundation::execution::DEFAULT_MAX_MODEL_TURNS_PER_STEP,
+                    );
+                }
+            }
+        }
         if let Some(mode) = self.evaluator_mode {
             policy.evaluator_mode = match mode {
                 ExecutionEvaluatorMode::RuleOnly => EvaluatorMode::RuleOnly,
@@ -1606,10 +1639,7 @@ impl AppConfig {
 
         // The resolved policy is the authority, so validate the exact value the
         // runtime will receive rather than the config fragment alone.
-        let policy = execution.apply_to(ExecutionPolicy::from_max_steps_and_plan_flag(
-            self.runtime.max_steps,
-            true,
-        ));
+        let policy = execution.resolve_policy(self.runtime.max_steps);
         policy
             .validate()
             .map_err(|error| anyhow::anyhow!("runtime.execution is invalid: {error}"))
@@ -1777,6 +1807,8 @@ struct RuntimeConfigLayer {
 #[derive(Debug, Default, Serialize)]
 struct ExecutionConfigLayer {
     #[serde(skip_serializing_if = "Option::is_none")]
+    strategy: Option<rove_foundation::execution::ExecutionStrategy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     evaluator_mode: Option<ExecutionEvaluatorMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     finalizer_policy: Option<ExecutionFinalizerPolicy>,
@@ -1810,7 +1842,8 @@ struct ExecutionConfigLayer {
 
 impl ExecutionConfigLayer {
     fn is_empty(&self) -> bool {
-        self.evaluator_mode.is_none()
+        self.strategy.is_none()
+            && self.evaluator_mode.is_none()
             && self.finalizer_policy.is_none()
             && self.max_plan_steps.is_none()
             && self.max_step_attempts.is_none()
@@ -1831,6 +1864,7 @@ impl ExecutionConfigLayer {
 impl From<&ExecutionConfig> for ExecutionConfigLayer {
     fn from(config: &ExecutionConfig) -> Self {
         Self {
+            strategy: config.strategy,
             evaluator_mode: config.evaluator_mode,
             finalizer_policy: config.finalizer_policy,
             max_plan_steps: config.max_plan_steps,

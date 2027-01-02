@@ -1064,22 +1064,6 @@ async function sendMessage(
     ? null
     : binding.resumed_from_run_id ?? null;
   pushUnique(created.jobIds, binding.runtime_job_id);
-  if (!activeBefore && (approvalPolicy ?? (await readPreferences(request)).default_approval_policy) === "ask") {
-    const plan = page.getByRole("alert", { name: "Plan awaiting approval" });
-    await expect(plan).toBeVisible();
-    await expect(page.locator(".transcript-runtime-status")).toHaveText("Plan awaiting approval");
-    await expect(plan.getByRole("checkbox")).not.toBeChecked();
-    await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
-    await Promise.all([
-      page.waitForResponse((response) =>
-        response.request().method() === "POST" &&
-        new URL(response.url()).pathname.startsWith(`/api/jobs/${binding.runtime_job_id}/plan-approvals/`) &&
-        response.ok(),
-      ),
-      plan.getByRole("button", { name: "Approve · ask per tool", exact: true }).click(),
-    ]);
-    await expect(plan).toHaveCount(0);
-  }
   return {
     body: requestBody,
     requestPath,

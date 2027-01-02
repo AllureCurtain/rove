@@ -317,15 +317,20 @@ pub(crate) fn run_planned_loop<'a>(
                         snapshot: Box::new(budget.snapshot()),
                     });
 
-                    // Plan-approval gate: when a provider is attached, the
-                    // drafted plan is held until the interface approves it
-                    // with an approval mode (which then governs every step's
-                    // tool approvals) or rejects it outright. Resumed runs
-                    // already carry `state.plan` and skip this whole branch,
-                    // so a plan is only ever gated on its first draft. A
-                    // provider failure is fail-closed — treated like a reject
-                    // rather than silently bypassing the gate.
-                    if let Some(provider) = ctx.plan_approval_provider.clone() {
+                    // Plan-approval gate: under `Ask` when a provider is
+                    // attached, the drafted plan is held until the interface
+                    // approves it with an approval mode (which then governs
+                    // every step's tool approvals) or rejects it outright.
+                    // `Auto` and `Never` skip the legacy gate even when a
+                    // provider is mounted for shared-loop Plan Mode so normal
+                    // legacy turns do not block or escalate `Never` to `Ask`/`Auto`.
+                    // Resumed runs already carry `state.plan` and skip this
+                    // whole branch, so a plan is only ever gated on its first
+                    // draft. A provider failure is fail-closed — treated like
+                    // a reject rather than silently bypassing the gate.
+                    if ctx.approval_policy == rove_foundation::types::ApprovalPolicy::Ask
+                        && let Some(provider) = ctx.plan_approval_provider.clone()
+                    {
                         let approval_id = rove_core::CallId::new();
                         let offered_modes = offered_plan_modes(ctx.approval_policy);
                         let actions = rove_foundation::types::PlanApprovalAction::legacy_actions();

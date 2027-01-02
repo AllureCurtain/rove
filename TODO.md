@@ -1,6 +1,6 @@
 # TODO
 
-Updated: 2026-12-31
+Updated: 2027-01-02
 
 ## Design discussion
 
@@ -18,9 +18,9 @@ Updated: 2026-12-31
 - [x] Phase 1 follow-up. V1/V2 stop on failed checkpoint restoration, flag sequence gaps and unlinked prior usage, and ignore torn writes beyond the resume cutoff. [Regression coverage](docs/development.md#engine-foundation-regression) includes both benchmark runners.
 - [x] Phase 2 provider routing. Carry a session anchor through direct, planned, delegated and compaction calls. Cover cache controls and opt-in gateway affinity with local protocol fixtures.
 - [x] Phase 2. Stabilize context prefixes, calibrate context pressure, retain recent transactions and improve tool dispatch and file observations.
-- [ ] Phase 3. Share run budgets, enforce convergence and record delivery evidence.
-- [ ] Phase 4. Integrate interactive Plan Mode and recover pending reviews.
-- [ ] Phase 5. Switch new runs to the shared loop after validating persisted legacy routing.
+- [x] Phase 3. Share run budgets, enforce convergence and record delivery evidence.
+- [x] Phase 4. Integrate interactive Plan Mode and recover pending reviews.
+- [x] Phase 5. Default new runs across CLI, API, Web, Desktop, and GPUI to the shared React loop (80 model turns), add `[runtime.execution].strategy` (`react` default, `plan_react` opt-in), keep saved in-flight policies on resume, guard legacy `plan_loop` gates to `Ask`, and bound/redact plan review feedback at the API boundary.
 
 ## Remaining verification
 
@@ -66,6 +66,7 @@ The 2026-12-03 repository audit follow-up is implemented and integrated on 2026-
 
 Keep only the last 10 entries; detailed historical evidence remains under `evidence/` and in Git.
 
+- 2027-01-02 Completed Phases 1–5 of the [Core Agent runtime redesign](docs/plans/agent-engine-optimization.md): decoupled `max_steps`/`max_model_turns`, `TraceFence`, normalized `ModelTurnRequest`/usage, append-only prefix-stable context with CJK calibration and retained-tail compaction, graded tool dispatch with `ToolCallSkipped`/`FileReadState`, shared budgets/convergence/`RunEvidenceLedger`, interactive shared-loop Plan Mode across CLI/TUI/API/Web/GPUI, and default switch of new runs to the shared React loop while retaining explicit `plan_react` and persisted resume routing.
 - 2026-12-28 Added token usage and p50/p95 latency to V2 coding benchmark reports.
 - 2026-12-28 Recorded cached prompt tokens in Chat Completions usage, with regression coverage for nested and flat provider responses.
 - 2026-12-28 Fixed the Windows Desktop build by matching the Knowledge API file-open observer signature across platforms.
@@ -75,4 +76,3 @@ Keep only the last 10 entries; detailed historical evidence remains under `evide
 - 2026-12-15 Documented the [GPUI Desktop and Web proposal](docs/plans/gpui-refactor-design.md) and completed its first [isolated P0 experiment](evidence/pilot/2026-12-15-gpui-p0/VALIDATION.md). Checked four targets, ran macOS and two browser backends, measured React/Tauri alongside GPUI, and decoded generated Rust event fixtures and a Fake job stream.
 - 2026-12-14 Isolated Git sessions and multi-repository delivery (Task 58). ProductStore migration 031, the shared job queue, API and Web console support content-bound previews, explicit local merges, recovery, pilot rollout, disk and command checks, retries, comparisons and offline exports.
 - 2026-12-06 Interactive Canvas Web UI, export preview fix, and comparison sanitization (Task 57 Batch 5b Web): added `apps/web/canvas/*`, `CanvasHostPane`, `CanvasIndexPane`, work-panel `canvases`/`canvas` tabs and `rove:canvas/` citations, synchronous `window.open` + built-in preview fallback for export previews, leaked-header comparison cell sanitization, wide-table horizontal scroll safety, atomic revision guidance in `canvases.rs`, and full `zh-CN`/`en-US` copy.
-- 2026-12-06 Local Knowledge Base settings, Wiki browser, and inspector panes (Task 57 Batch 4b Web): added `Settings -> Knowledge` (`KnowledgeSettings.tsx`), `ProjectTrustSettings` late-response guard, `WikiPagePane`, `KnowledgeSourcePane`, internal `rove:` citation tabs, full `zh-CN`/`en-US` copy, and source-list long-path wrapping fix.

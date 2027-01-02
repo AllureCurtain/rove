@@ -2,6 +2,11 @@
 
 use super::*;
 
+const MAX_PLAN_REVIEW_FIELD_BYTES: usize = 4096;
+const MAX_PLAN_REVIEW_BYTES: usize = 16 * 1024;
+const MAX_PLAN_REVIEW_STEP_ID_BYTES: usize = 128;
+const MAX_PLAN_REVIEW_STEP_COMMENTS: usize = 128;
+
 #[utoipa::path(
     post,
     path = "/jobs",
@@ -553,6 +558,18 @@ pub(crate) async fn submit_plan_approval(
         )
         .await);
     }
+    let feedback = match build_plan_feedback(req.feedback, req.step_comments, &pending.request.plan)
+    {
+        Ok(feedback) => feedback,
+        Err(error) => {
+            record
+                .pending_plan_approvals
+                .lock()
+                .await
+                .insert(approval_id, pending);
+            return Err(error);
+        }
+    };
     // A mode that was not offered would let a caller approve a plan into a
     // policy the gate never advertised — reject it rather than silently
     // widening the run's permissions.
@@ -577,19 +594,15 @@ pub(crate) async fn submit_plan_approval(
                 )
                 .await);
             };
-            let feedback = build_plan_feedback(req.feedback, req.step_comments);
             PlanApprovalDecision::Approve(policy, feedback)
         }
         rove_foundation::types::PlanApprovalAction::Revise => {
-            let feedback = build_plan_feedback(req.feedback, req.step_comments);
             PlanApprovalDecision::Revise(feedback)
         }
         rove_foundation::types::PlanApprovalAction::EndDiscussion => {
-            let feedback = build_plan_feedback(req.feedback, req.step_comments);
             PlanApprovalDecision::EndDiscussion(feedback)
         }
         rove_foundation::types::PlanApprovalAction::Reject => {
-            let feedback = build_plan_feedback(req.feedback, req.step_comments);
             PlanApprovalDecision::Reject(feedback)
         }
     };
@@ -618,20 +631,61 @@ async fn restore_unknown_plan_approval_mode(
 fn build_plan_feedback(
     feedback: Option<String>,
     step_comments: Option<Vec<rove_foundation::types::PlanStepComment>>,
-) -> Option<rove_foundation::types::PlanApprovalFeedback> {
-    let feedback = feedback.and_then(|text| {
-        let trimmed = text.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_string())
-    });
+    plan: &rove_foundation::types::TaskPlan,
+) -> Result<Option<rove_foundation::types::PlanApprovalFeedback>, ApiError> {
+    let feedback = feedback
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
     let step_comments = step_comments.unwrap_or_default();
+    let invalid = feedback.is_some_and(invalid_plan_review_field)
+        || step_comments.len() > MAX_PLAN_REVIEW_STEP_COMMENTS
+        || step_comments.iter().any(|comment| {
+            comment.step_id.trim() != comment.step_id
+                || comment.step_id.is_empty()
+                || comment.step_id.len() > MAX_PLAN_REVIEW_STEP_ID_BYTES
+                || comment.step_id.contains('\0')
+                || !plan.steps.iter().any(|step| step.id == comment.step_id)
+                || invalid_plan_review_field(&comment.comment)
+        });
+    if invalid {
+        return Err(ApiError::bad_request(
+            "plan review feedback or step comments are invalid or exceed their limits",
+        ));
+    }
+    let total_bytes = step_comments
+        .iter()
+        .fold(feedback.map_or(0, str::len), |total, comment| {
+            total
+                .saturating_add(comment.step_id.len())
+                .saturating_add(comment.comment.len())
+        });
+    if total_bytes > MAX_PLAN_REVIEW_BYTES {
+        return Err(ApiError::bad_request(
+            "plan review feedback or step comments are invalid or exceed their limits",
+        ));
+    }
+    let secrets = rove_foundation::secrets::registry();
+    let feedback = feedback.map(|text| secrets.redact_text(text));
+    let step_comments = step_comments
+        .into_iter()
+        .map(|comment| rove_foundation::types::PlanStepComment {
+            step_id: comment.step_id,
+            comment: secrets.redact_text(&comment.comment),
+        })
+        .collect::<Vec<_>>();
     if feedback.is_none() && step_comments.is_empty() {
-        None
+        Ok(None)
     } else {
-        Some(rove_foundation::types::PlanApprovalFeedback {
+        Ok(Some(rove_foundation::types::PlanApprovalFeedback {
             feedback,
             step_comments,
-        })
+        }))
     }
+}
+
+fn invalid_plan_review_field(value: &str) -> bool {
+    value.len() > MAX_PLAN_REVIEW_FIELD_BYTES || value.contains('\0')
 }
 
 fn approval_policy_name(policy: ApprovalPolicy) -> &'static str {
