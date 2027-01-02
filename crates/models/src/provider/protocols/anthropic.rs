@@ -262,10 +262,33 @@ fn format_anthropic_message(message: &Message) -> serde_json::Value {
         }
         Role::Tool => {
             let block = if let Some(id) = &message.tool_call_id {
+                let images = image_blocks(message);
+                let content = if images.is_empty() {
+                    serde_json::Value::String(message.content.clone())
+                } else {
+                    let mut parts = Vec::new();
+                    if !message.content.is_empty() {
+                        parts.push(serde_json::json!({
+                            "type": "text",
+                            "text": message.content,
+                        }));
+                    }
+                    for (mime_type, data) in images {
+                        parts.push(serde_json::json!({
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": mime_type,
+                                "data": data,
+                            },
+                        }));
+                    }
+                    serde_json::Value::Array(parts)
+                };
                 let mut block = serde_json::json!({
                     "type": "tool_result",
                     "tool_use_id": id,
-                    "content": message.content,
+                    "content": content,
                 });
                 if matches!(
                     message.tool_result_status,
@@ -588,6 +611,28 @@ mod tests {
         assert_eq!(content[1]["source"]["type"], "base64");
         assert_eq!(content[1]["source"]["media_type"], "image/png");
         assert_eq!(content[1]["source"]["data"], "aW1hZ2U=");
+    }
+
+    #[test]
+    fn a_tool_result_with_an_image_projects_nested_content_blocks() {
+        let mut tool = Message::tool_with_status(
+            "{\"width\":1}".to_string(),
+            Some("toolu_1".to_string()),
+            None,
+            Some("view_image".to_string()),
+            crate::ToolResultStatus::Ok,
+        );
+        tool.content_blocks = vec![ContentBlock::Image {
+            mime_type: "image/png".to_string(),
+            data: "aW1hZ2U=".to_string(),
+        }];
+        let formatted = format_anthropic_message(&tool);
+        let result = &formatted["content"][0];
+        assert_eq!(result["type"], "tool_result");
+        let parts = result["content"].as_array().unwrap();
+        assert_eq!(parts[0]["type"], "text");
+        assert_eq!(parts[1]["type"], "image");
+        assert_eq!(parts[1]["source"]["media_type"], "image/png");
     }
 
     use std::{sync::Arc, time::Duration};

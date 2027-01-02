@@ -15,7 +15,11 @@ use rove_tools::coding::{
 };
 use rove_tools::collaboration::{CreateSubtaskGroupTool, GetSubtaskTool, WaitSubtasksTool};
 use rove_tools::delegate::DelegateTool;
+use rove_tools::document::ReadDocumentTool;
 use rove_tools::fs::{FsReadTool, FsWriteTool};
+use rove_tools::git::{
+    GitBranchTool, GitCommitTool, GitDiffTool, GitLogTool, GitStageTool, GitStatusTool,
+};
 use rove_tools::history::ResolveToolArtifactTool;
 use rove_tools::mcp_proxy::{
     McpServerConfig, register_mcp_tools_from_file_with_environment,
@@ -35,6 +39,7 @@ use rove_tools::shell::{
     ShellOutputTool, ShellPolicy, ShellPtyTool, ShellTerminateTool, ShellTool,
 };
 
+use rove_tools::view_image::ViewImageTool;
 use rove_tools::web_fetch::{WebFetchPolicy, WebFetchTool};
 
 use crate::config::AppConfig;
@@ -75,6 +80,8 @@ fn tool_registry_with_policies(
     let mut registry = ToolRegistry::new();
     registry.register(Box::new(WebFetchTool::new(web_policy)));
     registry.register(Box::new(FsReadTool::new(workspace.root.clone())));
+    registry.register(Box::new(ReadDocumentTool));
+    registry.register(Box::new(ViewImageTool));
     registry.register(Box::new(FsWriteTool::new(workspace.root.clone())));
     registry.register(Box::new(EditFileTool::new()));
     registry.register(Box::new(ApplyPatchTool));
@@ -85,6 +92,12 @@ fn tool_registry_with_policies(
     registry.register(Box::new(WorkspaceCheckpointTool::new()));
     registry.register(Box::new(WorkspaceDiffTool::new()));
     registry.register(Box::new(WorkspaceRewindTool::new()));
+    registry.register(Box::new(GitStatusTool));
+    registry.register(Box::new(GitDiffTool));
+    registry.register(Box::new(GitLogTool));
+    registry.register(Box::new(GitStageTool));
+    registry.register(Box::new(GitCommitTool));
+    registry.register(Box::new(GitBranchTool));
     registry.register(Box::new(SearchCodeTool::new(workspace.root.clone())));
     registry.register(Box::new(RepositoryMapTool));
     registry.register(Box::new(ResolveToolArtifactTool));

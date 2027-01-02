@@ -87,14 +87,27 @@ impl TurnWindow {
         let units = super::manager::replay_safe_history_suffix_units(history);
         let older = units.get(units.len().checked_sub(2)?)?.start;
         let mut candidates = Vec::new();
+        let mut image_candidates = Vec::new();
         let mut saving = 0usize;
         for (i, msg) in history[..older].iter().enumerate() {
-            if msg.role != rove_models::Role::Tool || msg.content.len() < 4096 {
+            if msg.role != rove_models::Role::Tool {
+                continue;
+            }
+            let image_count = msg
+                .content_blocks
+                .iter()
+                .filter(|b| matches!(b, rove_models::ContentBlock::Image { .. }))
+                .count();
+            if image_count > 0 {
+                saving += image_count.saturating_mul(1_024);
+                image_candidates.push(i);
+            }
+            if msg.content.len() < 4096 {
                 continue;
             }
             let Some(
-                name
-                @ ("read_file" | "run_shell" | "search_code" | "list_directory" | "glob_paths"),
+                name @ ("read_file" | "read_document" | "run_shell" | "search_code"
+                | "list_directory" | "glob_paths"),
             ) = msg.tool_name.as_deref()
             else {
                 continue;
@@ -121,13 +134,18 @@ impl TurnWindow {
             .anchor
             .as_ref()
             .map_or(unanchored, |a| a.actual.max(unanchored));
-        if candidates.is_empty()
+        if (candidates.is_empty() && image_candidates.is_empty())
             || (!cold
                 && (pressure < soft.saturating_mul(9) / 10
                     || saving < 20_000.min(soft * 15 / 100)
                     || pressure.saturating_sub(saving) >= soft))
         {
             return None;
+        }
+        for i in image_candidates {
+            history[i]
+                .content_blocks
+                .retain(|b| !matches!(b, rove_models::ContentBlock::Image { .. }));
         }
         for (i, text) in candidates {
             let msg = &mut history[i];

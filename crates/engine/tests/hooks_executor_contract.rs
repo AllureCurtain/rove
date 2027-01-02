@@ -51,6 +51,7 @@ impl Tool for MutatingTool {
                 after_version: None,
             }],
             envelope: None,
+            model_media: Vec::new(),
         })
     }
 }

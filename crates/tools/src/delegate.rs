@@ -31,15 +31,57 @@ use crate::hooks::HookRegistry;
 /// it out of a child's own registry snapshot (a delegated run may not delegate).
 pub const DELEGATE_TOOL_NAME: &str = "task";
 
+/// Built-in specialist profiles for delegated `task` subagents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubagentRole {
+    Explorer,
+    Architect,
+    Coder,
+    Verifier,
+}
+
+impl SubagentRole {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "explorer" => Ok(Self::Explorer),
+            "architect" => Ok(Self::Architect),
+            "coder" => Ok(Self::Coder),
+            "verifier" => Ok(Self::Verifier),
+            other => Err(format!(
+                "unknown subagent role '{other}'; expected one of: explorer, architect, coder, verifier"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Explorer => "explorer",
+            Self::Architect => "architect",
+            Self::Coder => "coder",
+            Self::Verifier => "verifier",
+        }
+    }
+
+    pub fn forces_read_only(self) -> bool {
+        matches!(self, Self::Explorer | Self::Architect)
+    }
+
+    pub fn default_max_turns(self) -> u32 {
+        match self {
+            Self::Explorer => 16,
+            Self::Architect => 20,
+            Self::Verifier => 24,
+            Self::Coder => 32,
+        }
+    }
+}
+
 /// What the parent model is allowed to ask for.
 #[derive(Debug, Clone)]
 pub struct SubRunRequest {
     /// The child's task, presented as its single user message.
     pub prompt: String,
-    /// Optional agent label; validated but not selected against — there is
-    /// exactly one child profile in this phase. Kept so the wire schema does
-    /// not change when stage 3 adds routing.
-    #[allow(dead_code)]
+    /// Optional specialist subagent role (`explorer`, `architect`, `coder`, `verifier`).
     pub agent: Option<String>,
     /// Optional cap on the child's model turns. Clamped to `MAX_TURNS_LIMIT`.
     pub max_turns: Option<u32>,
@@ -237,7 +279,8 @@ impl Tool for DelegateTool {
                     },
                     "agent": {
                         "type": "string",
-                        "description": "Optional agent label for the sub-run"
+                        "enum": ["explorer", "architect", "coder", "verifier"],
+                        "description": "Optional specialist role: explorer (fast read-only search, parallelizable up to 3x), architect (read-only root-cause and design analysis, parallelizable up to 3x), coder (focused code edits and tests), or verifier (independent test/build verification without mutating source files)."
                     },
                     "max_turns": {
                         "type": "integer",
@@ -271,10 +314,14 @@ impl Tool for DelegateTool {
                 reason: "Missing required argument: prompt".to_string(),
             })?
             .to_string();
-        let agent = args
-            .get("agent")
-            .and_then(|value| value.as_str())
-            .map(str::to_string);
+        let agent = match args.get("agent").and_then(|value| value.as_str()) {
+            Some(raw) if !raw.trim().is_empty() => {
+                let role =
+                    SubagentRole::parse(raw).map_err(|reason| ToolError::InvalidArgs { reason })?;
+                Some(role)
+            }
+            _ => None,
+        };
         let max_turns = args
             .get("max_turns")
             .and_then(|value| value.as_u64())
@@ -282,7 +329,8 @@ impl Tool for DelegateTool {
         let read_only = args
             .get("read_only")
             .and_then(Value::as_bool)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || agent.is_some_and(SubagentRole::forces_read_only);
 
         let Some(spawner) = ctx.extension::<Arc<dyn SubRunSpawn>>() else {
             return Err(ToolError::ExecutionFailed {
@@ -294,7 +342,7 @@ impl Tool for DelegateTool {
             .run(
                 SubRunRequest {
                     prompt,
-                    agent,
+                    agent: agent.map(|role| role.as_str().to_string()),
                     max_turns,
                     read_only,
                 },
@@ -421,14 +469,40 @@ mod tests {
             .await
             .unwrap();
 
-        let recorded = spawner.0.lock().unwrap();
-        assert_eq!(recorded.len(), 2);
-        assert!(!recorded[0].read_only);
-        assert!(recorded[1].read_only);
+        {
+            let recorded = spawner.0.lock().unwrap();
+            assert_eq!(recorded.len(), 2);
+            assert!(!recorded[0].read_only);
+            assert!(recorded[1].read_only);
+        }
         let schema = DelegateTool::new().schema();
         assert_eq!(
             schema.parameters["properties"]["read_only"]["type"],
             "boolean"
         );
+        assert_eq!(
+            schema.parameters["properties"]["agent"]["enum"],
+            serde_json::json!(["explorer", "architect", "coder", "verifier"])
+        );
+
+        let err = DelegateTool::new()
+            .execute(
+                serde_json::json!({"prompt": "bad role", "agent": "wizard"}),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, rove_core::ToolError::InvalidArgs { .. }));
+
+        DelegateTool::new()
+            .execute(
+                serde_json::json!({"prompt": "map module", "agent": "explorer"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let recorded = spawner.0.lock().unwrap();
+        assert_eq!(recorded[2].agent.as_deref(), Some("explorer"));
+        assert!(recorded[2].read_only);
     }
 }

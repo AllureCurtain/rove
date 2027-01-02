@@ -90,12 +90,17 @@ pub(crate) fn workspace_target_paths(action: &ToolAction) -> Vec<String> {
             }
         }
         let fields: &[&str] = match call.name.as_str() {
-            "read_file" | "write_file" | "edit_file" | "delete_path" | "list_directory"
-            | "glob_paths" | "search_code" => &["path"],
-            "move_path" => &["from", "to"],
-            "workspace_checkpoint" | "workspace_diff" | "workspace_rewind" | "run_shell" => {
-                &["paths"]
+            "read_file" | "read_document" | "view_image" | "write_file" | "edit_file"
+            | "delete_path" | "list_directory" | "glob_paths" | "search_code" | "git_log" => {
+                &["path"]
             }
+            "move_path" => &["from", "to"],
+            "workspace_checkpoint"
+            | "workspace_diff"
+            | "workspace_rewind"
+            | "run_shell"
+            | "git_diff"
+            | "git_stage" => &["paths"],
             _ => &[],
         };
         for field in fields {
@@ -155,6 +160,7 @@ pub(crate) fn skip_call(
         error_reason: Some(reason),
         rejected: status == ToolSkipStatus::Rejected,
         artifacts: Vec::new(),
+        model_media: Vec::new(),
     };
     (event, record)
 }
@@ -258,6 +264,7 @@ pub(crate) struct ToolExecutionRecord {
     pub error_reason: Option<String>,
     pub(crate) rejected: bool,
     pub artifacts: Vec<rove_core::ToolArtifactRef>,
+    pub model_media: Vec<rove_models::ContentBlock>,
 }
 
 #[derive(Debug)]
@@ -284,6 +291,7 @@ pub(crate) enum ToolTurnItem {
 struct ToolExecution {
     call: ToolCallAction,
     result: Result<ToolResult, ToolError>,
+    model_media: Vec<rove_models::ContentBlock>,
 }
 
 #[derive(Debug)]
@@ -352,12 +360,19 @@ impl<'a> ToolTurnContext<'a> {
     }
 
     fn is_parallel_readonly_task(&self, call: &ToolCallAction) -> bool {
+        let role_read_only = call
+            .args
+            .get("agent")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|raw| rove_tools::delegate::SubagentRole::parse(raw).ok())
+            .is_some_and(rove_tools::delegate::SubagentRole::forces_read_only);
         call.name == rove_tools::delegate::DELEGATE_TOOL_NAME
-            && call
+            && (call
                 .args
                 .get("read_only")
                 .and_then(serde_json::Value::as_bool)
                 == Some(true)
+                || role_read_only)
             && self
                 .hooks
                 .commands()
@@ -408,6 +423,7 @@ impl<'a> ToolTurnContext<'a> {
             return ToolExecution {
                 call,
                 result: Err(error),
+                model_media: Vec::new(),
             };
         }
         let input_provider = self.input_provider.as_ref().map(|inner| {
@@ -422,12 +438,25 @@ impl<'a> ToolTurnContext<'a> {
             self.workspace,
             self.memory_paths.clone(),
             self.effective_approval_policy(&call.name, approval_decision),
-            input_provider,
+            input_provider.clone(),
             self.cancel_token.clone(),
             self.environment.clone(),
             self.tool_artifacts.clone(),
             self.run_mode,
-        );
+        )
+        .with_extension(Arc::new(RuntimeToolServices {
+            workspace: self.workspace.clone(),
+            environment: self.environment.clone(),
+            memory_paths: self.memory_paths.clone(),
+            approval_policy: self.effective_approval_policy(&call.name, approval_decision),
+            input_provider,
+            tool_artifacts: self.tool_artifacts.clone(),
+            run_mode: self.run_mode,
+            model_supports_images: self
+                .model
+                .as_ref()
+                .is_none_or(|model| model.capabilities().images),
+        }));
         if self.subagent_depth == 0
             && let Some(source) = &self.session_evidence
         {
@@ -468,6 +497,8 @@ impl<'a> ToolTurnContext<'a> {
                 },
             ));
         }
+        let media_collector = Arc::new(rove_tools::runtime_context::CallMediaCollector::default());
+        tool_context = tool_context.with_extension(Arc::clone(&media_collector));
         let result = executor
             .run_with_input_events(
                 &tool_context,
@@ -477,7 +508,13 @@ impl<'a> ToolTurnContext<'a> {
                 input_events,
             )
             .await;
-        ToolExecution { call, result }
+        let model_media =
+            std::mem::take(&mut *media_collector.0.lock().expect("call media collector"));
+        ToolExecution {
+            call,
+            result,
+            model_media,
+        }
     }
 
     /// Attach the delegation surface for this one call, when the engine has a
@@ -513,6 +550,10 @@ impl<'a> ToolTurnContext<'a> {
                     input_provider: self.input_provider.clone(),
                     tool_artifacts: self.tool_artifacts.clone(),
                     run_mode: self.run_mode,
+                    model_supports_images: self
+                        .model
+                        .as_ref()
+                        .is_none_or(|model| model.capabilities().images),
                 },
                 SubRunApprovalParts {
                     session_id: self.session_id,
@@ -992,6 +1033,7 @@ pub(crate) fn run_tool_turn<'a>(
                             .as_ref()
                             .map(|envelope| envelope.artifacts.clone())
                             .unwrap_or_default(),
+                        model_media: execution.model_media,
                     });
                     if let Some(envelope) = result.envelope.as_ref() {
                         for artifact in &envelope.artifacts {
@@ -1059,6 +1101,7 @@ pub(crate) fn run_tool_turn<'a>(
                         history_output: format!("Error: {reason}"),
                         error_reason: Some(reason),
                         artifacts: Vec::new(),
+                        model_media: Vec::new(),
                     });
                     yield ToolTurnItem::Event(StreamEvent::ToolCallFailed {
                         call_id: execution.call.call_id,
@@ -1178,6 +1221,11 @@ pub(crate) fn append_tool_history(
                         )),
                     }
                 }));
+        }
+        if !record.model_media.is_empty() {
+            message
+                .content_blocks
+                .extend(record.model_media.iter().cloned());
         }
         history.push(message);
     }
@@ -1622,6 +1670,75 @@ mod tests {
             }
             .can_run_parallel_batch(&calls)
         );
+    }
+
+    #[test]
+    fn explorer_and_architect_task_batches_run_in_parallel_but_coder_stays_serial() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let workspace = Workspace::detect(tmp.path()).unwrap();
+        let memory_paths = MemoryPaths::from_workspace(&workspace, 8);
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(rove_tools::delegate::DelegateTool::new()));
+        let ctx = ToolTurnContext {
+            file_reads: Default::default(),
+            steer_rx: None,
+            session_id: None,
+            registry: &registry,
+            workspace: &workspace,
+            environment: local_environment(&workspace),
+            memory_paths: &memory_paths,
+            approval_policy: ApprovalPolicy::Auto,
+            approval_decision: ApprovalDecision::Approve,
+            approval_provider: None,
+            input_provider: None,
+            hooks: HookRegistry::default(),
+            cancel_token: CancellationToken::new(),
+            tool_artifacts: None,
+            session_evidence: None,
+            memory_visibility: Default::default(),
+            agent_profile: None,
+            run_mode: rove_foundation::types::RunMode::Normal,
+            model: None,
+            subagent_depth: 0,
+            subagent_usage_ledger: Arc::new(std::sync::Mutex::new(SubUsageLedger::default())),
+            tool_budget: rove_core::SharedToolBudget::default(),
+            shared: crate::engine::budget::SharedRunBudget::default(),
+            retry_policy: crate::engine::recovery::ProviderRetryPolicy::default(),
+            deadline_cancel: CancellationToken::new(),
+            subagents: SubagentRegistry::default(),
+            plan_mode: None,
+        };
+        let explorer_batch = vec![
+            ToolCallAction {
+                call_id: CallId::new(),
+                tool_use_id: None,
+                name: "task".to_string(),
+                args: serde_json::json!({"prompt": "scan A", "agent": "explorer"}),
+            },
+            ToolCallAction {
+                call_id: CallId::new(),
+                tool_use_id: None,
+                name: "task".to_string(),
+                args: serde_json::json!({"prompt": "scan B", "agent": "architect"}),
+            },
+        ];
+        assert!(ctx.can_run_parallel_readonly_tasks(&explorer_batch));
+
+        let coder_batch = vec![
+            ToolCallAction {
+                call_id: CallId::new(),
+                tool_use_id: None,
+                name: "task".to_string(),
+                args: serde_json::json!({"prompt": "edit A", "agent": "coder"}),
+            },
+            ToolCallAction {
+                call_id: CallId::new(),
+                tool_use_id: None,
+                name: "task".to_string(),
+                args: serde_json::json!({"prompt": "scan B", "agent": "explorer"}),
+            },
+        ];
+        assert!(!ctx.can_run_parallel_readonly_tasks(&coder_batch));
     }
 
     #[tokio::test]

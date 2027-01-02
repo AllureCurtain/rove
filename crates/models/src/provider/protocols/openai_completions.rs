@@ -42,10 +42,24 @@ impl WireProtocol for OpenAiCompletionsProtocol {
 
     fn build_request(&self, input: &WireRequestInput<'_>) -> Result<WireRequest, ModelError> {
         let messages = project_provider_messages(input.messages);
-        let messages = messages
-            .iter()
-            .map(format_openai_message)
-            .collect::<Vec<_>>();
+        let mut formatted_messages = Vec::with_capacity(messages.len());
+        let mut pending_tool_images: Vec<(&str, &str)> = Vec::new();
+        for message in messages.iter() {
+            if message.role == Role::Tool {
+                pending_tool_images.extend(image_blocks(message));
+                formatted_messages.push(format_openai_message(message));
+                continue;
+            }
+            if !pending_tool_images.is_empty() {
+                formatted_messages.push(format_tool_images_message(&pending_tool_images));
+                pending_tool_images.clear();
+            }
+            formatted_messages.push(format_openai_message(message));
+        }
+        if !pending_tool_images.is_empty() {
+            formatted_messages.push(format_tool_images_message(&pending_tool_images));
+        }
+        let messages = formatted_messages;
         let tools = input
             .tools
             .iter()
@@ -232,6 +246,25 @@ fn image_blocks(message: &Message) -> Vec<(&str, &str)> {
             _ => None,
         })
         .collect()
+}
+
+fn format_tool_images_message(images: &[(&str, &str)]) -> serde_json::Value {
+    let mut content = vec![serde_json::json!({
+        "type": "text",
+        "text": "[Visual attachment from tool output]",
+    })];
+    for (mime_type, data) in images {
+        content.push(serde_json::json!({
+            "type": "image_url",
+            "image_url": {
+                "url": format!("data:{mime_type};base64,{data}"),
+            },
+        }));
+    }
+    serde_json::json!({
+        "role": "user",
+        "content": content,
+    })
 }
 
 fn insert_float_option(
@@ -1262,5 +1295,47 @@ mod tests {
             .unwrap();
 
         assert!(request.body.get("store").is_none());
+    }
+
+    #[test]
+    fn parallel_tool_images_emit_after_all_tool_messages() {
+        let mut view_result = Message::tool_with_status(
+            "{\"mime_type\":\"image/png\"}".to_string(),
+            Some("call-1".to_string()),
+            None,
+            Some("view_image".to_string()),
+            crate::ToolResultStatus::Ok,
+        );
+        view_result.content_blocks = vec![crate::ContentBlock::Image {
+            mime_type: "image/png".to_string(),
+            data: "aW1hZ2U=".to_string(),
+        }];
+        let read_result = Message::tool_with_status(
+            "code".to_string(),
+            Some("call-2".to_string()),
+            None,
+            Some("read_file".to_string()),
+            crate::ToolResultStatus::Ok,
+        );
+        let messages = vec![view_result, read_result];
+        let request = OpenAiCompletionsProtocol::new()
+            .build_request(&WireRequestInput {
+                turn: None,
+                model: "gpt-test",
+                messages: &messages,
+                tools: &[],
+                options: &ProviderOptions::default(),
+                protocol_options: &serde_json::json!({}),
+            })
+            .unwrap();
+        let out = request.body["messages"].as_array().unwrap();
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0]["role"], "tool");
+        assert_eq!(out[1]["role"], "tool");
+        assert_eq!(out[2]["role"], "user");
+        assert_eq!(
+            out[2]["content"][1]["image_url"]["url"],
+            "data:image/png;base64,aW1hZ2U="
+        );
     }
 }

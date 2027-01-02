@@ -12,6 +12,8 @@ publish = false
 csv = "1.4.0"
 html-escape = "0.3.1"
 pdf-extract = "0.12.1"
+# Reuses the already-locked zip crate to unpack OOXML (.docx/.xlsx) archives in memory.
+zip = { version = "3.0.0", default-features = false, features = ["deflate-flate2"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

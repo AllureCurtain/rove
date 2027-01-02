@@ -42,6 +42,9 @@ pub enum DocumentFormat {
     Tsv,
     Html,
     Pdf,
+    Ipynb,
+    Docx,
+    Xlsx,
 }
 
 impl DocumentFormat {
@@ -56,6 +59,9 @@ impl DocumentFormat {
             Self::Tsv => "tsv",
             Self::Html => "html",
             Self::Pdf => "pdf",
+            Self::Ipynb => "ipynb",
+            Self::Docx => "docx",
+            Self::Xlsx => "xlsx",
         }
     }
 }
@@ -69,6 +75,8 @@ pub enum DocumentParser {
     Csv,
     HtmlStrip,
     PdfExtract,
+    IpynbJson,
+    OoxmlZip,
 }
 
 impl DocumentParser {
@@ -80,6 +88,8 @@ impl DocumentParser {
             Self::Csv => "csv",
             Self::HtmlStrip => "html_strip",
             Self::PdfExtract => "pdf-extract",
+            Self::IpynbJson => "ipynb_json",
+            Self::OoxmlZip => "ooxml_zip",
         }
     }
 }
@@ -331,6 +341,9 @@ pub fn extract_document_with_options(
             )
         }
         DocumentFormat::Pdf => extract_pdf(bytes, options),
+        DocumentFormat::Ipynb => extract_ipynb(bytes, options),
+        DocumentFormat::Docx => extract_docx(bytes, options),
+        DocumentFormat::Xlsx => extract_xlsx(bytes, options),
     }
 }
 
@@ -348,6 +361,9 @@ fn classify_extension(file_name: &str) -> Result<DocumentFormat, ExtractionError
         "tsv" | "tab" => DocumentFormat::Tsv,
         "html" | "htm" | "xhtml" => DocumentFormat::Html,
         "pdf" => DocumentFormat::Pdf,
+        "ipynb" => DocumentFormat::Ipynb,
+        "docx" => DocumentFormat::Docx,
+        "xlsx" => DocumentFormat::Xlsx,
         "rs" | "py" | "pyi" | "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "java" | "c" | "h"
         | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "cs" | "go" | "rb" | "php" | "swift"
         | "kt" | "kts" | "scala" | "sc" | "sh" | "bash" | "zsh" | "fish" | "ps1" | "bat"
@@ -860,6 +876,471 @@ fn normalize_html_whitespace(raw: &str) -> String {
     output
 }
 
+const MAX_OOXML_ENTRY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_XLSX_SHARED_STRINGS: usize = 200_000;
+const MAX_XLSX_SHEETS: usize = 64;
+
+fn extract_ipynb(
+    bytes: &[u8],
+    options: &ExtractionOptions,
+) -> Result<ExtractedDocument, ExtractionError> {
+    let text = decode_utf8(bytes)?;
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|error| ExtractionError::MalformedStructuredText {
+            format: DocumentFormat::Ipynb,
+            detail: format!("invalid notebook JSON: {error}"),
+        })?;
+    let cells = value
+        .get("cells")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| ExtractionError::MalformedStructuredText {
+            format: DocumentFormat::Ipynb,
+            detail: "notebook JSON is missing a 'cells' array".to_string(),
+        })?;
+    let mut rendered = String::new();
+    for (idx, cell) in cells.iter().enumerate() {
+        let cell_type = cell
+            .get("cell_type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown");
+        if !rendered.is_empty() {
+            rendered.push_str("\n\n");
+        }
+        rendered.push_str(&format!("### Cell {} [{cell_type}]\n", idx + 1));
+        if let Some(source) = cell.get("source") {
+            let source_text = json_string_or_lines(source);
+            if !source_text.is_empty() {
+                rendered.push_str(&source_text);
+                if !source_text.ends_with('\n') {
+                    rendered.push('\n');
+                }
+            }
+        }
+        if cell_type == "code"
+            && let Some(outputs) = cell.get("outputs").and_then(serde_json::Value::as_array)
+        {
+            for output in outputs {
+                let output_type = output
+                    .get("output_type")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                match output_type {
+                    "stream" => {
+                        if let Some(text) = output.get("text") {
+                            let body = json_string_or_lines(text);
+                            if !body.is_empty() {
+                                rendered.push_str("Output:\n");
+                                rendered.push_str(&body);
+                                if !body.ends_with('\n') {
+                                    rendered.push('\n');
+                                }
+                            }
+                        }
+                    }
+                    "execute_result" | "display_data" => {
+                        if let Some(plain) =
+                            output.get("data").and_then(|data| data.get("text/plain"))
+                        {
+                            let body = json_string_or_lines(plain);
+                            if !body.is_empty() {
+                                rendered.push_str("Output:\n");
+                                rendered.push_str(&body);
+                                if !body.ends_with('\n') {
+                                    rendered.push('\n');
+                                }
+                            }
+                        } else if output.get("data").is_some() {
+                            rendered.push_str("Output: [binary output omitted]\n");
+                        }
+                    }
+                    "error" => {
+                        let ename = output
+                            .get("ename")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("Error");
+                        let evalue = output
+                            .get("evalue")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("");
+                        rendered.push_str(&format!("Error: {ename}: {evalue}\n"));
+                        if let Some(tb) = output.get("traceback") {
+                            let body = json_string_or_lines(tb);
+                            if !body.is_empty() {
+                                rendered.push_str(&body);
+                                if !body.ends_with('\n') {
+                                    rendered.push('\n');
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    finish_text(
+        DocumentFormat::Ipynb,
+        DocumentParser::IpynbJson,
+        bytes.len(),
+        &rendered,
+        options,
+        Vec::new(),
+    )
+}
+
+fn json_string_or_lines(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect::<String>(),
+        _ => String::new(),
+    }
+}
+
+fn open_ooxml_archive(
+    bytes: &[u8],
+) -> Result<zip::ZipArchive<std::io::Cursor<&[u8]>>, ExtractionError> {
+    let archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|error| {
+        ExtractionError::ExtractionFailed {
+            detail: format!("invalid Office archive: {error}"),
+        }
+    })?;
+    for i in 0..archive.len() {
+        if let Some(name) = archive.name_for_index(i)
+            && name.eq_ignore_ascii_case("EncryptedPackage")
+        {
+            return Err(ExtractionError::ExtractionFailed {
+                detail: "encrypted Office documents are not supported".to_string(),
+            });
+        }
+    }
+    Ok(archive)
+}
+
+fn read_zip_entry_bounded(
+    archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>,
+    entry_name: &str,
+) -> Result<Option<String>, ExtractionError> {
+    use std::io::Read;
+    let file = match archive.by_name(entry_name) {
+        Ok(file) => file,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(error) => {
+            return Err(ExtractionError::ExtractionFailed {
+                detail: format!("failed to read archive entry {entry_name}: {error}"),
+            });
+        }
+    };
+    let mut buf = Vec::new();
+    file.take(MAX_OOXML_ENTRY_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|error| ExtractionError::ExtractionFailed {
+            detail: format!("failed to decompress archive entry {entry_name}: {error}"),
+        })?;
+    if buf.len() > MAX_OOXML_ENTRY_BYTES {
+        return Err(ExtractionError::TooLarge {
+            kind: SizeLimitKind::Input,
+            actual_bytes: buf.len(),
+            max_bytes: MAX_OOXML_ENTRY_BYTES,
+        });
+    }
+    let text = String::from_utf8(buf).map_err(|error| ExtractionError::InvalidUtf8 {
+        valid_up_to: error.utf8_error().valid_up_to(),
+        error_len: error.utf8_error().error_len(),
+    })?;
+    Ok(Some(text))
+}
+
+fn extract_docx(
+    bytes: &[u8],
+    options: &ExtractionOptions,
+) -> Result<ExtractedDocument, ExtractionError> {
+    let mut archive = open_ooxml_archive(bytes)?;
+    let xml = read_zip_entry_bounded(&mut archive, "word/document.xml")?.ok_or_else(|| {
+        ExtractionError::ExtractionFailed {
+            detail: "DOCX archive is missing word/document.xml".to_string(),
+        }
+    })?;
+    let mut raw = String::new();
+    let mut cursor = 0usize;
+    let mut in_text = false;
+    let mut in_instr = false;
+    let mut in_table_cell = false;
+    let xml_bytes = xml.as_bytes();
+    while cursor < xml_bytes.len() {
+        let Some(rel_lt) = xml_bytes[cursor..].iter().position(|&b| b == b'<') else {
+            if in_text && !in_instr {
+                raw.push_str(&html_escape::decode_html_entities(&xml[cursor..]));
+            }
+            break;
+        };
+        let lt = cursor + rel_lt;
+        if in_text && !in_instr && lt > cursor {
+            raw.push_str(&html_escape::decode_html_entities(&xml[cursor..lt]));
+        }
+        let Some(rel_gt) = xml_bytes[lt..].iter().position(|&b| b == b'>') else {
+            break;
+        };
+        let tag_raw = &xml[lt + 1..lt + rel_gt];
+        cursor = lt + rel_gt + 1;
+        let trimmed = tag_raw.trim();
+        let closing = trimmed.starts_with('/');
+        let name_part = trimmed.strip_prefix('/').unwrap_or(trimmed);
+        let name = name_part
+            .split(|c: char| c.is_ascii_whitespace() || c == '/')
+            .next()
+            .unwrap_or("");
+        match (closing, name) {
+            (false, "w:t") => in_text = true,
+            (true, "w:t") => in_text = false,
+            (false, "w:instrText") => in_instr = true,
+            (true, "w:instrText") => in_instr = false,
+            (false, "w:tc") => in_table_cell = true,
+            (true, "w:tc") => {
+                in_table_cell = false;
+                while raw.ends_with(' ') || raw.ends_with('\n') {
+                    raw.pop();
+                }
+                raw.push('\t');
+            }
+            (true, "w:tr") => {
+                while raw.ends_with('\t') || raw.ends_with(' ') {
+                    raw.pop();
+                }
+                raw.push('\n');
+            }
+            (true, "w:p") => {
+                if in_table_cell {
+                    if !raw.is_empty() && !raw.ends_with([' ', '\n', '\t']) {
+                        raw.push(' ');
+                    }
+                } else {
+                    raw.push('\n');
+                }
+            }
+            (false, "w:br") => raw.push('\n'),
+            (false, "w:tab") => raw.push('\t'),
+            _ => {}
+        }
+    }
+    let normalized = raw
+        .lines()
+        .map(|line| line.trim_matches([' ', '\t']))
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    finish_text(
+        DocumentFormat::Docx,
+        DocumentParser::OoxmlZip,
+        bytes.len(),
+        &normalized,
+        options,
+        Vec::new(),
+    )
+}
+
+fn extract_xlsx(
+    bytes: &[u8],
+    options: &ExtractionOptions,
+) -> Result<ExtractedDocument, ExtractionError> {
+    let mut archive = open_ooxml_archive(bytes)?;
+    let shared_strings = match read_zip_entry_bounded(&mut archive, "xl/sharedStrings.xml")? {
+        Some(xml) => parse_xlsx_shared_strings(&xml),
+        None => Vec::new(),
+    };
+    let mut sheet_names = Vec::new();
+    if let Some(workbook_xml) = read_zip_entry_bounded(&mut archive, "xl/workbook.xml")? {
+        sheet_names = parse_xlsx_sheet_names(&workbook_xml);
+    }
+    let mut sheet_entries: Vec<String> = (0..archive.len())
+        .filter_map(|i| archive.name_for_index(i).map(str::to_string))
+        .filter(|name| name.starts_with("xl/worksheets/") && name.ends_with(".xml"))
+        .collect();
+    sheet_entries.sort();
+    sheet_entries.truncate(MAX_XLSX_SHEETS);
+
+    let mut rendered = String::new();
+    for (idx, entry_name) in sheet_entries.iter().enumerate() {
+        let Some(sheet_xml) = read_zip_entry_bounded(&mut archive, entry_name)? else {
+            continue;
+        };
+        let label = sheet_names
+            .get(idx)
+            .cloned()
+            .unwrap_or_else(|| format!("Sheet{}", idx + 1));
+        if !rendered.is_empty() {
+            rendered.push_str("\n\n");
+        }
+        rendered.push_str(&format!("## Sheet: {label}\n"));
+        let rows = parse_xlsx_sheet_rows(&sheet_xml, &shared_strings);
+        for row in rows {
+            if !row.is_empty() {
+                rendered.push_str(&row.join("\t"));
+                rendered.push('\n');
+            }
+        }
+    }
+    finish_text(
+        DocumentFormat::Xlsx,
+        DocumentParser::OoxmlZip,
+        bytes.len(),
+        &rendered,
+        options,
+        Vec::new(),
+    )
+}
+
+fn parse_xlsx_shared_strings(xml: &str) -> Vec<String> {
+    let mut items = Vec::new();
+    let mut cursor = 0usize;
+    let bytes = xml.as_bytes();
+    while items.len() < MAX_XLSX_SHARED_STRINGS {
+        let Some(si_rel) = xml[cursor..].find("<si") else {
+            break;
+        };
+        let si_start = cursor + si_rel;
+        let Some(end_rel) = xml[si_start..].find("</si>") else {
+            break;
+        };
+        let si_block = &xml[si_start..si_start + end_rel];
+        cursor = si_start + end_rel + 5;
+        let mut combined = String::new();
+        let mut inner = 0usize;
+        while let Some(t_rel) = si_block[inner..].find("<t") {
+            let t_start = inner + t_rel;
+            let after_t = t_start + 2;
+            let next_byte = si_block.as_bytes().get(after_t).copied();
+            if !matches!(next_byte, Some(b'>') | Some(b' ')) {
+                inner = after_t;
+                continue;
+            }
+            let Some(gt_rel) = si_block[t_start..].find('>') else {
+                break;
+            };
+            let content_start = t_start + gt_rel + 1;
+            let Some(close_rel) = si_block[content_start..].find("</t>") else {
+                break;
+            };
+            combined.push_str(&html_escape::decode_html_entities(
+                &si_block[content_start..content_start + close_rel],
+            ));
+            inner = content_start + close_rel + 4;
+        }
+        items.push(combined);
+        let _ = bytes;
+    }
+    items
+}
+
+fn parse_xlsx_sheet_names(workbook_xml: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut cursor = 0usize;
+    while names.len() < MAX_XLSX_SHEETS {
+        let Some(rel) = workbook_xml[cursor..].find("<sheet ") else {
+            break;
+        };
+        let start = cursor + rel;
+        let Some(gt_rel) = workbook_xml[start..].find('>') else {
+            break;
+        };
+        let tag = &workbook_xml[start..start + gt_rel];
+        cursor = start + gt_rel + 1;
+        if let Some(name) = extract_xml_attr(tag, "name") {
+            names.push(html_escape::decode_html_entities(name).into_owned());
+        }
+    }
+    names
+}
+
+fn parse_xlsx_sheet_rows(xml: &str, shared_strings: &[String]) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(row_rel) = xml[cursor..].find("<row") {
+        let row_start = cursor + row_rel;
+        let after_row = row_start + 4;
+        if !matches!(xml.as_bytes().get(after_row), Some(b'>') | Some(b' ')) {
+            cursor = after_row;
+            continue;
+        }
+        let Some(row_end_rel) = xml[row_start..].find("</row>") else {
+            break;
+        };
+        let row_block = &xml[row_start..row_start + row_end_rel];
+        cursor = row_start + row_end_rel + 6;
+        let mut cells = Vec::new();
+        let mut cell_cursor = 0usize;
+        while let Some(c_rel) = row_block[cell_cursor..].find("<c") {
+            let c_start = cell_cursor + c_rel;
+            let after_c = c_start + 2;
+            if !matches!(row_block.as_bytes().get(after_c), Some(b'>') | Some(b' ')) {
+                cell_cursor = after_c;
+                continue;
+            }
+            let Some(gt_rel) = row_block[c_start..].find('>') else {
+                break;
+            };
+            let open_tag = &row_block[c_start..c_start + gt_rel];
+            if open_tag.ends_with('/') {
+                cell_cursor = c_start + gt_rel + 1;
+                continue;
+            }
+            let body_start = c_start + gt_rel + 1;
+            let Some(c_end_rel) = row_block[body_start..].find("</c>") else {
+                break;
+            };
+            let body = &row_block[body_start..body_start + c_end_rel];
+            cell_cursor = body_start + c_end_rel + 4;
+            let cell_type = extract_xml_attr(open_tag, "t").unwrap_or("");
+            let value = if cell_type == "inlineStr" {
+                extract_tag_inner_decoded(body, "t")
+            } else {
+                let raw = extract_tag_inner_decoded(body, "v");
+                if cell_type == "s" {
+                    raw.trim()
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|idx| shared_strings.get(idx))
+                        .cloned()
+                        .unwrap_or_default()
+                } else {
+                    raw
+                }
+            };
+            cells.push(value);
+        }
+        if cells.iter().any(|cell| !cell.is_empty()) {
+            rows.push(cells);
+        }
+    }
+    rows
+}
+
+fn extract_xml_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let pattern = format!("{name}=\"");
+    let idx = tag.find(&pattern)?;
+    let start = idx + pattern.len();
+    let end = tag[start..].find('"')?;
+    Some(&tag[start..start + end])
+}
+
+fn extract_tag_inner_decoded(xml: &str, tag: &str) -> String {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let Some(start_idx) = xml.find(&open) else {
+        return String::new();
+    };
+    let Some(gt_rel) = xml[start_idx..].find('>') else {
+        return String::new();
+    };
+    let content_start = start_idx + gt_rel + 1;
+    let Some(close_rel) = xml[content_start..].find(&close) else {
+        return String::new();
+    };
+    html_escape::decode_html_entities(&xml[content_start..content_start + close_rel]).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1201,6 +1682,89 @@ mod tests {
             }
             other => panic!("unexpected error: {other}"),
         }
+    }
+
+    #[test]
+    fn ipynb_renders_markdown_code_and_outputs() {
+        let nb = serde_json::json!({
+            "cells": [
+                {"cell_type": "markdown", "source": ["# Heading\n", "Body text"]},
+                {
+                    "cell_type": "code",
+                    "source": ["x = 42\n", "print(x)"],
+                    "outputs": [
+                        {"output_type": "stream", "text": ["42\n"]},
+                        {"output_type": "display_data", "data": {"image/png": "AAAA"}},
+                        {"output_type": "error", "ename": "ValueError", "evalue": "bad", "traceback": ["line 1"]}
+                    ]
+                }
+            ]
+        });
+        let doc = extract_document("analysis.ipynb", nb.to_string().as_bytes()).unwrap();
+        assert_eq!(doc.format, DocumentFormat::Ipynb);
+        assert_eq!(doc.parser, DocumentParser::IpynbJson);
+        assert!(doc.text.contains("### Cell 1 [markdown]"));
+        assert!(doc.text.contains("# Heading"));
+        assert!(doc.text.contains("### Cell 2 [code]"));
+        assert!(doc.text.contains("x = 42"));
+        assert!(doc.text.contains("42"));
+        assert!(doc.text.contains("[binary output omitted]"));
+        assert!(doc.text.contains("ValueError: bad"));
+    }
+
+    #[test]
+    fn docx_extracts_paragraphs_tables_and_rejects_corrupt_archive() {
+        use std::io::Write;
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("word/document.xml", opts).unwrap();
+            zip.write_all(
+                br#"<w:document><w:body><w:p><w:r><w:instrText>TOC</w:instrText><w:t>Hello &amp; Welcome</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>A1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B1</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"#,
+            )
+            .unwrap();
+            zip.finish().unwrap();
+        }
+        let doc = extract_document("spec.docx", cursor.get_ref()).unwrap();
+        assert_eq!(doc.format, DocumentFormat::Docx);
+        assert_eq!(doc.parser, DocumentParser::OoxmlZip);
+        assert!(doc.text.contains("Hello & Welcome"));
+        assert!(!doc.text.contains("TOC"));
+        assert!(doc.text.contains("A1\tB1"));
+
+        let err = extract_document("broken.docx", b"not a zip").unwrap_err();
+        assert_eq!(err.code(), "extraction_failed");
+    }
+
+    #[test]
+    fn xlsx_extracts_shared_strings_inline_strings_and_numbers() {
+        use std::io::Write;
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("xl/workbook.xml", opts).unwrap();
+            zip.write_all(
+                br#"<workbook><sheets><sheet name="Summary" sheetId="1" r:id="rId1"/></sheets></workbook>"#,
+            )
+            .unwrap();
+            zip.start_file("xl/sharedStrings.xml", opts).unwrap();
+            zip.write_all(br#"<sst><si><t>Item &amp; Name</t></si><si><t>Count</t></si></sst>"#)
+                .unwrap();
+            zip.start_file("xl/worksheets/sheet1.xml", opts).unwrap();
+            zip.write_all(
+                br#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>Apples</t></is></c><c r="B2"><v>42</v></c></row></sheetData></worksheet>"#,
+            )
+            .unwrap();
+            zip.finish().unwrap();
+        }
+        let doc = extract_document("metrics.xlsx", cursor.get_ref()).unwrap();
+        assert_eq!(doc.format, DocumentFormat::Xlsx);
+        assert_eq!(doc.parser, DocumentParser::OoxmlZip);
+        assert!(doc.text.contains("## Sheet: Summary"));
+        assert!(doc.text.contains("Item & Name\tCount"));
+        assert!(doc.text.contains("Apples\t42"));
     }
 
     /// Builds a small, xref-correct PDF in memory. No binary fixture is needed.

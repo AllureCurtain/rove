@@ -30,6 +30,7 @@ Steps:
 Notes:
 - To try it without configuring a model, run `rove --model fake`. The offline selection never resolves real provider profiles or their credentials — deterministic local execution needs no keychain or network access, even when real profiles exist.
 - Other modes: `rove repl` is line-by-line interaction, `rove exec "<task>"` is one-shot, `rove sessions` lists resumable sessions.
+- Built-in agent tools include pure-Rust document extraction (`read_document` for `.docx`, `.xlsx`, `.ipynb`, and text formats), local image inspection (`view_image` for PNG/JPEG/WebP/GIF on image-capable models), shell-free Git inspection and writes (`git_status`, `git_diff`, `git_log`, `git_stage`, `git_commit`, `git_branch`), and built-in subagent roles (`task` with `agent` set to `explorer`, `architect`, `coder`, or `verifier`).
 
 ## Scripted execution
 
