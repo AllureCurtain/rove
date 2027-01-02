@@ -244,6 +244,7 @@ impl SubRunSpawner {
             !matches!(
                 descriptor.name.as_str(),
                 DELEGATE_TOOL_NAME
+                    | rove_tools::acp_client::EXTERNAL_ACP_TOOL_NAME
                     | "create_subtask_group"
                     | "wait_subtasks"
                     | "get_subtask"
@@ -1236,6 +1237,7 @@ mod tests {
             workspace.root.clone(),
         )));
         registry.register(Box::new(DelegateTool::new()));
+        registry.register(Box::new(rove_tools::acp_client::ExternalAcpTool::default()));
 
         let prompt_explorer = super::subagent_system_prompt(
             &fixture_services(&workspace),
@@ -1248,7 +1250,7 @@ mod tests {
         );
         assert!(prompt_verifier.contains("Role: verifier"));
 
-        // Ensure verifier role allows shell + git_status + read_file while stripping write_file/git_stage/task.
+        // Ensure verifier role allows shell + git_status + read_file while stripping write_file/git_stage/task/delegate_external_acp.
         let model = Arc::new(FakeModelClient::with_turns(
             "verified".to_string(),
             vec![
@@ -1257,10 +1259,15 @@ mod tests {
                     name: "write_file".to_string(),
                     args: serde_json::json!({"path": "blocked.txt", "content": "nope"}),
                 },
+                FakeTurn::ToolUse {
+                    id: "v2".to_string(),
+                    name: "delegate_external_acp".to_string(),
+                    args: serde_json::json!({"agent": "claude", "prompt": "hi"}),
+                },
                 FakeTurn::Text("verified".to_string()),
             ],
         ));
-        let (events, _rx) = tokio::sync::mpsc::channel(32);
+        let (events, mut rx) = tokio::sync::mpsc::channel(32);
         let (spawner, _ledger, _subagents) = fixture_spawner(
             model,
             registry.snapshot(),
@@ -1283,6 +1290,30 @@ mod tests {
         .unwrap();
         assert_eq!(outcome.output.as_deref(), Some("verified"));
         assert!(!workspace.root.join("blocked.txt").exists());
+        let mut saw_external_acp_blocked = false;
+        drop(spawner);
+        while let Some(delivery) = rx.recv().await {
+            if let StreamEvent::SubagentEvent { event, .. } = delivery {
+                match *event {
+                    StreamEvent::ToolCallSkipped { name, .. }
+                        if name == "delegate_external_acp" =>
+                    {
+                        saw_external_acp_blocked = true;
+                    }
+                    StreamEvent::ToolCallFailed {
+                        error: rove_core::ToolError::UnknownTool { name },
+                        ..
+                    } if name == "delegate_external_acp" => {
+                        saw_external_acp_blocked = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            saw_external_acp_blocked,
+            "verifier must strip/block delegate_external_acp"
+        );
 
         // Explorer forces read-only even when read_only=false, blocking run_shell.
         let model = Arc::new(FakeModelClient::with_turns(

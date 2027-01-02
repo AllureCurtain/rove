@@ -1,5 +1,6 @@
 //! Command-line entry points and terminal interaction helpers.
 
+pub mod acp;
 pub mod approval;
 pub mod args;
 pub mod checkpoints;

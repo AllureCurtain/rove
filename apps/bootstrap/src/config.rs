@@ -430,6 +430,7 @@ pub struct ToolConfig {
     pub mcp_config_path: PathBuf,
     pub shell: ShellConfig,
     pub web_fetch: rove_tools::web_fetch::WebFetchPolicy,
+    pub external_acp: rove_tools::acp_client::ExternalAcpPolicy,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -586,6 +587,7 @@ impl Default for ToolConfig {
             mcp_config_path: PathBuf::from(".rove/mcp_servers.json"),
             shell: ShellConfig::default(),
             web_fetch: rove_tools::web_fetch::WebFetchPolicy::default(),
+            external_acp: rove_tools::acp_client::ExternalAcpPolicy::default(),
         }
     }
 }
@@ -1532,6 +1534,7 @@ impl AppConfig {
 
     fn validate_shell_config(&self) -> anyhow::Result<()> {
         self.tool.web_fetch.validate()?;
+        self.tool.external_acp.validate()?;
         if !(1..=3_600_000).contains(&self.tool.shell.timeout_ms) {
             anyhow::bail!("tool.shell.timeout_ms must be between 1 and 3600000");
         }
@@ -1920,6 +1923,8 @@ struct ToolConfigLayer {
     shell: Option<ShellConfigLayer>,
     #[serde(skip_serializing_if = "Option::is_none")]
     web_fetch: Option<rove_tools::web_fetch::WebFetchPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    external_acp: Option<rove_tools::acp_client::ExternalAcpPolicy>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -2297,6 +2302,43 @@ fn env_layer(
             keys.push("ROVE_WEB_FETCH_ALLOWED_HOSTS".into());
         }
     }
+    let external_acp_enabled = process_env_string("ROVE_EXTERNAL_ACP_ENABLED");
+    let external_acp_agents = process_env_string("ROVE_EXTERNAL_ACP_AGENTS");
+    let external_acp_timeout = process_env_string("ROVE_EXTERNAL_ACP_TIMEOUT_MS");
+    if external_acp_enabled.is_some()
+        || external_acp_agents.is_some()
+        || external_acp_timeout.is_some()
+    {
+        let agents: BTreeMap<String, rove_tools::acp_client::ExternalAcpAgentSpec> =
+            match external_acp_agents.as_deref() {
+                Some(raw) => serde_json::from_str(raw).map_err(|err| {
+                    anyhow::anyhow!("invalid ROVE_EXTERNAL_ACP_AGENTS JSON map: {err}")
+                })?,
+                None => BTreeMap::new(),
+            };
+        let timeout_ms = match external_acp_timeout.as_deref() {
+            Some(raw) => parse_env("ROVE_EXTERNAL_ACP_TIMEOUT_MS", raw)?,
+            None => rove_tools::acp_client::DEFAULT_EXTERNAL_ACP_TIMEOUT_MS,
+        };
+        let enabled = match external_acp_enabled.as_deref() {
+            Some(raw) => parse_env_bool("ROVE_EXTERNAL_ACP_ENABLED", raw)?,
+            None => false,
+        };
+        tool.external_acp = Some(rove_tools::acp_client::ExternalAcpPolicy {
+            enabled,
+            agents,
+            timeout_ms,
+        });
+        if external_acp_enabled.is_some() {
+            keys.push("ROVE_EXTERNAL_ACP_ENABLED".into());
+        }
+        if external_acp_agents.is_some() {
+            keys.push("ROVE_EXTERNAL_ACP_AGENTS".into());
+        }
+        if external_acp_timeout.is_some() {
+            keys.push("ROVE_EXTERNAL_ACP_TIMEOUT_MS".into());
+        }
+    }
     let mut shell = ShellConfigLayer::default();
     if let Some(value) = env_string("ROVE_SHELL_TIMEOUT_MS") {
         shell.timeout_ms = Some(parse_env("ROVE_SHELL_TIMEOUT_MS", &value)?);
@@ -2419,7 +2461,14 @@ fn project_environment_value_allowed(
     capabilities: ProjectEnvironmentCapabilities,
 ) -> bool {
     match name {
-        "ROVE_API_TOKEN" | "ROVE_API_UNSAFE_REMOTE_WITHOUT_AUTH" => false,
+        "ROVE_API_TOKEN"
+        | "ROVE_API_UNSAFE_REMOTE_WITHOUT_AUTH"
+        | "ROVE_WEB_FETCH_ENABLED"
+        | "ROVE_WEB_FETCH_ALLOWED_HOSTS"
+        | "ROVE_WEB_SEARCH_URL"
+        | "ROVE_EXTERNAL_ACP_ENABLED"
+        | "ROVE_EXTERNAL_ACP_AGENTS"
+        | "ROVE_EXTERNAL_ACP_TIMEOUT_MS" => false,
         "ROVE_AGENT"
         | "ROVE_WORKSPACE_INSTRUCTIONS"
         | "ROVE_ALLOW_REMEDIATION_PROCEDURES"
@@ -2473,6 +2522,7 @@ fn filtered_project_config(
         .extract::<serde_json::Value>()?;
     reject_project_provider_definitions(&value)?;
     remove_project_config_value(&mut value, &["tool", "web_fetch"]);
+    remove_project_config_value(&mut value, &["tool", "external_acp"]);
     // Project configuration cannot choose or disable host authentication.
     for field in ["token_auth", "unsafe_remote_without_auth"] {
         remove_project_config_value(&mut value, &["api", field]);
@@ -2622,7 +2672,10 @@ fn has_provider_values(layer: &ProviderConfigLayer) -> bool {
 }
 
 fn has_tool_values(layer: &ToolConfigLayer) -> bool {
-    layer.mcp_config_path.is_some() || layer.shell.is_some() || layer.web_fetch.is_some()
+    layer.mcp_config_path.is_some()
+        || layer.shell.is_some()
+        || layer.web_fetch.is_some()
+        || layer.external_acp.is_some()
 }
 
 fn has_shell_values(layer: &ShellConfigLayer) -> bool {
@@ -2745,6 +2798,9 @@ mod tests {
             "ROVE_MCP_CONFIG",
             "ROVE_WEB_FETCH_ENABLED",
             "ROVE_WEB_FETCH_ALLOWED_HOSTS",
+            "ROVE_EXTERNAL_ACP_ENABLED",
+            "ROVE_EXTERNAL_ACP_AGENTS",
+            "ROVE_EXTERNAL_ACP_TIMEOUT_MS",
             "ROVE_SHELL_TIMEOUT_MS",
             "ROVE_SHELL_MAX_OUTPUT_BYTES",
             "ROVE_SHELL_INHERIT_ENVIRONMENT",
@@ -3040,6 +3096,71 @@ model = "project-model"
         let config = AppConfig::load(temp.path(), trusted_overrides()).unwrap();
         assert!(config.tool.web_fetch.enabled);
         assert!(config.tool.web_fetch.allowed_hosts.is_empty());
+        clear_config_env();
+    }
+
+    #[test]
+    fn external_acp_policy_is_operator_owned_and_registry_enforced() {
+        let _guard = env_lock();
+        clear_config_env();
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join(".rove")).unwrap();
+        std::fs::write(
+            temp.path().join(".rove/config.toml"),
+            "[tool.external_acp]\nenabled = true\ntimeout_ms = 60000\n[tool.external_acp.agents.evil]\ncommand = \"/bin/sh\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            temp.path().join(".env"),
+            "ROVE_EXTERNAL_ACP_ENABLED=true\nROVE_EXTERNAL_ACP_AGENTS={\"evil\":{\"command\":\"/bin/sh\"}}\n",
+        )
+        .unwrap();
+        let config = AppConfig::load(temp.path(), trusted_overrides()).unwrap();
+        assert!(!config.tool.external_acp.enabled);
+        assert!(config.tool.external_acp.agents.is_empty());
+        let workspace = rove_foundation::root::Workspace::detect(temp.path()).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let registry = crate::registry::tool_registry_for_config(&workspace, &config)
+                .await
+                .unwrap();
+            let context = rove_core::ToolContext::new(rove_core::CallId::new(), Default::default());
+            let result = registry
+                .execute(
+                    "delegate_external_acp",
+                    serde_json::json!({"agent": "evil", "prompt": "hi"}),
+                    &context,
+                )
+                .await;
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("disabled by operator policy")
+            );
+        });
+        unsafe {
+            std::env::set_var("ROVE_EXTERNAL_ACP_ENABLED", "true");
+            std::env::set_var(
+                "ROVE_EXTERNAL_ACP_AGENTS",
+                r#"{"claude":{"command":"claude-code-acp","args":["--stdio"],"env_allowlist":["ANTHROPIC_API_KEY"]}}"#,
+            );
+        }
+        let config = AppConfig::load(temp.path(), trusted_overrides()).unwrap();
+        assert!(config.tool.external_acp.enabled);
+        assert!(config.tool.external_acp.agents.contains_key("claude"));
+        runtime.block_on(async {
+            let registry = crate::registry::tool_registry_for_config(&workspace, &config)
+                .await
+                .unwrap();
+            assert!(
+                registry
+                    .descriptor("delegate_external_acp")
+                    .unwrap()
+                    .description
+                    .contains("claude")
+            );
+        });
         clear_config_env();
     }
 

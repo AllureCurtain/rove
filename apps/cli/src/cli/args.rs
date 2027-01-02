@@ -112,6 +112,8 @@ pub enum Command {
     Tui,
     /// Start the line-oriented terminal REPL.
     Repl,
+    /// Start the Agent Client Protocol (ACP v1) JSON-RPC 2.0 server over stdio.
+    Acp,
     /// Run a prompt non-interactively and exit.
     Exec {
         /// Emit one redacted canonical StreamEvent per stdout line.

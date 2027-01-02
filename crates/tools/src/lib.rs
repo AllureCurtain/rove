@@ -2,6 +2,15 @@
 //!
 //! Extracted from the runtime crate (the historic `runtime/src/tools/` tree).
 
+/// Pure local code-outline parsing shared by product tools without exposing
+/// the lower-level text-kernel crate directly to application shells.
+pub mod code_outline {
+    pub use rove_tools_text::{
+        CodeLanguage, CodeOutline, MAX_SYMBOLS_PER_FILE, OutlineError, OutlineSymbol, SymbolKind,
+        detect_code_language, extract_code_outline,
+    };
+}
+
 /// Pure local document parsing shared by product tools without exposing the
 /// lower-level text-kernel crate directly to application shells.
 pub mod document_extraction {
@@ -12,10 +21,12 @@ pub mod document_extraction {
     };
 }
 
+pub mod acp_client;
 pub mod apply_patch;
 pub mod coding;
 pub mod collaboration;
 pub mod delegate;
+pub mod diagnostics;
 pub mod document;
 pub mod echo;
 pub mod executor;
@@ -28,6 +39,7 @@ pub mod mcp;
 pub mod mcp_config;
 pub mod mcp_proxy;
 pub mod memory;
+pub mod outline;
 mod patch_preflight;
 pub mod plan_mode;
 pub mod repository;
@@ -41,5 +53,6 @@ pub mod shell;
 pub mod tool_input;
 pub mod view_image;
 pub mod web_fetch;
+pub mod web_search;
 
 pub use executor::Executor;

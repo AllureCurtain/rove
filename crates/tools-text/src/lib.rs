@@ -24,12 +24,17 @@
 //! not.
 
 mod apply;
+mod code_outline;
 mod diff;
 mod document_extraction;
 mod matching;
 mod patch;
 
 pub use apply::{ApplyError, ApplyOutcome, FileChange, FileChangeKind, apply_patch, replace_once};
+pub use code_outline::{
+    CodeLanguage, CodeOutline, MAX_SYMBOLS_PER_FILE, OutlineError, OutlineSymbol, SymbolKind,
+    detect_code_language, extract_code_outline,
+};
 pub use diff::{DIFF_CONTEXT_LINES, localized_diff, render_unified_diff};
 pub use document_extraction::{
     DEFAULT_MAX_INPUT_BYTES, DEFAULT_MAX_OUTPUT_BYTES, DocumentFormat, DocumentParser,

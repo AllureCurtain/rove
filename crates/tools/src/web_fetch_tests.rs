@@ -286,3 +286,124 @@ async fn cancelling_resolver_waiters_keeps_workers_bounded_until_completion() {
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test]
+async fn extract_readable_strips_scripts_and_tags_for_html_and_falls_back_when_empty() {
+    let html = b"<html><head><title>Doc</title><script>alert(1)</script><style>body{color:red}</style></head><body><h1>Hello</h1><p>Readable text.</p></body></html>";
+    let response = fixture_response(
+        "200 OK",
+        "Content-Type: text/html; charset=utf-8\r\n",
+        html.to_vec(),
+    )
+    .await;
+    let output = read_response_with_options(
+        response,
+        &Url::parse("https://example.com/page").unwrap(),
+        true,
+        false,
+    )
+    .await
+    .unwrap();
+    let data: Value = serde_json::from_str(&output.content).unwrap();
+    assert_eq!(data["extracted"], true);
+    let content = data["content"].as_str().unwrap();
+    assert!(content.contains("Hello"), "content was: {content}");
+    assert!(content.contains("Readable text."), "content was: {content}");
+    assert!(!content.contains("alert(1)"), "content was: {content}");
+    assert!(!content.contains("<script"), "content was: {content}");
+    assert!(!content.contains("<p>"), "content was: {content}");
+
+    let empty_html = b"<script>only script</script>";
+    let response = fixture_response(
+        "200 OK",
+        "Content-Type: text/html; charset=utf-8\r\n",
+        empty_html.to_vec(),
+    )
+    .await;
+    let output = read_response_with_options(
+        response,
+        &Url::parse("https://example.com/empty").unwrap(),
+        true,
+        false,
+    )
+    .await
+    .unwrap();
+    let data: Value = serde_json::from_str(&output.content).unwrap();
+    assert!(data.get("extracted").is_none());
+    assert_eq!(data["content"], "<script>only script</script>");
+}
+
+#[tokio::test]
+async fn follow_redirects_validates_every_hop_and_limits_depth() {
+    let policy = WebFetchPolicy::default();
+    let origin = Url::parse("https://example.com/start").unwrap();
+
+    // Valid relative redirect passes within hop limit.
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(reqwest::header::LOCATION, "/next/page".parse().unwrap());
+    let target = resolve_redirect_target(&origin, &headers, &policy, 0).unwrap();
+    assert_eq!(target.as_str(), "https://example.com/next/page");
+
+    // Redirect to plain HTTP loopback fails closed.
+    let mut http_headers = reqwest::header::HeaderMap::new();
+    http_headers.insert(
+        reqwest::header::LOCATION,
+        "http://127.0.0.1/admin".parse().unwrap(),
+    );
+    assert!(resolve_redirect_target(&origin, &http_headers, &policy, 0).is_err());
+
+    // Redirect to HTTPS private/loopback IP fails DNS/address validation.
+    let mut loopback_headers = reqwest::header::HeaderMap::new();
+    loopback_headers.insert(
+        reqwest::header::LOCATION,
+        "https://127.0.0.1/admin".parse().unwrap(),
+    );
+    let loopback_url = resolve_redirect_target(&origin, &loopback_headers, &policy, 0).unwrap();
+    assert!(resolve_and_validate_host(&loopback_url).await.is_err());
+
+    // Redirect to private RFC1918 IP also fails address validation.
+    assert!(
+        resolve_and_validate_host(&Url::parse("https://10.0.0.5/").unwrap())
+            .await
+            .is_err()
+    );
+
+    // Redirect to non-allowlisted host fails closed.
+    let restricted = WebFetchPolicy {
+        enabled: true,
+        allowed_hosts: vec!["example.com".into()],
+    };
+    let mut external_headers = reqwest::header::HeaderMap::new();
+    external_headers.insert(
+        reqwest::header::LOCATION,
+        "https://other.example.org/".parse().unwrap(),
+    );
+    assert!(resolve_redirect_target(&origin, &external_headers, &restricted, 0).is_err());
+
+    // Missing Location fails closed.
+    assert!(
+        resolve_redirect_target(&origin, &reqwest::header::HeaderMap::new(), &policy, 0).is_err()
+    );
+
+    // Redirect with embedded credentials fails closed.
+    let mut cred_headers = reqwest::header::HeaderMap::new();
+    cred_headers.insert(
+        reqwest::header::LOCATION,
+        "https://user:pass@example.com/".parse().unwrap(),
+    );
+    assert!(resolve_redirect_target(&origin, &cred_headers, &policy, 0).is_err());
+
+    // Exceeding MAX_REDIRECT_HOPS fails closed.
+    let err = resolve_redirect_target(&origin, &headers, &policy, MAX_REDIRECT_HOPS).unwrap_err();
+    assert!(err.to_string().contains("too many redirects"));
+
+    // Fixture HTTP 302 response with Location header verifies status detection + rejection.
+    let response = fixture_response(
+        "302 Found",
+        "Location: http://127.0.0.1/\r\nContent-Type: text/plain\r\n",
+        b"moved".to_vec(),
+    )
+    .await;
+    assert!(is_redirect_status(response.status()));
+    assert!(resolve_redirect_target(&origin, response.headers(), &policy, 0).is_err());
+}

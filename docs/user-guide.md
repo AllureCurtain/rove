@@ -29,8 +29,27 @@ Steps:
 
 Notes:
 - To try it without configuring a model, run `rove --model fake`. The offline selection never resolves real provider profiles or their credentials — deterministic local execution needs no keychain or network access, even when real profiles exist.
-- Other modes: `rove repl` is line-by-line interaction, `rove exec "<task>"` is one-shot, `rove sessions` lists resumable sessions.
-- Built-in agent tools include pure-Rust document extraction (`read_document` for `.docx`, `.xlsx`, `.ipynb`, and text formats), local image inspection (`view_image` for PNG/JPEG/WebP/GIF on image-capable models), shell-free Git inspection and writes (`git_status`, `git_diff`, `git_log`, `git_stage`, `git_commit`, `git_branch`), and built-in subagent roles (`task` with `agent` set to `explorer`, `architect`, `coder`, or `verifier`).
+- Other modes: `rove repl` is line-by-line interaction, `rove exec "<task>"` is one-shot, `rove sessions` lists resumable sessions, and `rove acp` starts an ACP v1 JSON-RPC 2.0 server over stdio.
+- Built-in agent tools include pure-Rust document extraction (`read_document` for `.docx`, `.xlsx`, `.ipynb`, and text formats), local image inspection (`view_image` for PNG/JPEG/WebP/GIF on image-capable models), multi-language structural outlines (`code_outline`), shell-free workspace diagnostics (`workspace_diagnostics` for Rust/TypeScript/Python), shell-free Git inspection and writes (`git_status`, `git_diff`, `git_log`, `git_stage`, `git_commit`, `git_branch`), policy-gated web fetch/search (`web_fetch` with optional safe redirects and HTML text extraction, `web_search`), built-in subagent roles (`task` with `agent` set to `explorer`, `architect`, `coder`, or `verifier`), and operator-configured external ACP delegation (`delegate_external_acp`, disabled by default).
+
+## Editor integration (ACP / Zed)
+
+Run Rove inside Zed or any ACP v1 client over newline-delimited JSON-RPC 2.0 on `stdio`:
+
+```json
+{
+  "agent_servers": {
+    "Rove": {
+      "command": "rove",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+Pass `--model fake` after `rove` (before `acp`) for offline deterministic sessions without a provider key. Logs are written to `stderr`; `stdout` carries redacted protocol frames only. Destructive tool calls and plan approvals request permission through the editor's `session/request_permission` flow. Client-supplied `mcpServers` are ignored; MCP catalogs remain governed by Project Trust.
+
+Outbound `delegate_external_acp` delegation is disabled by default and can be enabled only through operator process environment variables (`ROVE_EXTERNAL_ACP_ENABLED=true` and `ROVE_EXTERNAL_ACP_AGENTS`), never by project configuration files.
 
 ## Scripted execution
 

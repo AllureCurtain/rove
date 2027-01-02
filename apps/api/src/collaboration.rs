@@ -1270,6 +1270,7 @@ pub(crate) fn role_allows_tool(role: &AgentRole, name: &str, capability: Option<
         | "list_directory"
         | "glob_paths"
         | "search_code"
+        | "code_outline"
         | "repository_map"
         | "workspace_diff"
         | "git_status"
@@ -1286,9 +1287,13 @@ pub(crate) fn role_allows_tool(role: &AgentRole, name: &str, capability: Option<
         | "git_stage"
         | "git_commit"
         | "git_branch" => "files.write",
-        "run_shell" | "run_shell_pty" | "shell_output" | "shell_terminate" => "shell",
+        "run_shell"
+        | "run_shell_pty"
+        | "shell_output"
+        | "shell_terminate"
+        | "workspace_diagnostics" => "shell",
         "read_memory" | "save_memory" | "reindex_memory" => "memory",
-        "web_fetch" => "network.http.fetch",
+        "web_fetch" | "web_search" => "network.http.fetch",
         "knowledge_navigation"
         | "knowledge_search"
         | "knowledge_read_page"
@@ -1296,7 +1301,7 @@ pub(crate) fn role_allows_tool(role: &AgentRole, name: &str, capability: Option<
         | "knowledge_apply_source" => "knowledge",
         "skill_load" | "skill_load_resource" | "skill_save_draft" => "skills",
         "canvas_create" | "canvas_update" => "canvas",
-        "task" => "delegation",
+        "task" | "delegate_external_acp" => "delegation",
         "request_input" => "input",
         _ if name.starts_with("mcp_") => "mcp",
         _ => "other",

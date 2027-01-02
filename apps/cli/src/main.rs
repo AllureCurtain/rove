@@ -131,6 +131,19 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
             let runtime = build_runtime(&args, None).await?;
             return repl::run(runtime, None).await;
         }
+        Some(Command::Acp) => {
+            return rove_cli::cli::acp::run_stdio(rove_cli::cli::acp::AcpServerConfig {
+                default_cwd: args.cwd.clone().map(PathBuf::from),
+                model: args.model.clone(),
+                max_steps: args.max_steps,
+                agent: args.agent.clone(),
+                trust_project: args.trust_project,
+                approval: args.approval,
+                data_root: None,
+                initial_fake_response: None,
+            })
+            .await;
+        }
         Some(Command::Exec { message, json }) => {
             let message = join_message(message);
             let runtime = build_runtime(&args, Some(&message)).await?;

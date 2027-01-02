@@ -90,10 +90,9 @@ pub(crate) fn workspace_target_paths(action: &ToolAction) -> Vec<String> {
             }
         }
         let fields: &[&str] = match call.name.as_str() {
-            "read_file" | "read_document" | "view_image" | "write_file" | "edit_file"
-            | "delete_path" | "list_directory" | "glob_paths" | "search_code" | "git_log" => {
-                &["path"]
-            }
+            "read_file" | "read_document" | "view_image" | "code_outline" | "write_file"
+            | "edit_file" | "delete_path" | "list_directory" | "glob_paths" | "search_code"
+            | "git_log" => &["path"],
             "move_path" => &["from", "to"],
             "workspace_checkpoint"
             | "workspace_diff"

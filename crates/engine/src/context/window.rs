@@ -106,8 +106,8 @@ impl TurnWindow {
                 continue;
             }
             let Some(
-                name @ ("read_file" | "read_document" | "run_shell" | "search_code"
-                | "list_directory" | "glob_paths"),
+                name @ ("read_file" | "read_document" | "code_outline" | "run_shell"
+                | "search_code" | "list_directory" | "glob_paths"),
             ) = msg.tool_name.as_deref()
             else {
                 continue;
