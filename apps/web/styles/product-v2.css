@@ -3163,7 +3163,27 @@ html[data-reading-resizing="true"] * {
   }
 
   .product-app-frame[data-ui-version="v2"] .decision-current .approval-card__body {
-    max-height: clamp(42px, 100dvh - 304px, 26dvh);
+    max-height: clamp(32px, 100dvh - 304px, 26dvh);
+  }
+
+  .product-app-frame[data-ui-version="v2"] .decision-current .approval-card__permissions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .decision-current .approval-card__permissions .field {
+    flex: 1 1 150px;
+    min-width: 0;
+    gap: 4px;
+  }
+
+  .product-app-frame[data-ui-version="v2"] .decision-current .approval-card__permissions :is(select, input) {
+    flex: 1 1 0;
+    width: 0;
+    min-width: 0;
+    padding-block: 3px;
   }
 }
 
