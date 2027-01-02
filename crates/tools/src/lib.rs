@@ -16,10 +16,12 @@ pub mod apply_patch;
 pub mod coding;
 pub mod collaboration;
 pub mod delegate;
+pub mod document;
 pub mod echo;
 pub mod executor;
 pub mod file_reads;
 pub mod fs;
+pub mod git;
 pub mod history;
 pub mod hooks;
 pub mod mcp;
@@ -37,6 +39,7 @@ pub mod session_evidence;
 pub mod shell;
 #[doc(hidden)]
 pub mod tool_input;
+pub mod view_image;
 pub mod web_fetch;
 
 pub use executor::Executor;

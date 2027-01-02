@@ -429,6 +429,7 @@ impl Tool for FsWriteTool {
                 after_version: Some(new_version),
             }],
             envelope: None,
+            model_media: Vec::new(),
         })
     }
 }

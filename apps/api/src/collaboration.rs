@@ -1265,11 +1265,16 @@ pub(crate) fn role_allows_tool(role: &AgentRole, name: &str, capability: Option<
     }
     let group = match name {
         "read_file"
+        | "read_document"
+        | "view_image"
         | "list_directory"
         | "glob_paths"
         | "search_code"
         | "repository_map"
         | "workspace_diff"
+        | "git_status"
+        | "git_diff"
+        | "git_log"
         | "resolve_tool_artifact" => "files.read",
         "write_file"
         | "edit_file"
@@ -1277,7 +1282,10 @@ pub(crate) fn role_allows_tool(role: &AgentRole, name: &str, capability: Option<
         | "delete_path"
         | "move_path"
         | "workspace_checkpoint"
-        | "workspace_rewind" => "files.write",
+        | "workspace_rewind"
+        | "git_stage"
+        | "git_commit"
+        | "git_branch" => "files.write",
         "run_shell" | "run_shell_pty" | "shell_output" | "shell_terminate" => "shell",
         "read_memory" | "save_memory" | "reindex_memory" => "memory",
         "web_fetch" => "network.http.fetch",

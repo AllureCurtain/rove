@@ -426,6 +426,7 @@ mod tests {
             error_reason: None,
             rejected: false,
             artifacts: Vec::new(),
+            model_media: Vec::new(),
         }
     }
 
@@ -508,6 +509,7 @@ mod tests {
                 error_reason: None,
                 rejected: false,
                 artifacts: Vec::new(),
+                model_media: Vec::new(),
             }],
         }
     }

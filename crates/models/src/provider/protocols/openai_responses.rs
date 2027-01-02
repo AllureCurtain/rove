@@ -232,8 +232,26 @@ fn insert_float_option(
 fn format_responses_input(messages: &[Message]) -> (Option<String>, Vec<serde_json::Value>) {
     let mut instructions = None;
     let mut input = Vec::new();
+    let mut pending_tool_images: Vec<(&str, &str)> = Vec::new();
 
     for message in messages {
+        if message.role == Role::Tool {
+            pending_tool_images.extend(image_blocks(message));
+            if message.tool_call_id.is_some() {
+                input.push(serde_json::json!({
+                    "type": "function_call_output",
+                    "call_id": message.tool_call_id.as_deref().unwrap_or_default(),
+                    "output": message.content,
+                }));
+            } else {
+                input.push(input_text_item("user", &message.content));
+            }
+            continue;
+        }
+        if !pending_tool_images.is_empty() {
+            input.push(format_tool_images_item(&pending_tool_images));
+            pending_tool_images.clear();
+        }
         match message.role {
             Role::System if instructions.is_none() => {
                 instructions = Some(message.content.clone());
@@ -271,20 +289,31 @@ fn format_responses_input(messages: &[Message]) -> (Option<String>, Vec<serde_js
             Role::Assistant => {
                 input.push(output_text_item(&message.content));
             }
-            Role::Tool if message.tool_call_id.is_some() => {
-                input.push(serde_json::json!({
-                    "type": "function_call_output",
-                    "call_id": message.tool_call_id.as_deref().unwrap_or_default(),
-                    "output": message.content,
-                }));
-            }
-            Role::Tool => {
-                input.push(input_text_item("user", &message.content));
-            }
+            Role::Tool => unreachable!("tool messages handled above"),
         }
+    }
+    if !pending_tool_images.is_empty() {
+        input.push(format_tool_images_item(&pending_tool_images));
     }
 
     (instructions, input)
+}
+
+fn format_tool_images_item(images: &[(&str, &str)]) -> serde_json::Value {
+    let mut content = vec![serde_json::json!({
+        "type": "input_text",
+        "text": "[Visual attachment from tool output]",
+    })];
+    for (mime_type, data) in images {
+        content.push(serde_json::json!({
+            "type": "input_image",
+            "image_url": format!("data:{mime_type};base64,{data}"),
+        }));
+    }
+    serde_json::json!({
+        "role": "user",
+        "content": content,
+    })
 }
 
 /// The `(mime type, base64 data)` pairs of one message's image content, in
@@ -1237,5 +1266,36 @@ mod tests {
         assert!(request.body.get("previous_response_id").is_none());
         assert_eq!(request.body["prompt_cache_key"], "session-anchor");
         assert_eq!(request.body["prompt_cache_retention"], "24h");
+    }
+
+    #[test]
+    fn parallel_tool_images_emit_after_all_function_call_outputs() {
+        let mut view_result = Message::tool_with_status(
+            "{\"mime_type\":\"image/png\"}".to_string(),
+            Some("call-1".to_string()),
+            None,
+            Some("view_image".to_string()),
+            crate::ToolResultStatus::Ok,
+        );
+        view_result.content_blocks = vec![crate::ContentBlock::Image {
+            mime_type: "image/png".to_string(),
+            data: "aW1hZ2U=".to_string(),
+        }];
+        let read_result = Message::tool_with_status(
+            "code".to_string(),
+            Some("call-2".to_string()),
+            None,
+            Some("read_file".to_string()),
+            crate::ToolResultStatus::Ok,
+        );
+        let (_, input) = format_responses_input(&[view_result, read_result]);
+        assert_eq!(input.len(), 3);
+        assert_eq!(input[0]["type"], "function_call_output");
+        assert_eq!(input[1]["type"], "function_call_output");
+        assert_eq!(input[2]["role"], "user");
+        assert_eq!(
+            input[2]["content"][1]["image_url"],
+            "data:image/png;base64,aW1hZ2U="
+        );
     }
 }

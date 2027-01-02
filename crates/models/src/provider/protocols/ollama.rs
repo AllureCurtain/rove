@@ -40,10 +40,35 @@ impl WireProtocol for OllamaChatProtocol {
 
     fn build_request(&self, input: &WireRequestInput<'_>) -> Result<WireRequest, ModelError> {
         let messages = project_provider_messages(input.messages);
-        let messages = messages
-            .iter()
-            .map(format_ollama_message)
-            .collect::<Vec<_>>();
+        let mut formatted_messages = Vec::with_capacity(messages.len());
+        let mut pending_tool_images: Vec<String> = Vec::new();
+        for message in messages.iter() {
+            if message.role == Role::Tool {
+                pending_tool_images.extend(
+                    image_blocks(message)
+                        .into_iter()
+                        .map(|(_, data)| data.to_string()),
+                );
+                formatted_messages.push(format_ollama_message(message));
+                continue;
+            }
+            if !pending_tool_images.is_empty() {
+                formatted_messages.push(serde_json::json!({
+                    "role": "user",
+                    "content": "[Visual attachment from tool output]",
+                    "images": std::mem::take(&mut pending_tool_images),
+                }));
+            }
+            formatted_messages.push(format_ollama_message(message));
+        }
+        if !pending_tool_images.is_empty() {
+            formatted_messages.push(serde_json::json!({
+                "role": "user",
+                "content": "[Visual attachment from tool output]",
+                "images": pending_tool_images,
+            }));
+        }
+        let messages = formatted_messages;
         let mut body = serde_json::json!({
             "model": input.model,
             "messages": messages,
@@ -778,5 +803,43 @@ mod tests {
             )
         );
         assert!(events.iter().any(|event| matches!(event, ModelEvent::Done)));
+    }
+
+    #[test]
+    fn parallel_tool_images_emit_after_all_tool_messages() {
+        let mut view_result = Message::tool_with_status(
+            "{\"mime_type\":\"image/png\"}".to_string(),
+            Some("call-1".to_string()),
+            None,
+            Some("view_image".to_string()),
+            crate::ToolResultStatus::Ok,
+        );
+        view_result.content_blocks = vec![crate::ContentBlock::Image {
+            mime_type: "image/png".to_string(),
+            data: "aW1hZ2U=".to_string(),
+        }];
+        let read_result = Message::tool_with_status(
+            "code".to_string(),
+            Some("call-2".to_string()),
+            None,
+            Some("read_file".to_string()),
+            crate::ToolResultStatus::Ok,
+        );
+        let request = OllamaChatProtocol::new()
+            .build_request(&WireRequestInput {
+                turn: None,
+                model: "llava",
+                messages: &[view_result, read_result],
+                tools: &[],
+                options: &ProviderOptions::default(),
+                protocol_options: &serde_json::json!({}),
+            })
+            .unwrap();
+        let out = request.body["messages"].as_array().unwrap();
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0]["role"], "tool");
+        assert_eq!(out[1]["role"], "tool");
+        assert_eq!(out[2]["role"], "user");
+        assert_eq!(out[2]["images"][0], "aW1hZ2U=");
     }
 }

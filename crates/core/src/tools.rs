@@ -80,6 +80,7 @@ pub struct ToolOutput {
     pub content: String,
     pub mutations: Vec<ToolMutation>,
     pub envelope: Option<Box<ToolOutputEnvelope>>,
+    pub model_media: Vec<rove_models::ContentBlock>,
 }
 
 impl ToolOutput {
@@ -88,6 +89,7 @@ impl ToolOutput {
             content: content.into(),
             mutations: Vec::new(),
             envelope: None,
+            model_media: Vec::new(),
         }
     }
 
@@ -102,7 +104,15 @@ impl ToolOutput {
             content: envelope.model_projection(),
             mutations: envelope.mutations.clone(),
             envelope: Some(Box::new(envelope)),
+            model_media: Vec::new(),
         }
+    }
+
+    /// Attach transient multimodal content blocks (e.g. images from `view_image`)
+    /// delivered to the model without persisting base64 payloads inside trace JSON.
+    pub fn with_model_media(mut self, media: Vec<rove_models::ContentBlock>) -> Self {
+        self.model_media = media;
+        self
     }
 
     /// The rich outcome, or the `Success` implied by a legacy text result.

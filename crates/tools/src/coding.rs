@@ -166,6 +166,7 @@ impl Tool for EditFileTool {
                 after_version: Some(version_bytes(after.as_bytes())),
             }],
             envelope: None,
+            model_media: Vec::new(),
         })
     }
 }
@@ -294,6 +295,7 @@ impl Tool for DeletePathTool {
                 after_version: None,
             }],
             envelope: None,
+            model_media: Vec::new(),
         })
     }
 }
@@ -457,6 +459,7 @@ impl Tool for MovePathTool {
                 },
             ],
             envelope: None,
+            model_media: Vec::new(),
         })
     }
 }
@@ -952,6 +955,7 @@ impl Tool for WorkspaceRewindTool {
             .to_string(),
             mutations,
             envelope: None,
+            model_media: Vec::new(),
         })
     }
 }

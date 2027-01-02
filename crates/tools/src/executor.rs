@@ -125,7 +125,17 @@ impl<'a> Executor<'a> {
                 extract_verification_exit_code(&args, &output.content);
         }
 
-        // Step 6: result wrapping
+        // Step 6: result wrapping. Hand transient multimodal blocks off via the
+        // per-call collector so `ToolResult` and `StreamEvent` stay unchanged.
+        if !output.model_media.is_empty()
+            && let Some(collector) = ctx.extension::<crate::runtime_context::CallMediaCollector>()
+        {
+            collector
+                .0
+                .lock()
+                .expect("call media collector")
+                .extend(std::mem::take(&mut output.model_media));
+        }
         let result = ToolResult {
             call_id,
             output: output.content,
@@ -155,7 +165,14 @@ async fn retain_eligible_output(
 ) {
     if !matches!(
         name,
-        "read_file" | "search_code" | "list_directory" | "glob_paths" | "run_shell"
+        "read_file"
+            | "read_document"
+            | "search_code"
+            | "list_directory"
+            | "glob_paths"
+            | "run_shell"
+            | "git_diff"
+            | "git_log"
     ) || output.content.is_empty()
     {
         return;
@@ -447,6 +464,7 @@ mod tests {
                 content: "ordinary source text".to_string(),
                 mutations: Vec::new(),
                 envelope: None,
+                model_media: Vec::new(),
             })
         }
     }
@@ -509,6 +527,7 @@ mod tests {
                     after_version: None,
                 }],
                 envelope: None,
+                model_media: Vec::new(),
             })
         }
     }

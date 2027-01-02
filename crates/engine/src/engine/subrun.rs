@@ -215,33 +215,65 @@ impl SubRunSpawner {
             parent_call_id: self.parent_call_id,
         };
 
+        let role = request
+            .agent
+            .as_deref()
+            .and_then(|raw| rove_tools::delegate::SubagentRole::parse(raw).ok());
         let max_turns = request
             .max_turns
-            .unwrap_or(DEFAULT_MAX_TURNS)
+            .unwrap_or_else(|| {
+                role.map_or(
+                    DEFAULT_MAX_TURNS,
+                    rove_tools::delegate::SubagentRole::default_max_turns,
+                )
+            })
             .min(MAX_TURNS_LIMIT);
+        let effective_read_only = request.read_only
+            || role.is_some_and(rove_tools::delegate::SubagentRole::forces_read_only);
         let limits = KernelLimits {
             max_model_turns: Some(max_turns),
             max_tool_calls: Some(MAX_TOOL_CALLS_LIMIT),
             max_repairs: Some(MAX_REPAIRS_LIMIT),
         };
 
-        // `task` is filtered out of the child's model schemas here, and its
-        // tool context is built without a model or side-channel, so a nested
-        // `task` call cannot be offered to the model and would fail through
-        // `DelegateTool`'s absent-spawner error even if emitted.
+        // `task`, collaboration launchers, and hosted plan-mode tools are
+        // excluded from every child snapshot so subagents cannot recurse or
+        // hijack parent Plan Mode.
         let child_registry = self.registry.snapshot();
-        if request.read_only {
+        child_registry.retain_tools(|descriptor| {
+            !matches!(
+                descriptor.name.as_str(),
+                DELEGATE_TOOL_NAME
+                    | "create_subtask_group"
+                    | "wait_subtasks"
+                    | "get_subtask"
+                    | "enter_plan_mode"
+                    | "update_plan_draft"
+                    | "update_plan_todos"
+                    | "submit_plan"
+            )
+        });
+        if effective_read_only {
+            child_registry
+                .retain_tools(|descriptor| !descriptor.destructive && !descriptor.interactive);
+        } else if role == Some(rove_tools::delegate::SubagentRole::Verifier) {
             child_registry.retain_tools(|descriptor| {
-                !descriptor.destructive
-                    && !descriptor.interactive
-                    && descriptor.name != DELEGATE_TOOL_NAME
+                !descriptor.interactive
+                    && !matches!(
+                        descriptor.name.as_str(),
+                        "write_file"
+                            | "edit_file"
+                            | "apply_patch"
+                            | "delete_path"
+                            | "move_path"
+                            | "workspace_rewind"
+                            | "git_stage"
+                            | "git_commit"
+                            | "git_branch"
+                    )
             });
         }
-        let tool_schemas: Vec<ModelToolSchema> = child_registry
-            .model_schemas()
-            .into_iter()
-            .filter(|schema| schema.name != DELEGATE_TOOL_NAME)
-            .collect();
+        let tool_schemas: Vec<ModelToolSchema> = child_registry.model_schemas();
         let window = TurnWindow::new(Some(1), &tool_schemas);
         let host = SubagentKernelHost {
             file_reads: Default::default(),
@@ -281,7 +313,7 @@ impl SubRunSpawner {
             plan_mode: self.plan_mode.clone(),
         };
         let state = KernelState::new(vec![
-            Message::system(subagent_system_prompt(&self.services)),
+            Message::system(subagent_system_prompt(&self.services, role)),
             Message::user(request.prompt.clone()),
         ]);
 
@@ -380,10 +412,27 @@ impl SubRunSpawn for SubRunSpawner {
     }
 }
 
-fn subagent_system_prompt(services: &RuntimeToolServices) -> String {
+fn subagent_system_prompt(
+    services: &RuntimeToolServices,
+    role: Option<rove_tools::delegate::SubagentRole>,
+) -> String {
+    let guidance = match role {
+        Some(rove_tools::delegate::SubagentRole::Explorer) => {
+            "Role: explorer. Rapidly locate relevant files, symbols, and evidence using read-only tools. Do not attempt modifications; return concise paths, line numbers, and findings."
+        }
+        Some(rove_tools::delegate::SubagentRole::Architect) => {
+            "Role: architect. Perform read-only root-cause analysis and design evaluation. Return clear trade-offs, affected files, and a minimal implementation plan without modifying files."
+        }
+        Some(rove_tools::delegate::SubagentRole::Coder) => {
+            "Role: coder. Implement the assigned, bounded code change cleanly, follow repository conventions, run targeted checks, and report exact paths and verification outcomes."
+        }
+        Some(rove_tools::delegate::SubagentRole::Verifier) => {
+            "Role: verifier. Independently run builds, tests, and read-only checks to validate the requested behavior. Do not modify source files; report exact commands, exit outcomes, and failures."
+        }
+        None => "Complete the task given as the user message and return a concise final answer.",
+    };
     format!(
-        "You are a delegated subagent inside one rove run. Complete the task \
-        given as the user message and return a concise final answer. \
+        "You are a delegated subagent inside one rove run. {guidance} \
         Workspace root: {}. You cannot delegate further.",
         services.workspace.root.display()
     )
@@ -782,6 +831,7 @@ mod tests {
             input_provider: None,
             tool_artifacts: None,
             run_mode: RunMode::Normal,
+            model_supports_images: true,
         }
     }
 
@@ -1167,5 +1217,101 @@ mod tests {
 
         assert!(subagents.active_ids().is_empty());
         assert!(!subagents.cancel(&parent_call_id));
+    }
+
+    #[tokio::test]
+    async fn verifier_keeps_shell_and_strips_file_and_git_writes_while_explorer_is_read_only() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let workspace = Workspace::detect(tmp.path()).unwrap();
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(rove_tools::fs::FsReadTool::new(
+            workspace.root.clone(),
+        )));
+        registry.register(Box::new(rove_tools::fs::FsWriteTool::new(
+            workspace.root.clone(),
+        )));
+        registry.register(Box::new(rove_tools::git::GitStatusTool));
+        registry.register(Box::new(rove_tools::git::GitStageTool));
+        registry.register(Box::new(rove_tools::shell::ShellTool::new(
+            workspace.root.clone(),
+        )));
+        registry.register(Box::new(DelegateTool::new()));
+
+        let prompt_explorer = super::subagent_system_prompt(
+            &fixture_services(&workspace),
+            Some(rove_tools::delegate::SubagentRole::Explorer),
+        );
+        assert!(prompt_explorer.contains("Role: explorer"));
+        let prompt_verifier = super::subagent_system_prompt(
+            &fixture_services(&workspace),
+            Some(rove_tools::delegate::SubagentRole::Verifier),
+        );
+        assert!(prompt_verifier.contains("Role: verifier"));
+
+        // Ensure verifier role allows shell + git_status + read_file while stripping write_file/git_stage/task.
+        let model = Arc::new(FakeModelClient::with_turns(
+            "verified".to_string(),
+            vec![
+                FakeTurn::ToolUse {
+                    id: "v1".to_string(),
+                    name: "write_file".to_string(),
+                    args: serde_json::json!({"path": "blocked.txt", "content": "nope"}),
+                },
+                FakeTurn::Text("verified".to_string()),
+            ],
+        ));
+        let (events, _rx) = tokio::sync::mpsc::channel(32);
+        let (spawner, _ledger, _subagents) = fixture_spawner(
+            model,
+            registry.snapshot(),
+            &workspace,
+            events,
+            CallId::new(),
+            0,
+        );
+        let outcome = SubRunSpawn::run(
+            &spawner,
+            SubRunRequest {
+                prompt: "verify".to_string(),
+                agent: Some("verifier".to_string()),
+                max_turns: None,
+                read_only: false,
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.output.as_deref(), Some("verified"));
+        assert!(!workspace.root.join("blocked.txt").exists());
+
+        // Explorer forces read-only even when read_only=false, blocking run_shell.
+        let model = Arc::new(FakeModelClient::with_turns(
+            "explored".to_string(),
+            vec![
+                FakeTurn::ToolUse {
+                    id: "e1".to_string(),
+                    name: "run_shell".to_string(),
+                    args: serde_json::json!({"command": "touch should-not-exist"}),
+                },
+                FakeTurn::Text("explored".to_string()),
+            ],
+        ));
+        let (events, _rx) = tokio::sync::mpsc::channel(32);
+        let (spawner, _ledger, _subagents) =
+            fixture_spawner(model, registry, &workspace, events, CallId::new(), 0);
+        let outcome = SubRunSpawn::run(
+            &spawner,
+            SubRunRequest {
+                prompt: "explore".to_string(),
+                agent: Some("explorer".to_string()),
+                max_turns: None,
+                read_only: false,
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.output.as_deref(), Some("explored"));
+        assert!(!workspace.root.join("should-not-exist").exists());
     }
 }

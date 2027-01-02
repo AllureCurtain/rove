@@ -9,6 +9,11 @@ use rove_foundation::types::{ApprovalPolicy, RunMode, UserInputProvider};
 use rove_state::memory::paths::MemoryPaths;
 use rove_state::state::tool_artifacts::ToolArtifactStore;
 
+/// Per-call sink collecting transient multimodal blocks (`ToolOutput.model_media`)
+/// for the active model turn without enlarging `ToolResult` or `StreamEvent`.
+#[derive(Default, Debug)]
+pub struct CallMediaCollector(pub std::sync::Mutex<Vec<rove_models::ContentBlock>>);
+
 /// Runtime-owned services attached to an invocation without coupling
 /// `rove-core` to workspace, memory, approval, or interface types.
 #[derive(Clone)]
@@ -30,6 +35,8 @@ pub struct RuntimeToolServices {
     /// Immutable host-selected execution profile. Tools cannot change it.
     #[allow(dead_code)]
     pub run_mode: RunMode,
+    /// Whether the active model/provider accepts image content blocks.
+    pub model_supports_images: bool,
 }
 
 pub fn runtime_tool_context<'a>(
@@ -94,6 +101,7 @@ pub fn runtime_tool_context_with_mode_and_artifacts<'a>(
         input_provider,
         tool_artifacts,
         run_mode,
+        model_supports_images: true,
     }))
 }
 
