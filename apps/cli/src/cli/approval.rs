@@ -19,10 +19,14 @@ impl ToolApprovalProvider for StdinApprovalProvider {
         request: ToolApprovalRequest,
     ) -> Result<PendingToolApproval, ToolError> {
         Ok(PendingToolApproval::with_feedback(async move {
-            let mut stdin = std::io::stdin().lock();
-            let mut stderr = std::io::stderr().lock();
-            prompt_for_approval(&request, &mut stdin, &mut stderr)
-                .unwrap_or_else(|_| ApprovalDecision::Reject.into())
+            tokio::task::spawn_blocking(move || {
+                let mut stdin = std::io::stdin().lock();
+                let mut stderr = std::io::stderr().lock();
+                prompt_for_approval(&request, &mut stdin, &mut stderr)
+                    .unwrap_or_else(|_| ApprovalDecision::Reject.into())
+            })
+            .await
+            .unwrap_or_else(|_| ApprovalDecision::Reject.into())
         }))
     }
 }
@@ -40,10 +44,16 @@ impl PlanApprovalProvider for StdinPlanApprovalProvider {
         request: PlanApprovalRequest,
     ) -> Result<PendingPlanApproval, ToolError> {
         let default_decision = fail_closed_plan_decision(&request, None);
+        let default_decision_fallback = default_decision.clone();
         Ok(PendingPlanApproval::new(async move {
-            let mut stdin = std::io::stdin().lock();
-            let mut stderr = std::io::stderr().lock();
-            prompt_for_plan_approval(&request, &mut stdin, &mut stderr).unwrap_or(default_decision)
+            tokio::task::spawn_blocking(move || {
+                let mut stdin = std::io::stdin().lock();
+                let mut stderr = std::io::stderr().lock();
+                prompt_for_plan_approval(&request, &mut stdin, &mut stderr)
+                    .unwrap_or(default_decision)
+            })
+            .await
+            .unwrap_or(default_decision_fallback)
         }))
     }
 }

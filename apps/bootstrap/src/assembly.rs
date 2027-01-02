@@ -9,7 +9,7 @@ use rove_engine::engine::{
     Engine, EngineConfig, EngineEnvironmentOptions, ProviderRetryPolicy, SilentTurnRecoveryPolicy,
 };
 use rove_foundation::environment::{
-    ExecutionEnvironment, LocalExecutionEnvironment, local_environment,
+    ExecutionEnvironment, LocalExecutionEnvironment, default_environment,
 };
 use rove_foundation::execution::ExecutionPolicy;
 use rove_foundation::root::Workspace;
@@ -58,7 +58,7 @@ pub async fn build_engine_with_extra_tools(
     let environment = options
         .environment
         .clone()
-        .unwrap_or_else(|| local_environment(options.workspace));
+        .unwrap_or_else(|| default_environment(options.workspace));
     let mut registry = tool_registry_for_config_with_environment(
         options.workspace,
         options.config,
@@ -86,7 +86,7 @@ pub fn build_engine_with_registry(
 
     let environment = options
         .environment
-        .unwrap_or_else(|| local_environment(options.workspace));
+        .unwrap_or_else(|| default_environment(options.workspace));
     let checkpoints = if environment.identity().adapter == "local" {
         workspace_checkpoint_store(options.config, options.workspace)?
     } else {

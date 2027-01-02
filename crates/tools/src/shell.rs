@@ -46,6 +46,16 @@ impl Default for ShellPolicy {
 pub fn default_environment_allowlist() -> Vec<String> {
     [
         "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+        "PNPM_HOME",
+        "UV_CACHE_DIR",
+        "GOPATH",
+        "NPM_CONFIG_CACHE",
+        "XDG_CACHE_HOME",
         "LANG",
         "LC_ALL",
         "LC_CTYPE",
@@ -132,7 +142,15 @@ impl Tool for ShellTool {
                         "maxLength": 32768,
                         "description": "Command to execute in a non-login shell"
                     },
-                    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 3600000 },
+                    "timeout_ms": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": self.policy.timeout_ms,
+                        "description": format!(
+                            "Optional command timeout in milliseconds (1..={}, defaults to {})",
+                            self.policy.timeout_ms, self.policy.timeout_ms
+                        )
+                    },
                     "background": {
                         "type": "boolean",
                         "default": false,
@@ -187,9 +205,10 @@ impl Tool for ShellTool {
                 .as_u64()
                 .filter(|value| *value > 0 && *value <= self.policy.timeout_ms)
                 .ok_or_else(|| ToolError::InvalidInput {
-                    reason:
-                        "timeout_ms must be positive and no greater than the operator timeout limit"
-                            .to_owned(),
+                    reason: format!(
+                        "timeout_ms must be positive and no greater than the operator timeout limit ({} ms)",
+                        self.policy.timeout_ms
+                    ),
                 })?,
         };
         let request = ProcessRequest {
