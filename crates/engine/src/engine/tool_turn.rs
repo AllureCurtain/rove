@@ -870,6 +870,10 @@ pub(crate) fn run_tool_turn<'a>(
                 } else {
                     ctx.approval_decision.into()
                 };
+                if ctx.cancel_token.is_cancelled() {
+                    yield ToolTurnItem::Cancelled;
+                    return;
+                }
                 if ctx.tool_requires_approval(&call.name) && approval_decision.decision == ApprovalDecision::Reject {
                     let reason = match approval_decision.feedback {
                         Some(feedback) => format!("Permission denied: tool requires explicit approval, rejected by user: {feedback}"),

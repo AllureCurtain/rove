@@ -2134,6 +2134,13 @@ fn env_layer(
     // `evaluator_mode`/`finalizer_policy` enums stay config-file-only so env
     // cannot smuggle in a second spelling of the enum values.
     let mut execution = ExecutionConfigLayer::default();
+    if let Some(value) = env_string("ROVE_EXECUTION_STRATEGY") {
+        execution.strategy = Some(parse_env_execution_strategy(
+            "ROVE_EXECUTION_STRATEGY",
+            &value,
+        )?);
+        keys.push("ROVE_EXECUTION_STRATEGY".to_string());
+    }
     for (field, slot) in [
         (
             "ROVE_EXECUTION_MAX_PLAN_STEPS",
@@ -2566,6 +2573,17 @@ fn parse_env_bool(name: &str, value: &str) -> anyhow::Result<bool> {
     }
 }
 
+fn parse_env_execution_strategy(
+    name: &str,
+    value: &str,
+) -> anyhow::Result<rove_foundation::execution::ExecutionStrategy> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "react" => Ok(rove_foundation::execution::ExecutionStrategy::React),
+        "plan_react" | "plan-react" => Ok(rove_foundation::execution::ExecutionStrategy::PlanReact),
+        _ => anyhow::bail!("{name} is invalid: expected react or plan_react"),
+    }
+}
+
 fn parse_csv(raw: &str) -> Vec<String> {
     raw.split(',')
         .map(str::trim)
@@ -2704,6 +2722,7 @@ mod tests {
             "ROVE_CONTEXT_SOFT_LIMIT_TOKENS",
             "ROVE_CONTEXT_HARD_LIMIT_TOKENS",
             "ROVE_CONTEXT_RESERVED_TOKENS",
+            "ROVE_EXECUTION_STRATEGY",
             "ROVE_EXECUTION_MAX_PLAN_STEPS",
             "ROVE_EXECUTION_MAX_STEP_ATTEMPTS",
             "ROVE_EXECUTION_MAX_MODEL_TURNS",
@@ -4262,5 +4281,42 @@ backoff_max_ms = 9000
         assert_eq!(policy.backoff_base_ms, 1);
         policy.jitter_ratio = 0.0;
         assert_eq!(policy.delay_ms(2, None), 1);
+    }
+
+    #[test]
+    fn execution_strategy_env_var_selects_react_or_plan_react() {
+        let _guard = env_lock();
+        clear_config_env();
+        let tmp = tempfile::TempDir::new().unwrap();
+        write_user_config(&tmp, "schema_version = 1");
+        unsafe {
+            std::env::set_var("ROVE_EXECUTION_STRATEGY", "react");
+        }
+        let config = AppConfig::load(tmp.path(), AppConfigOverrides::default()).unwrap();
+        assert_eq!(
+            config.runtime.execution.strategy,
+            Some(rove_foundation::execution::ExecutionStrategy::React)
+        );
+
+        unsafe {
+            std::env::set_var("ROVE_EXECUTION_STRATEGY", "plan-react");
+        }
+        let config = AppConfig::load(tmp.path(), AppConfigOverrides::default()).unwrap();
+        assert_eq!(
+            config.runtime.execution.strategy,
+            Some(rove_foundation::execution::ExecutionStrategy::PlanReact)
+        );
+
+        unsafe {
+            std::env::set_var("ROVE_EXECUTION_STRATEGY", "invalid_mode");
+        }
+        let error = AppConfig::load(tmp.path(), AppConfigOverrides::default()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("ROVE_EXECUTION_STRATEGY is invalid"),
+            "unexpected error: {error}"
+        );
+        clear_config_env();
     }
 }

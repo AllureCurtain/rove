@@ -46,7 +46,7 @@ impl Tool for FsReadTool {
     fn schema(&self) -> ToolDescriptor {
         ToolDescriptor {
             name: "read_file".to_string(),
-            description: "Read a bounded UTF-8 range from a workspace file. Before edit_file, read the same path with explicit offset and limit, then use that structured result's observation_id and version. Artifact hashes and search/list observations are invalid for file mutation. A complete small legacy path-only read remains plain text.".to_string(),
+            description: "Read UTF-8 content from a workspace file (full file by default, or a bounded byte range with offset and limit). Records the session file-read state required before modifying, overwriting, moving, or deleting an existing file with edit_file, apply_patch, write_file, move_path, or delete_path. Search and directory listings do not count as file reads.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {

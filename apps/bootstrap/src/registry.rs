@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rove_core::{Tool, ToolRegistry};
-use rove_foundation::environment::{ExecutionEnvironment, local_environment};
+use rove_foundation::environment::{ExecutionEnvironment, default_environment};
 use rove_foundation::root::Workspace;
 use rove_review::{
     ReviewGlobPathsTool, ReviewListDirectoryTool, ReviewReadFileTool, ReviewRepositoryMapTool,
@@ -123,7 +123,7 @@ pub async fn tool_registry_with_mcp(
         workspace,
         shell_policy,
         mcp_config_path,
-        local_environment(workspace),
+        default_environment(workspace),
     )
     .await
 }
@@ -247,7 +247,8 @@ pub async fn tool_registry_for_config(
     workspace: &Workspace,
     config: &AppConfig,
 ) -> anyhow::Result<ToolRegistry> {
-    tool_registry_for_config_with_environment(workspace, config, local_environment(workspace)).await
+    tool_registry_for_config_with_environment(workspace, config, default_environment(workspace))
+        .await
 }
 
 pub async fn tool_registry_for_config_with_environment(
