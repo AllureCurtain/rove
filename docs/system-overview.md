@@ -43,10 +43,9 @@ Every product surface is a shell: it resolves the workspace, loads the config sn
 
 ## Execution model
 
-The execution shape is **planning on the outside, ReAct on the inside**:
+New runs default to the **shared ReAct loop** (80 model turns) through `rove-core`'s agent kernel, with opt-in shared-loop hosted Plan Mode (`/plan`, `enter_plan_mode`, `update_plan_draft`, `update_plan_todos`, `submit_plan`, and three-action review: approve with optional notes, revise with feedback, or end discussion). During active Plan Mode, non-managed writes are blocked at the executor layer across parent and inline child runs while tool schemas stay stable for prompt caching.
 
-- Without planning, the model/tool loop runs directly through `rove-core`'s agent kernel (reason–act–observe turns until the model returns a final answer).
-- With planning, a StepRunner drives each plan step; a step may contain multiple model/tool rounds and completes only when the model returns `Final`. Every terminal outcome appends an immutable `step_result`, a rule-based `plan_decision` follows, and a plan replacement produces a new immutable revision (`plan_revised`). A Finalizer then draws the conclusion from the recorded evidence.
+Operators, Agent definitions, and benchmarks can explicitly opt back into `plan_react` (`[runtime.execution].strategy = "plan_react"` or `ROVE_EXECUTION_STRATEGY=plan_react`), which keeps `StepRunner`, `PlanEvaluator`, and immutable `plan_revised` revisions for compatibility and resuming historical `plan_react` runs. A Finalizer draws the final summary from the recorded `RunEvidenceLedger` and execution records.
 
 `StreamEvent` is the **single lifecycle contract**. The chain is `ModelEvent → AgentEvent → StreamEvent`; only `StreamEvent` is persisted, streamed over SSE, rendered by the UI, and asserted by tests. Subagent events are wrapped in a `SubagentEvent { parent_call_id, event }` envelope so a child's whole stream stays attributed to the parent's `task` call.
 
