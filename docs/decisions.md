@@ -2,6 +2,17 @@
 
 New decisions go on top. Do not delete overturned decisions; mark them "superseded" and note which entry replaced them.
 
+## 2027-01-02 Bidirectional ACP v1 integration, code intel, web search, and chat cache key
+
+- Status: active (Waves 3–5 pure-Rust capabilities)
+- Decision:
+  1. **ACP v1 `stdio` server (`rove acp`, closes #117)**: add newline-delimited JSON-RPC 2.0 server in `apps/cli/src/cli/acp.rs` reusing `CliRuntime`, `Engine`, `StateStore`, and `RunArtifactRecorder` with zero second agent loop. All outbound frames pass through `secrets::registry().redact_json_text`. Prompt turns execute on a `JoinSet` so `stdin` continues serving bidirectional `session/request_permission` responses and `session/cancel` notifications. Client-supplied `mcpServers` are ignored in favor of Project Trust MCP catalogs.
+  2. **Operator-controlled external ACP v1 client (`delegate_external_acp`)**: add `crates/tools/src/acp_client.rs` (disabled by default; operator-supplied `ExternalAcpPolicy` allowlist only) enforcing `fs`/`terminal` capability denial (`-32601`), read-only / `ApprovalPolicy` permission gating on `session/request_permission`, `session/cancel` propagation, `env_clear()` with allowlist, and output redaction.
+  3. **Structural code outline (`code_outline`) and diagnostics (`workspace_diagnostics`)**: implement pure-Rust multi-language outline extraction (Rust/TS/JS/Python/Go/C/C++/Java, zero IO/deps) in `crates/tools-text/src/code_outline.rs`, exposed via `crates/tools/src/outline.rs`; add shell-free `workspace_diagnostics` (`cargo check --message-format=json`, `tsc --noEmit`, `python3 -m py_compile`) in `crates/tools/src/diagnostics.rs`.
+  4. **Web search (`web_search`) and opt-in `web_fetch` upgrades**: keep `web_fetch` defaults unchanged (`follow_redirects: false`, `extract_readable: false`), adding hop-by-hop DNS/IP/allowlist-validated redirect following (max 3 hops) and optional HTML text extraction via `rove_tools_text::extract_document`; add `web_search` sharing the exact `web_fetch` SSRF/pinning/slot boundaries with JSON and DuckDuckGo HTML Lite parsing (`ROVE_WEB_SEARCH_URL`).
+  5. **Opt-in `prompt_cache_key` on `OpenAiCompletionsProtocol`**: add `prompt_cache_enabled` / `prompt_cache_retention` protocol options (default `false` so strict third-party gateways are never broken), emitting `cache_key_anchor` or a deterministic `rove-chat-<hash>` fallback when enabled.
+- Why: closes #117 and adds everyday coding-agent capabilities inside the existing Rust runtime with zero new Cargo dependencies (`Cargo.toml` and `Cargo.lock` untouched), zero frontend changes, and zero `/api/openapi.json` changes.
+
 ## 2027-01-02 Document/vision tools, built-in subagent roles, and shell-free Git tools
 
 - Status: active (Wave 2 pure-Rust capabilities)

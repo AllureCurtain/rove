@@ -28,6 +28,7 @@ use rove_tools::mcp_proxy::{
 use rove_tools::memory::{
     ReadMemoryTopicTool, SaveMemoryTool, SearchMemoryTool, UpdateMemoryIndexTool,
 };
+use rove_tools::outline::CodeOutlineTool;
 use rove_tools::plan_mode::{
     EnterPlanModeTool, SubmitPlanTool, UpdatePlanDraftTool, UpdatePlanTodosTool,
 };
@@ -69,6 +70,7 @@ pub fn tool_registry_with_shell_policy(
             enabled: false,
             ..WebFetchPolicy::default()
         },
+        rove_tools::acp_client::ExternalAcpPolicy::default(),
     )
 }
 
@@ -76,9 +78,13 @@ fn tool_registry_with_policies(
     workspace: &Workspace,
     shell_policy: ShellPolicy,
     web_policy: WebFetchPolicy,
+    external_acp_policy: rove_tools::acp_client::ExternalAcpPolicy,
 ) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
-    registry.register(Box::new(WebFetchTool::new(web_policy)));
+    registry.register(Box::new(WebFetchTool::new(web_policy.clone())));
+    registry.register(Box::new(rove_tools::web_search::WebSearchTool::new(
+        web_policy,
+    )));
     registry.register(Box::new(FsReadTool::new(workspace.root.clone())));
     registry.register(Box::new(ReadDocumentTool));
     registry.register(Box::new(ViewImageTool));
@@ -99,6 +105,8 @@ fn tool_registry_with_policies(
     registry.register(Box::new(GitCommitTool));
     registry.register(Box::new(GitBranchTool));
     registry.register(Box::new(SearchCodeTool::new(workspace.root.clone())));
+    registry.register(Box::new(CodeOutlineTool));
+    registry.register(Box::new(rove_tools::diagnostics::WorkspaceDiagnosticsTool));
     registry.register(Box::new(RepositoryMapTool));
     registry.register(Box::new(ResolveToolArtifactTool));
     registry.register(Box::new(ReadMemoryTopicTool::new()));
@@ -113,6 +121,9 @@ fn tool_registry_with_policies(
     registry.register(Box::new(SubmitPlanTool));
     registry.register(Box::new(RequestInputTool));
     registry.register(Box::new(DelegateTool::new()));
+    registry.register(Box::new(rove_tools::acp_client::ExternalAcpTool::new(
+        external_acp_policy,
+    )));
     registry.register(Box::new(CreateSubtaskGroupTool::new()));
     registry.register(Box::new(WaitSubtasksTool::new()));
     registry.register(Box::new(GetSubtaskTool::new()));
@@ -182,6 +193,7 @@ pub async fn tool_registry_with_mcp_authority_and_environment(
             enabled: false,
             ..WebFetchPolicy::default()
         },
+        rove_tools::acp_client::ExternalAcpPolicy::default(),
     )
     .await
 }
@@ -192,11 +204,13 @@ async fn tool_registry_with_authority_and_policies(
     authority: McpCatalogAuthority,
     environment: Arc<dyn ExecutionEnvironment>,
     web_policy: WebFetchPolicy,
+    external_acp_policy: rove_tools::acp_client::ExternalAcpPolicy,
 ) -> anyhow::Result<ToolRegistry> {
     authority
         .validate(&workspace.root)
         .map_err(|error| anyhow::anyhow!("invalid MCP catalog authority: {error}"))?;
-    let mut registry = tool_registry_with_policies(workspace, shell_policy, web_policy);
+    let mut registry =
+        tool_registry_with_policies(workspace, shell_policy, web_policy, external_acp_policy);
     if authority.is_user_state() {
         register_contract_mcp_catalog(&mut registry, authority.path(), environment).await?;
     } else {
@@ -274,6 +288,7 @@ pub async fn tool_registry_for_config_with_environment(
             workspace,
             config.shell_policy(),
             config.tool.web_fetch.clone(),
+            config.tool.external_acp.clone(),
         ));
     }
     let authority = config
@@ -285,6 +300,7 @@ pub async fn tool_registry_for_config_with_environment(
         authority,
         environment,
         config.tool.web_fetch.clone(),
+        config.tool.external_acp.clone(),
     )
     .await
 }

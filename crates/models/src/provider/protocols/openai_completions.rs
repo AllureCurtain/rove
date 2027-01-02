@@ -18,6 +18,8 @@ use super::classify_http_failure;
 
 pub struct OpenAiCompletionsProtocol {
     id: WireProtocolId,
+    prompt_cache_enabled: Option<bool>,
+    prompt_cache_retention: Option<String>,
 }
 
 impl OpenAiCompletionsProtocol {
@@ -25,7 +27,15 @@ impl OpenAiCompletionsProtocol {
         Self {
             id: WireProtocolId::new(OPENAI_COMPLETIONS_PROTOCOL)
                 .expect("the built-in OpenAI Completions protocol id is valid"),
+            prompt_cache_enabled: None,
+            prompt_cache_retention: None,
         }
+    }
+
+    pub fn with_prompt_cache(mut self, enabled: bool, retention: Option<String>) -> Self {
+        self.prompt_cache_enabled = Some(enabled);
+        self.prompt_cache_retention = retention;
+        self
     }
 }
 
@@ -111,6 +121,36 @@ impl WireProtocol for OpenAiCompletionsProtocol {
                 "reasoning_effort".to_string(),
                 serde_json::Value::String(effort.to_string()),
             );
+        }
+        let prompt_cache_enabled =
+            protocol_bool_option(input.protocol_options, "prompt_cache_enabled")?
+                .or(self.prompt_cache_enabled)
+                .unwrap_or(false);
+        let prompt_cache_retention =
+            protocol_string_option(input.protocol_options, "prompt_cache_retention")?
+                .or(self.prompt_cache_retention.as_deref());
+        if prompt_cache_enabled {
+            body.insert(
+                "prompt_cache_key".to_string(),
+                serde_json::Value::String(
+                    input
+                        .turn
+                        .and_then(|turn| turn.cache_key_anchor.as_deref())
+                        .filter(|key| {
+                            !key.is_empty()
+                                && key.len() <= 64
+                                && key.bytes().all(|byte| byte.is_ascii_graphic())
+                        })
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| chat_prompt_cache_key(input.messages, input.tools)),
+                ),
+            );
+            if let Some(retention) = prompt_cache_retention.filter(|value| !value.is_empty()) {
+                body.insert(
+                    "prompt_cache_retention".to_string(),
+                    serde_json::Value::String(retention.to_string()),
+                );
+            }
         }
         if input.turn.is_some_and(|t| t.disable_continuation) {
             body.remove("store");
@@ -302,6 +342,34 @@ fn protocol_string_option<'a>(
     value.as_str().map(Some).ok_or_else(|| {
         ModelError::InvalidConfiguration(format!("OpenAI protocol option '{key}' must be a string"))
     })
+}
+
+fn protocol_bool_option(
+    options: &serde_json::Value,
+    key: &'static str,
+) -> Result<Option<bool>, ModelError> {
+    let Some(value) = options.get(key) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    value.as_bool().map(Some).ok_or_else(|| {
+        ModelError::InvalidConfiguration(format!("protocol option `{key}` must be a boolean"))
+    })
+}
+
+fn chat_prompt_cache_key(messages: &[Message], tools: &[ModelToolSchema]) -> String {
+    let mut hash = 0xcbf29ce484222325u64;
+    let prefix = messages
+        .iter()
+        .take_while(|msg| msg.role == Role::System)
+        .collect::<Vec<_>>();
+    for byte in serde_json::to_vec(&(prefix, tools)).unwrap_or_default() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("rove-chat-{hash:016x}")
 }
 
 #[derive(Debug, Default)]
@@ -1219,6 +1287,64 @@ mod tests {
             })
             .unwrap_err();
         assert!(error.to_string().contains("reasoning_effort"));
+    }
+
+    #[test]
+    fn prompt_cache_key_is_opt_in_and_uses_anchor_or_deterministic_fallback() {
+        let protocol = OpenAiCompletionsProtocol::new();
+        let turn = crate::ModelTurnRequest {
+            system_blocks: Vec::new(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            cache_key_anchor: Some("anchor-1".to_string()),
+            session_affinity: None,
+            disable_continuation: false,
+            max_output_tokens: None,
+        };
+        let default_req = protocol
+            .build_request(&WireRequestInput {
+                turn: Some(&turn),
+                messages: &[Message::system("sys"), Message::user("hi")],
+                tools: &[],
+                model: "deepseek-flash",
+                options: &ProviderOptions::default(),
+                protocol_options: &serde_json::json!({}),
+            })
+            .unwrap();
+        assert!(default_req.body.get("prompt_cache_key").is_none());
+        assert!(default_req.body.get("prompt_cache_retention").is_none());
+
+        let anchored_req = protocol
+            .build_request(&WireRequestInput {
+                turn: Some(&turn),
+                messages: &[Message::system("sys"), Message::user("hi")],
+                tools: &[],
+                model: "deepseek-flash",
+                options: &ProviderOptions::default(),
+                protocol_options: &serde_json::json!({
+                    "prompt_cache_enabled": true,
+                    "prompt_cache_retention": "in_memory"
+                }),
+            })
+            .unwrap();
+        assert_eq!(anchored_req.body["prompt_cache_key"], "anchor-1");
+        assert_eq!(anchored_req.body["prompt_cache_retention"], "in_memory");
+
+        let fallback_req = protocol
+            .build_request(&WireRequestInput {
+                turn: None,
+                messages: &[Message::system("sys"), Message::user("hi")],
+                tools: &[],
+                model: "deepseek-flash",
+                options: &ProviderOptions::default(),
+                protocol_options: &serde_json::json!({ "prompt_cache_enabled": true }),
+            })
+            .unwrap();
+        assert!(
+            fallback_req.body["prompt_cache_key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("rove-chat-"))
+        );
     }
 
     #[test]

@@ -14,6 +14,7 @@
 ```bash
 git clone https://github.com/AllureCurtain/rove.git && cd rove
 cargo build -p rove-cli
+cargo run -p rove-cli -- --model fake acp   # offline ACP v1 stdio server
 cd apps/web && pnpm install --frozen-lockfile && cd ../..
 cp .env.example .env    # only needed for real-provider integration runs
 ```
@@ -93,6 +94,7 @@ Timeout, cancellation, dropped futures and normal exit clean up ordinary Unix pr
 | --- | --- |
 | Keyless TUI | `cargo run -p rove-cli -- --model fake` |
 | REPL / one-shot | `cargo run -p rove-cli -- repl --model fake` / `cargo run -p rove-cli -- exec --model fake "<task>"` |
+| ACP stdio server | `cargo run -p rove-cli -- --model fake acp` |
 | Product mode (one process) | `bash scripts/serve.sh` on macOS/Linux; `powershell -ExecutionPolicy Bypass -File scripts/serve.ps1` — builds `apps/web` (`pnpm build:web` → `web-dist/`), then runs `rove-api --web-dist`; add `-Provider` for a real provider, `-SkipWebBuild` to reuse an existing bundle. POSIX options: `--workspace DIR` (existing directory), `--addr HOST:PORT`, `--provider`, `--skip-web-build`; environment must be exported by the caller (the script does not source `.env`). Liveness: `GET /health` |
 | Start API + Web (fake) | `powershell -ExecutionPolicy Bypass -File scripts/dev.ps1` (add `-Provider` for a real provider) |
 | API only | `cargo run -p rove-api` (add `--web-dist apps/web/web-dist` to also serve the built console on the same origin) |
@@ -319,7 +321,7 @@ New runs default to `react` (80 model turns) when `[runtime.execution].strategy`
 
 ## Provider cache routing
 
-Named provider profiles accept the following protocol_options in TOML. OpenAI Responses uses a stable key on anchored requests. Set prompt_cache_enabled to false for incompatible endpoints. Set prompt_cache_retention to a retention value supported by the target. Anthropic Messages marks the last static system block, last tool and penultimate conversation message. Its prompt_cache_ttl accepts 5m (default) or 1h. Set the profile max_tokens to constrain the 16,384-token default on smaller models.
+Named provider profiles accept the following protocol_options in TOML. OpenAI Responses uses a stable key on anchored requests. Set prompt_cache_enabled to false for incompatible endpoints. Set prompt_cache_retention to a retention value supported by the target. `OpenAiCompletionsProtocol` (`chat/completions`) also accepts opt-in `prompt_cache_enabled = true` (default `false`) and `prompt_cache_retention` for compatible gateways. Anthropic Messages marks the last static system block, last tool and penultimate conversation message. Its prompt_cache_ttl accepts 5m (default) or 1h. Set the profile max_tokens to constrain the 16,384-token default on smaller models.
 
 For a gateway that routes on x-session-affinity, set session_affinity = true in protocol_options. Direct OpenAI and Anthropic endpoints omit this header. A configured header takes precedence.
 
@@ -339,7 +341,9 @@ Project command hooks are exercised by `cargo test -p rove-engine command_hooks 
 
 `TMPDIR=/private/tmp cargo test -p rove-tools web_fetch --lib` exercises hostile URLs, reserved/mixed DNS answers, credentials, response bounds, content validation and cancellation without public network requests. `cargo test -p rove-app-bootstrap web_fetch --lib` verifies trusted project files cannot broaden operator policy. Collaboration role tests cover write versus fetch capability separation. Loopback response fixtures test the response reader only; production transport still requires pinned public HTTPS. The OS resolver uses bounded blocking jobs whose permits survive cancellation, so a stalled OS lookup can delay shutdown, but cannot create unbounded resolver workers.
 
-The process-only variables `ROVE_WEB_FETCH_ENABLED` (default `true`) and `ROVE_WEB_FETCH_ALLOWED_HOSTS` (comma-separated exact hosts, default unrestricted public HTTPS) configure retrieval for all surfaces assembled from that configuration. No project-file override is accepted.
+The process-only variables `ROVE_WEB_FETCH_ENABLED` (default `true`), `ROVE_WEB_FETCH_ALLOWED_HOSTS` (comma-separated exact hosts, default unrestricted public HTTPS), and `ROVE_WEB_SEARCH_URL` (optional public HTTPS search endpoint override for `web_search`, default DuckDuckGo HTML Lite) configure retrieval for all surfaces assembled from that configuration. No project-file override is accepted.
+
+Operator-owned external ACP delegation (`delegate_external_acp`) is disabled by default and configured only through process-only environment variables: `ROVE_EXTERNAL_ACP_ENABLED` (default `false`), `ROVE_EXTERNAL_ACP_AGENTS` (JSON map of `{ "<name>": { "command": "...", "args": [...], "env_allowlist": [...] } }`), and `ROVE_EXTERNAL_ACP_TIMEOUT_MS` (1–600,000 ms, default 120,000). Project `.rove/config.toml` and `.env` overrides are rejected.
 
 
 ## Inspecting operator approval rules

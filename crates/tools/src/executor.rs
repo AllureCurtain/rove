@@ -167,6 +167,7 @@ async fn retain_eligible_output(
         name,
         "read_file"
             | "read_document"
+            | "code_outline"
             | "search_code"
             | "list_directory"
             | "glob_paths"

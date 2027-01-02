@@ -1533,7 +1533,9 @@ fn required_string<'a>(args: &'a Value, field: &str) -> Result<&'a str, ToolErro
         })
 }
 
-fn readable_services<'a>(ctx: &'a ToolContext<'_>) -> Result<&'a RuntimeToolServices, ToolError> {
+pub(crate) fn readable_services<'a>(
+    ctx: &'a ToolContext<'_>,
+) -> Result<&'a RuntimeToolServices, ToolError> {
     let services = runtime_tool_services(ctx)?;
     if !services.environment.capabilities().filesystem_read {
         return Err(capability_unavailable("filesystem_read"));
