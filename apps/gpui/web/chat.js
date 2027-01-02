@@ -48,7 +48,19 @@ export function close_chat() {
 
 export function back_to_catalog() { queueMicrotask(() => dispatch('back', '')); }
 
-export function show_chat(status, details, gateId, canStop, older, send, accept, busy) {
+export function show_chat(
+  status,
+  details,
+  gateId,
+  canStop,
+  older,
+  send,
+  accept,
+  revise,
+  endDiscussion,
+  reject,
+  busy,
+) {
   const text = (selector, value) => {
     const node = panel.querySelector(selector);
     if (node.textContent !== value) node.textContent = value;
@@ -57,8 +69,12 @@ export function show_chat(status, details, gateId, canStop, older, send, accept,
   text('pre', details);
   text('#chat-accept', accept);
   panel.querySelector('#chat-accept').hidden = !accept;
-  panel.querySelector('#chat-reject').hidden = !gateId;
-  for (const key of ['accept', 'reject']) panel.querySelector(`#chat-${key}`).value = gateId;
+  panel.querySelector('#chat-revise').hidden = !revise;
+  panel.querySelector('#chat-end-discussion').hidden = !endDiscussion;
+  panel.querySelector('#chat-reject').hidden = !reject;
+  for (const key of ['accept', 'revise', 'end-discussion', 'reject']) {
+    panel.querySelector(`#chat-${key}`).value = gateId;
+  }
   panel.querySelector('#chat-stop').hidden = !canStop;
   panel.querySelector('#chat-older').hidden = !older;
   panel.querySelector('#chat-send').disabled = !send;
@@ -202,14 +218,28 @@ export async function send_message(content) {
   }
 }
 
-export async function submit_action(job, route, id, accept) {
+export async function submit_action(job, route, id, action, mode = '', feedback = '') {
   const chat = current;
   const { signal } = chat.controller;
   if (!validId(job) || !['approvals', 'plan-approvals', 'cancel'].includes(route) || (route !== 'cancel' && !validId(id))) {
     queueMicrotask(() => { if (!signal.aborted) notify('unavailable'); });
     return;
   }
-  const body = route === 'plan-approvals' ? { mode: accept ? 'ask' : 'reject' } : { decision: accept ? 'approve' : 'reject' };
+  const note = typeof feedback === 'string' ? feedback.trim() : '';
+  let body;
+  if (route === 'plan-approvals') {
+    if (action === true || action === 'approve') {
+      const chosen = typeof mode === 'string' && mode.trim() ? mode.trim() : 'ask';
+      body = { action: 'approve', mode: chosen, ...(note ? { feedback: note } : {}) };
+    } else if (action === 'revise' || action === 'end_discussion' || action === 'reject') {
+      body = { action, ...(note ? { feedback: note } : {}) };
+    } else {
+      body = { action: 'reject', mode: 'reject', ...(note ? { feedback: note } : {}) };
+    }
+  } else if (route === 'approvals') {
+    const decision = action === true || action === 'approve' ? 'approve' : 'reject';
+    body = decision === 'reject' && note ? { decision, feedback: note } : { decision };
+  }
   try {
     const response = await request(`jobs/${job}/${route}${id ? `/${id}` : ''}`, {
       method: 'POST', headers: { 'content-type': 'application/json' },

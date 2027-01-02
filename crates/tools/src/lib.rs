@@ -27,6 +27,7 @@ pub mod mcp_config;
 pub mod mcp_proxy;
 pub mod memory;
 mod patch_preflight;
+pub mod plan_mode;
 pub mod repository;
 pub mod request_input;
 pub mod review;

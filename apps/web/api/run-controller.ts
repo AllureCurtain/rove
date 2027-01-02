@@ -1,6 +1,11 @@
 
-import type { ApprovalRuleChoice } from "../lib/rove-types";
-import type { CreateJobRequest, JobStateResponse, PlanStepComment } from "../lib/rove-types";
+import type {
+  ApprovalRuleChoice,
+  CreateJobRequest,
+  JobStateResponse,
+  PlanApprovalAction,
+  PlanStepComment,
+} from "../lib/rove-types";
 import {
   cancelJob,
   createJob,
@@ -41,9 +46,9 @@ export function isTerminalStatus(status: string): boolean {
 }
 
 /**
- * The reviewer feedback a reject carries back to the gate — free text on the
- * plan plus per-step comments keyed by the drafted step id. The server drops
- * both on an approve, so callers only build one on the reject path.
+ * Reviewer feedback carried back to a plan gate — free text on the plan plus
+ * per-step comments keyed by the drafted step id. Preserved across approve,
+ * revise, end_discussion, and reject decisions.
  */
 export interface PlanReviewSubmission {
   feedback?: string;
@@ -70,7 +75,7 @@ export interface RunController {
   attach(jobId: string, expectedRunId?: string | null): Promise<JobStateResponse>;
   cancel(jobId: string): Promise<boolean>;
   approve(jobId: string, callId: string, decision: "approve" | "reject", expectedRunId?: string, rule?: ApprovalRuleChoice, feedback?: string): Promise<void>;
-  approvePlan(jobId: string, approvalId: string, mode: string, expectedRunId?: string, review?: PlanReviewSubmission): Promise<boolean>;
+  approvePlan(jobId: string, approvalId: string, mode: string, expectedRunId?: string, review?: PlanReviewSubmission, action?: PlanApprovalAction): Promise<boolean>;
   answer(jobId: string, inputId: string, answer: string): Promise<void>;
   /** Stop one delegated child under a parent `task` call id. */
   stopSubagent(jobId: string, callId: string): Promise<void>;
@@ -344,7 +349,7 @@ export function createRunController(
       }
     },
 
-    async approvePlan(jobId, approvalId, mode, expectedRunId, review) {
+    async approvePlan(jobId, approvalId, mode, expectedRunId, review, action) {
       const expectedGeneration = generation;
       assertCurrent(expectedGeneration);
       if (!binding || binding.jobId !== jobId || !binding.runId ||
@@ -355,7 +360,11 @@ export function createRunController(
       if (approvalRequests.has(key)) return false;
       approvalRequests.add(key);
       try {
-        const jobState = await approvalDeadline(submitPlanApproval(jobId, approvalId, mode, review));
+        const jobState = await approvalDeadline(
+          action !== undefined
+            ? submitPlanApproval(jobId, approvalId, mode, review, action)
+            : submitPlanApproval(jobId, approvalId, mode, review),
+        );
         assertCurrent(expectedGeneration);
         // An older snapshot cannot authorize a change to future turns.
         return syncSnapshot(jobState) && jobState.status !== "cancelled" &&

@@ -15,7 +15,7 @@ use rove_foundation::execution::ExecutionPolicy;
 use rove_foundation::root::Workspace;
 use rove_foundation::runtime_identity::RunModelSnapshot;
 use rove_foundation::types::{
-    ApprovalDecision, ApprovalPolicy, ToolApprovalProvider, UserInputProvider,
+    ApprovalDecision, ApprovalPolicy, PlanApprovalProvider, ToolApprovalProvider, UserInputProvider,
 };
 use rove_models::ModelClient;
 use rove_review::ReviewSubmissionStore;
@@ -39,6 +39,7 @@ pub struct EngineOptions<'a> {
     pub approval_policy: ApprovalPolicy,
     pub input_provider: Option<Arc<dyn UserInputProvider>>,
     pub approval_provider: Option<Arc<dyn ToolApprovalProvider>>,
+    pub plan_approval_provider: Option<Arc<dyn PlanApprovalProvider>>,
     pub environment: Option<Arc<dyn ExecutionEnvironment>>,
     pub run_model_snapshot: Option<RunModelSnapshot>,
 }
@@ -185,6 +186,9 @@ pub fn build_engine_with_registry(
         };
         engine = engine.with_approval_provider(provider);
     }
+    if let Some(plan_approval_provider) = options.plan_approval_provider {
+        engine = engine.with_plan_approval_provider(plan_approval_provider);
+    }
 
     Ok(engine)
 }
@@ -328,6 +332,7 @@ mod tests {
                 approval_policy: ApprovalPolicy::Never,
                 input_provider: None,
                 approval_provider: None,
+                plan_approval_provider: None,
                 environment: None,
                 run_model_snapshot: None,
             },
@@ -363,6 +368,7 @@ mod tests {
                 approval_policy: ApprovalPolicy::Never,
                 input_provider: None,
                 approval_provider: None,
+                plan_approval_provider: None,
                 environment: None,
                 run_model_snapshot: None,
             },

@@ -63,6 +63,10 @@ fn checked_id(id: &str) -> ApiResult<&str> {
     }
 }
 
+fn trimmed_feedback(feedback: Option<&str>) -> Option<&str> {
+    feedback.map(str::trim).filter(|text| !text.is_empty())
+}
+
 async fn request(builder: RequestBuilder) -> ApiResult<Response> {
     let response = builder.send().await.map_err(|_| DISCONNECTED)?;
     match response.status() {
@@ -361,26 +365,69 @@ impl Api {
         Ok(message)
     }
 
-    pub(super) async fn decide(
+    pub(super) async fn cancel(&self, job: &str) -> ApiResult<()> {
+        let job = checked_id(job)?;
+        let builder = self.client.post(self.url(&format!("jobs/{job}/cancel")));
+        request(builder.timeout(TIMEOUT)).await?;
+        Ok(())
+    }
+
+    pub(super) async fn decide_tool(
         &self,
         job: &str,
-        route: &str,
         id: &str,
         accept: bool,
+        feedback: Option<&str>,
     ) -> ApiResult<()> {
         let job = checked_id(job)?;
-        let builder = match route {
-            "cancel" if id.is_empty() => self.client.post(self.url(&format!("jobs/{job}/cancel"))),
-            "approvals" => self
-                .client
-                .post(self.url(&format!("jobs/{job}/approvals/{}", checked_id(id)?)))
-                .json(&json!({"decision": if accept { "approve" } else { "reject" }})),
-            "plan-approvals" => self
-                .client
-                .post(self.url(&format!("jobs/{job}/plan-approvals/{}", checked_id(id)?)))
-                .json(&json!({"mode": if accept { "ask" } else { "reject" }})),
-            _ => return Err(INVALID),
+        let id = checked_id(id)?;
+        let body = if accept {
+            json!({"decision": "approve"})
+        } else if let Some(feedback) = trimmed_feedback(feedback) {
+            json!({"decision": "reject", "feedback": feedback})
+        } else {
+            json!({"decision": "reject"})
         };
+        let builder = self
+            .client
+            .post(self.url(&format!("jobs/{job}/approvals/{id}")))
+            .json(&body);
+        request(builder.timeout(TIMEOUT)).await?;
+        Ok(())
+    }
+
+    pub(super) async fn decide_plan(
+        &self,
+        job: &str,
+        id: &str,
+        action: &str,
+        mode: Option<&str>,
+        feedback: Option<&str>,
+    ) -> ApiResult<()> {
+        let job = checked_id(job)?;
+        let id = checked_id(id)?;
+        let mut body = serde_json::Map::new();
+        match action {
+            "approve" => {
+                let mode = mode
+                    .map(str::trim)
+                    .filter(|m| matches!(*m, "ask" | "auto" | "never"))
+                    .ok_or(INVALID)?;
+                body.insert("action".into(), json!("approve"));
+                body.insert("mode".into(), json!(mode));
+            }
+            "revise" | "end_discussion" | "reject" => {
+                body.insert("action".into(), json!(action));
+            }
+            _ => return Err(INVALID),
+        }
+        if let Some(feedback) = trimmed_feedback(feedback) {
+            body.insert("feedback".into(), json!(feedback));
+        }
+        let builder = self
+            .client
+            .post(self.url(&format!("jobs/{job}/plan-approvals/{id}")))
+            .json(&serde_json::Value::Object(body));
         request(builder.timeout(TIMEOUT)).await?;
         Ok(())
     }

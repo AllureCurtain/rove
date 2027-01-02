@@ -786,6 +786,117 @@ describe("workbenchReducer", () => {
     expect(cleared.pendingPlanApproval).toBeNull();
   });
 
+  it("projects 3-action plan gates, plan_mode_updated, and non-reject resolutions without error states", () => {
+    const draft = {
+      goal: "refactor module",
+      current_step: 0,
+      steps: [{ id: "1", title: "Read module", done: false }],
+    };
+    const entered = workbenchReducer(createWorkbenchState(), {
+      type: "stream_event",
+      seq: 1,
+      event: {
+        type: "plan_mode_updated",
+        state: {
+          active: true,
+          submitted: false,
+          draft,
+          approved_plan: null,
+          approved_policy: null,
+          previous_approval_policy: "ask",
+          pending_approval_id: null,
+          plan_identity: null,
+          approval_feedback: null,
+        },
+      },
+    });
+    expect(entered.planSession?.active).toBe(true);
+    expect(entered.plan).toEqual(draft);
+    expect(entered.error).toBeNull();
+
+    const gated = workbenchReducer(entered, {
+      type: "stream_event",
+      seq: 2,
+      event: {
+        type: "plan_approval_needed",
+        plan_id: "plan-1",
+        plan_revision_id: "rev-1",
+        revision: 1,
+        approval_id: "approval-3action",
+        plan: draft,
+        offered_modes: ["ask", "auto", "never"],
+        actions: ["approve", "revise", "end_discussion"],
+      },
+    });
+    expect(gated.pendingPlanApproval).toEqual({
+      approvalId: "approval-3action",
+      plan: draft,
+      offeredModes: ["ask", "auto", "never"],
+      actions: ["approve", "revise", "end_discussion"],
+    });
+
+    const revised = workbenchReducer(gated, {
+      type: "stream_event",
+      seq: 3,
+      event: {
+        type: "plan_approval_resolved",
+        approval_id: "approval-3action",
+        action: "revise",
+        approved_policy: null,
+        feedback: { feedback: "add rollback step", step_comments: [] },
+      },
+    });
+    expect(revised.pendingPlanApproval).toBeNull();
+    expect(revised.error).toBeNull();
+    expect(revised.trace[0]?.detail).toContain("revision requested");
+    expect(revised.trace[0]?.detail).not.toContain("rejected");
+
+    const ended = workbenchReducer(gated, {
+      type: "stream_event",
+      seq: 4,
+      event: {
+        type: "plan_approval_resolved",
+        approval_id: "approval-3action",
+        action: "end_discussion",
+        approved_policy: null,
+        feedback: null,
+      },
+    });
+    expect(ended.pendingPlanApproval).toBeNull();
+    expect(ended.error).toBeNull();
+    expect(ended.trace[0]?.detail).toBe("discussion ended");
+
+    const snapshotRestored = workbenchReducer(createWorkbenchState(), {
+      type: "job_state_synced",
+      state: {
+        job_id: "job-1",
+        run_id: "run-1",
+        status: "running",
+        event_count: 2,
+        events: [],
+        pending_approvals: [],
+        pending_inputs: [],
+        pending_plan_approvals: [
+          {
+            approval_id: "approval-3action",
+            plan: draft,
+            offered_modes: ["ask", "auto"],
+            actions: ["approve", "revise", "end_discussion"],
+          },
+        ],
+      },
+    });
+    expect(snapshotRestored.pendingPlanApproval?.actions).toEqual([
+      "approve",
+      "revise",
+      "end_discussion",
+    ]);
+
+    const prepared = workbenchReducer(entered, { type: "prepare_turn" });
+    expect(prepared.planSession).toBeNull();
+    expect(workbenchReducer(entered, { type: "reset" }).planSession).toBeNull();
+  });
+
   it("clears resumed source identity on reset and fresh jobs", () => {
     const resumed = workbenchReducer(createWorkbenchState(), {
       type: "job_created",

@@ -161,7 +161,8 @@ pub async fn run(runtime: CliRuntime, initial_prompt: Option<String>) -> anyhow:
                 if input.is_empty() {
                     continue;
                 }
-                if input.starts_with('/') {
+                let is_plan_slash = input.split_whitespace().next() == Some("/plan");
+                if input.starts_with('/') && !is_plan_slash {
                     if handle_slash_command(input, &runtime, &mut state, &mut editor, &history_path)
                         .await?
                     {

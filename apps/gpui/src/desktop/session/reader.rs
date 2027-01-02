@@ -88,6 +88,7 @@ pub(super) struct Reader {
     id: String,
     this: WeakEntity<Session>,
     previous_input: Option<String>,
+    previous_gate: Option<String>,
     attempts: u32,
     waiting: usize,
     product: Option<Events>,
@@ -102,6 +103,7 @@ impl Reader {
         id: String,
         this: WeakEntity<Session>,
         previous_input: Option<String>,
+        previous_gate: Option<String>,
     ) -> Self {
         Self {
             api,
@@ -109,6 +111,7 @@ impl Reader {
             id,
             this,
             previous_input,
+            previous_gate,
             attempts: 0,
             waiting: 0,
             product: None,
@@ -190,6 +193,12 @@ impl Reader {
                     view.answer
                         .update(cx, |input, cx| input.set_value("", window, cx));
                     self.previous_input = input;
+                }
+                let gate = view.chat.gate.as_ref().map(|g| g.id.clone());
+                if self.previous_gate != gate {
+                    view.feedback
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    self.previous_gate = gate;
                 }
                 view.sync(window, cx);
                 if live.is_some() {

@@ -72,6 +72,18 @@ impl<'a> Executor<'a> {
             });
         }
 
+        if let Some(plan_mode) = ctx.extension::<crate::plan_mode::PlanModeRuntime>()
+            && plan_mode.is_active()
+            && !crate::plan_mode::is_tool_allowed_in_plan_mode(&schema)
+        {
+            return Err(ToolError::PermissionDenied {
+                reason: format!(
+                    "plan mode forbids mutating or disallowed tool '{}'; use read-only research tools or hosted planning tools until the plan is approved",
+                    schema.name
+                ),
+            });
+        }
+
         // Permission denial must precede hook side effects.
         check_tool_allowed(&schema, services.approval_policy)?;
         self.hooks.run_pre_tool(ctx, name, &args).await?;
@@ -670,5 +682,178 @@ mod tests {
             extract_verification_exit_code(&serde_json::json!({"command": "echo hi"}), &content),
             None
         );
+    }
+
+    struct CountingPreHook {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl crate::hooks::PreToolHook for CountingPreHook {
+        async fn before_tool(
+            &self,
+            _ctx: &ToolContext<'_>,
+            _name: &str,
+            _args: &serde_json::Value,
+        ) -> Result<(), rove_core::ToolError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    struct StubWriteFileTool;
+
+    #[async_trait]
+    impl Tool for StubWriteFileTool {
+        fn schema(&self) -> ToolDescriptor {
+            ToolDescriptor {
+                name: "write_file".to_string(),
+                description: "Write a file".to_string(),
+                parameters: serde_json::json!({"type": "object"}),
+                destructive: true,
+                parallel_safe: false,
+                interactive: false,
+                capability_id: Some("workspace.fs.write".to_string()),
+                capability: None,
+            }
+        }
+
+        async fn execute(
+            &self,
+            _args: serde_json::Value,
+            _ctx: &ToolContext<'_>,
+        ) -> Result<ToolOutput, rove_core::ToolError> {
+            Ok(ToolOutput::text("wrote file"))
+        }
+    }
+
+    struct StubCreateSubtaskGroupTool;
+
+    #[async_trait]
+    impl Tool for StubCreateSubtaskGroupTool {
+        fn schema(&self) -> ToolDescriptor {
+            ToolDescriptor {
+                name: "create_subtask_group".to_string(),
+                description: "Create subtask group".to_string(),
+                parameters: serde_json::json!({"type": "object"}),
+                destructive: false,
+                parallel_safe: false,
+                interactive: false,
+                capability_id: Some("agent.collaborate.create".to_string()),
+                capability: None,
+            }
+        }
+
+        async fn execute(
+            &self,
+            _args: serde_json::Value,
+            _ctx: &ToolContext<'_>,
+        ) -> Result<ToolOutput, rove_core::ToolError> {
+            Ok(ToolOutput::text("created group"))
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_mode_gate_blocks_mutators_before_hooks_even_under_auto_or_never() {
+        use std::sync::atomic::Ordering;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let workspace = Workspace::detect(tmp.path()).unwrap();
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(ReadFileTool));
+        registry.register(Box::new(StubWriteFileTool));
+        registry.register(Box::new(StubCreateSubtaskGroupTool));
+        registry.register(Box::new(crate::plan_mode::UpdatePlanDraftTool));
+
+        let pre_hook = Arc::new(CountingPreHook {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        struct SharedPreHook(Arc<CountingPreHook>);
+        #[async_trait]
+        impl crate::hooks::PreToolHook for SharedPreHook {
+            async fn before_tool(
+                &self,
+                ctx: &ToolContext<'_>,
+                name: &str,
+                args: &serde_json::Value,
+            ) -> Result<(), rove_core::ToolError> {
+                self.0.before_tool(ctx, name, args).await
+            }
+        }
+        let hooks = crate::hooks::HookRegistry::new()
+            .with_pre_tool(Box::new(SharedPreHook(Arc::clone(&pre_hook))));
+        let executor = Executor::with_hooks(&registry, hooks);
+
+        for policy in [ApprovalPolicy::Auto, ApprovalPolicy::Never] {
+            let plan_mode = Arc::new(crate::plan_mode::PlanModeRuntime::new(None));
+            plan_mode.enter_by_user(policy);
+            let ctx = runtime_tool_context(
+                CallId::new(),
+                &workspace,
+                MemoryPaths::from_workspace(&workspace, 8),
+                policy,
+                None,
+                CancellationToken::new(),
+            )
+            .with_extension(Arc::clone(&plan_mode));
+
+            let read = executor
+                .run(&ctx, "read_file", serde_json::json!({}), CallId::new())
+                .await
+                .unwrap();
+            assert_eq!(read.output, "ordinary source text");
+
+            executor
+                .run(
+                    &ctx,
+                    "update_plan_draft",
+                    serde_json::json!({
+                        "goal": "Safe plan",
+                        "steps": [{"title": "Inspect"}]
+                    }),
+                    CallId::new(),
+                )
+                .await
+                .unwrap();
+
+            let hooks_before_blocked = pre_hook.calls.load(Ordering::SeqCst);
+
+            let write_err = executor
+                .run(&ctx, "write_file", serde_json::json!({}), CallId::new())
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                write_err,
+                rove_core::ToolError::PermissionDenied { .. }
+            ));
+
+            let group_err = executor
+                .run(
+                    &ctx,
+                    "create_subtask_group",
+                    serde_json::json!({}),
+                    CallId::new(),
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                group_err,
+                rove_core::ToolError::PermissionDenied { .. }
+            ));
+            assert_eq!(
+                pre_hook.calls.load(Ordering::SeqCst),
+                hooks_before_blocked,
+                "blocked tools must fail before pre-tool hooks run"
+            );
+
+            if policy == ApprovalPolicy::Auto {
+                plan_mode.resolve_approved(ApprovalPolicy::Auto, None);
+                let after_approval = executor
+                    .run(&ctx, "write_file", serde_json::json!({}), CallId::new())
+                    .await
+                    .unwrap();
+                assert_eq!(after_approval.output, "wrote file");
+            }
+        }
     }
 }

@@ -661,6 +661,7 @@ async fn run_engine_collect_output(
         run_id,
         user_message: message,
         resume_state,
+        start_in_plan_mode: false,
     };
     let mut recorder = RunArtifactRecorder::new(
         session_id,

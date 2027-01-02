@@ -848,6 +848,7 @@ async fn compaction_notes_flush_never_persists_verbatim_deleted_memory() {
         user_message: "continue".to_string(),
         content_blocks: Vec::new(),
         resume_state: Some(state),
+        start_in_plan_mode: false,
     };
     let stream = engine.run(request, None);
     futures::pin_mut!(stream);

@@ -25,7 +25,7 @@ import {
 } from "react";
 
 import { ApprovalCard } from "../chat/Transcript";
-import { PlanApprovalBar } from "../chat/PlanApprovalBar";
+import { PlanApprovalBar, type PlanApprovalDecisionTarget } from "../chat/PlanApprovalBar";
 import { ThinkingRegion } from "../chat/thinking-region";
 import { ToolCard } from "../chat/tool-card";
 import {
@@ -34,7 +34,7 @@ import {
   submitInput,
   submitPlanApproval,
 } from "../lib/rove-client";
-import type { JobStateResponse } from "../lib/rove-types";
+import type { JobStateResponse, PlanApprovalAction } from "../lib/rove-types";
 import {
   createWorkbenchState,
   selectTranscriptTimeline,
@@ -854,8 +854,10 @@ function JobInteractions({
 
   async function decidePlan(
     approvalId: string,
-    mode: "reject" | "ask" | "auto" | "never",
+    mode: PlanApprovalDecisionTarget,
     review?: { feedback?: string; stepComments?: Array<{ step_id: string; comment: string }> },
+    _persist?: boolean,
+    action?: PlanApprovalAction,
   ) {
     if (!jobId || busy) return;
     setBusy(`plan:${approvalId}`);
@@ -871,6 +873,7 @@ function JobInteractions({
               ...(review.stepComments ? { stepComments: review.stepComments } : {}),
             }
           : undefined,
+        action,
       );
       setJob(next);
       onMutated();
@@ -890,10 +893,11 @@ function JobInteractions({
             approvalId: pending.approval_id,
             plan: pending.plan,
             offeredModes: pending.offered_modes,
+            ...(pending.actions?.length ? { actions: pending.actions } : {}),
           }}
           busy={busy === `plan:${pending.approval_id}`}
-          onDecision={(approvalId, mode, review) =>
-            void decidePlan(approvalId, mode, review)
+          onDecision={(approvalId, mode, review, persist, action) =>
+            void decidePlan(approvalId, mode, review, persist, action)
           }
         />
       ))}

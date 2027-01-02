@@ -260,6 +260,8 @@ pub enum StreamEvent {
         r#plan_revision_id: Option<String>,
         #[serde(default, deserialize_with = "present")]
         r#revision: Option<u64>,
+        #[serde(default, deserialize_with = "present")]
+        r#actions: Option<Vec<PlanApprovalAction>>,
         #[serde(deserialize_with = "Deserialize::deserialize")]
         r#approval_id: String,
         #[serde(deserialize_with = "Deserialize::deserialize")]
@@ -269,12 +271,19 @@ pub enum StreamEvent {
     },
     #[serde(rename = "plan_approval_resolved")]
     PlanApprovalResolved {
+        #[serde(default, deserialize_with = "present")]
+        r#action: Option<Option<PlanApprovalAction>>,
         #[serde(deserialize_with = "Deserialize::deserialize")]
         r#approval_id: String,
         #[serde(default, deserialize_with = "present")]
         r#approved_policy: Option<Option<String>>,
         #[serde(default, deserialize_with = "present")]
         r#feedback: Option<Option<PlanApprovalFeedback>>,
+    },
+    #[serde(rename = "plan_mode_updated")]
+    PlanModeUpdated {
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        r#state: PlanSessionState,
     },
     #[serde(rename = "plan_created")]
     PlanCreated {
@@ -915,6 +924,17 @@ pub struct UserInputOption {
     pub r#label: String,
 }
 #[derive(Deserialize)]
+pub enum PlanApprovalAction {
+    #[serde(rename = "approve")]
+    Approve,
+    #[serde(rename = "revise")]
+    Revise,
+    #[serde(rename = "end_discussion")]
+    EndDiscussion,
+    #[serde(rename = "reject")]
+    Reject,
+}
+#[derive(Deserialize)]
 pub struct TaskPlan {
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub r#current_step: u64,
@@ -929,6 +949,27 @@ pub struct PlanApprovalFeedback {
     pub r#feedback: Option<Option<String>>,
     #[serde(default, deserialize_with = "present")]
     pub r#step_comments: Option<Vec<PlanStepComment>>,
+}
+#[derive(Deserialize)]
+pub struct PlanSessionState {
+    #[serde(default, deserialize_with = "present")]
+    pub r#active: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#approval_feedback: Option<Option<PlanApprovalFeedback>>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#approved_plan: Option<Option<TaskPlan>>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#approved_policy: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#draft: Option<Option<TaskPlan>>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#pending_approval_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#plan_identity: Option<Option<PlanIdentity>>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#previous_approval_policy: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#submitted: Option<bool>,
 }
 #[derive(Deserialize)]
 pub struct PlanRevision {
@@ -1183,6 +1224,8 @@ pub struct PendingInputResponse {
 }
 #[derive(Deserialize)]
 pub struct PendingPlanApprovalResponse {
+    #[serde(default, deserialize_with = "present")]
+    pub r#actions: Option<Vec<PlanApprovalAction>>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub r#approval_id: String,
     #[serde(deserialize_with = "Deserialize::deserialize")]
@@ -1746,6 +1789,15 @@ pub struct PlanStepComment {
     pub r#comment: String,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub r#step_id: String,
+}
+#[derive(Deserialize)]
+pub struct PlanIdentity {
+    #[serde(default, deserialize_with = "present")]
+    pub r#plan_id: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#plan_revision_id: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub r#revision: Option<u64>,
 }
 #[derive(Deserialize)]
 pub struct PlanAmbiguity {

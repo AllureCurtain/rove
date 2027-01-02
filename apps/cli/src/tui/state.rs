@@ -340,6 +340,7 @@ pub enum TuiFocus {
 pub enum InteractionModalKind {
     Approval,
     Input,
+    PlanApproval,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -364,11 +365,21 @@ pub enum InteractionModalView {
         name: String,
         args: serde_json::Value,
         reason: String,
+        feedback_mode: bool,
+        feedback_draft: String,
     },
     Input {
         input_id: CallId,
         prompt: String,
         draft: String,
+    },
+    PlanApproval {
+        approval_id: CallId,
+        plan: rove_foundation::types::TaskPlan,
+        offered_modes: Vec<rove_foundation::types::ApprovalPolicy>,
+        actions: Vec<rove_foundation::types::PlanApprovalAction>,
+        feedback_draft: String,
+        editing_feedback: bool,
     },
 }
 
@@ -657,6 +668,7 @@ impl InteractionModalView {
         match self {
             Self::Approval { .. } => InteractionModalKind::Approval,
             Self::Input { .. } => InteractionModalKind::Input,
+            Self::PlanApproval { .. } => InteractionModalKind::PlanApproval,
         }
     }
 
@@ -664,6 +676,7 @@ impl InteractionModalView {
         match self {
             Self::Approval { call_id, .. } => *call_id,
             Self::Input { input_id, .. } => *input_id,
+            Self::PlanApproval { approval_id, .. } => *approval_id,
         }
     }
 
@@ -907,6 +920,8 @@ mod tests {
             name: "write_file".to_string(),
             args: serde_json::json!({"path":"out.txt"}),
             reason: "writes a file".to_string(),
+            feedback_mode: false,
+            feedback_draft: String::new(),
         };
         let input = InteractionModalView::Input {
             input_id,

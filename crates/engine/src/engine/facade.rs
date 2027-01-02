@@ -778,6 +778,7 @@ impl Engine {
             user_message,
             content_blocks: Vec::new(),
             resume_state: None,
+            start_in_plan_mode: false,
         };
 
         self.run(req, trace_writer)
@@ -836,6 +837,7 @@ impl Engine {
         let user_message = req.user_message;
         let content_blocks = req.content_blocks;
         let resume_state = req.resume_state;
+        let start_in_plan_mode = req.start_in_plan_mode;
         let stream_cancel = cancel.clone();
         let has_session_evidence = trace_writer.is_some() && !supervised_trace;
         // Review tools may return source text to the in-process model, but a
@@ -1528,6 +1530,7 @@ impl Engine {
                     subagents: self.subagents.clone(),
                     memory_guard: Some(memory_guard),
                     memory_visibility,
+                    plan_mode: None,
                 };
 
                 let mut runtime: BoxStream<'_, LoopItem> = match execution_policy.strategy {
@@ -1565,6 +1568,7 @@ impl Engine {
                             step: budget_step,
                             resumes_execution,
                             execution_lifecycle,
+                            start_in_plan_mode,
                         },
                         stream_cancel.clone(),
                     ),

@@ -11,6 +11,7 @@ import type {
   ListBenchRunsResponse,
   ListBenchSuitesResponse,
   ListRunsResponse,
+  PlanApprovalAction,
   PlanStepComment,
   ProviderModelsRequest,
   ProviderModelsResponse,
@@ -176,20 +177,54 @@ export async function submitApproval(
   return parseJson<JobStateResponse>(response);
 }
 
+export interface PlanApprovalSubmissionPayload {
+  action?: PlanApprovalAction;
+  mode?: string;
+  feedback?: string;
+  step_comments?: PlanStepComment[];
+}
+
 /**
- * Resolve a pending plan-approval gate. `mode` is either `"reject"` or one of
- * the advertised `offered_modes` (`"ask"` / `"auto"`); the server refuses any
- * mode it did not advertise. A 404 `plan_approval_not_found` means the gate
- * already resolved elsewhere. `feedback`/`stepComments` are only sent on a
- * reject — the server records them on the resolved event and ignores them on
- * an approve.
+ * Resolve a pending plan-approval gate. Supports both the 3-action Plan Mode
+ * gate (`approve`, `revise`, `end_discussion`) and legacy gates (`approve`,
+ * `reject`). Feedback and per-step comments are preserved across all decisions.
+ * A 404 `plan_approval_not_found` means the gate already resolved elsewhere.
  */
 export async function submitPlanApproval(
   jobId: string,
   approvalId: string,
-  mode: string,
+  modeOrPayload: string | PlanApprovalSubmissionPayload | undefined,
   review?: { feedback?: string; stepComments?: PlanStepComment[] },
+  action?: PlanApprovalAction,
 ): Promise<JobStateResponse> {
+  const payloadObj =
+    typeof modeOrPayload === "object" && modeOrPayload !== null
+      ? modeOrPayload
+      : undefined;
+  const rawMode = payloadObj
+    ? payloadObj.mode
+    : typeof modeOrPayload === "string"
+      ? modeOrPayload
+      : undefined;
+  const resolvedAction: PlanApprovalAction =
+    payloadObj?.action ??
+    action ??
+    (rawMode === "reject" || rawMode === "revise" || rawMode === "end_discussion"
+      ? rawMode
+      : "approve");
+  const trimmedFeedback = (payloadObj ? payloadObj.feedback : review?.feedback)?.trim();
+  const stepComments = payloadObj ? payloadObj.step_comments : review?.stepComments;
+  const body: PlanApprovalSubmissionPayload = {
+    action: resolvedAction,
+    ...(resolvedAction === "approve" && rawMode
+      ? { mode: rawMode }
+      : resolvedAction === "reject"
+        ? { mode: "reject" }
+        : {}),
+    ...(trimmedFeedback ? { feedback: trimmedFeedback } : {}),
+    ...(stepComments?.length ? { step_comments: stepComments } : {}),
+  };
+
   const response = await apiFetch(
     apiUrl(
       `/jobs/${encodeURIComponent(jobId)}/plan-approvals/${encodeURIComponent(approvalId)}`,
@@ -199,13 +234,7 @@ export async function submitPlanApproval(
       headers: {
         "content-type": "application/json",
       },
-      body: JSON.stringify({
-        mode,
-        ...(review?.feedback ? { feedback: review.feedback } : {}),
-        ...(review?.stepComments?.length
-          ? { step_comments: review.stepComments }
-          : {}),
-      }),
+      body: JSON.stringify(body),
     },
   );
   return parseJson<JobStateResponse>(response);

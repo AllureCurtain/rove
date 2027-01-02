@@ -392,6 +392,7 @@ async fn fake_engine_dispatches_linked_memory_without_network_and_trace_less_run
             user_message: "Propose a source-linked memory".into(),
             content_blocks: Vec::new(),
             resume_state: None,
+            start_in_plan_mode: false,
         };
         let events = engine
             .run(request, durable.then_some(fixture.run.trace_writer))
@@ -574,6 +575,7 @@ async fn actual_engine_binds_only_its_durable_current_session_and_keeps_fake_exe
         user_message: "Find previous evidence".into(),
         content_blocks: Vec::new(),
         resume_state: None,
+        start_in_plan_mode: false,
     };
     let events = engine
         .run(request, Some(fixture.run.trace_writer))
@@ -620,6 +622,7 @@ async fn actual_engine_without_a_trace_cannot_search_an_ambient_session() {
         user_message: "Find evidence".into(),
         content_blocks: Vec::new(),
         resume_state: None,
+        start_in_plan_mode: false,
     };
     let events = engine.run(request, None).collect::<Vec<_>>().await;
     assert!(events.iter().any(|event| matches!(event,StreamEvent::ToolCallFailed{error,..} if error.error_code()=="permission_denied")),"{events:?}");
@@ -669,6 +672,7 @@ async fn inline_delegates_do_not_inherit_the_parents_session_evidence_authority(
         user_message: "Delegate a check".into(),
         content_blocks: Vec::new(),
         resume_state: None,
+        start_in_plan_mode: false,
     };
     let events = engine
         .run(request, Some(fixture.run.trace_writer))
@@ -749,6 +753,7 @@ async fn inline_delegate_cannot_attach_the_parents_evidence_to_a_memory() {
         user_message: "Delegate a memory check".into(),
         content_blocks: Vec::new(),
         resume_state: None,
+        start_in_plan_mode: false,
     };
     let events = engine
         .run(request, Some(fixture.run.trace_writer))

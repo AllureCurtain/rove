@@ -22,6 +22,7 @@ pub(crate) async fn prepare_followup_job_launch(
         workspace: None,
         provider: None,
         product_session_id: Some(product_session_id.clone()),
+        start_in_plan_mode: false,
     };
     let approval_policy = match resolve_product_job_approval_policy(state, product_session_id).await
     {

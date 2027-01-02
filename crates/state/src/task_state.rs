@@ -34,6 +34,8 @@ pub struct RunRequest {
     /// byte-for-byte what it was.
     pub content_blocks: Vec<rove_models::ContentBlock>,
     pub resume_state: Option<TaskState>,
+    /// Whether this run should begin in shared-loop Plan Mode before Turn 1.
+    pub start_in_plan_mode: bool,
 }
 
 /// Persisted task snapshot used for resume.

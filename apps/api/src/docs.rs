@@ -212,7 +212,9 @@ pub const DEBUG_TAG: &str = "Debug";
             super::debug::RecallTestResponse,
             super::RunSummaryResponse,
             super::SubmitApprovalRequest,
-            super::SubmitInputRequest
+            super::SubmitInputRequest,
+            rove_foundation::types::PlanApprovalAction,
+            rove_foundation::execution::PlanSessionState
         )
     ),
     tags(

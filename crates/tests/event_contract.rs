@@ -281,8 +281,8 @@ fn canonical_event_registry_covers_the_wire_names_with_bounded_versions() {
 
     // The transcript `event_contract` negotiation is only meaningful while kinds
     // newer than the oldest contract exist. `provider_retry` introduced version
-    // 2, `thinking_delta` version 3, and `subagent_event` version 4, so the
-    // registry must name exactly those.
+    // 2, `thinking_delta` version 3, `subagent_event` version 4, and
+    // `plan_mode_updated` version 5, so the registry must name exactly those.
     let newer: Vec<&str> = kinds
         .iter()
         .filter(|(_, version)| *version > 1)
@@ -290,8 +290,13 @@ fn canonical_event_registry_covers_the_wire_names_with_bounded_versions() {
         .collect();
     assert_eq!(
         newer,
-        vec!["thinking_delta", "provider_retry", "subagent_event"],
-        "thinking_delta introduced v3, provider_retry v2, and subagent_event v4"
+        vec![
+            "thinking_delta",
+            "provider_retry",
+            "plan_mode_updated",
+            "subagent_event",
+        ],
+        "thinking_delta introduced v3, provider_retry v2, subagent_event v4, and plan_mode_updated v5"
     );
 }
 
@@ -423,4 +428,73 @@ fn command_hook_attribution_is_additive_and_round_trips() {
         serde_json::to_value(event.redacted_for_review_persistence()).unwrap()["hook"],
         encoded["hook"]
     );
+}
+
+#[test]
+fn plan_mode_events_and_approval_actions_are_additive() {
+    use rove_foundation::events::StreamEvent;
+    use rove_foundation::execution::{PlanIdentity, PlanSessionState};
+    use rove_foundation::types::{ApprovalPolicy, PlanApprovalAction, PlanStep, TaskPlan};
+
+    let approval_id = rove_core::CallId::new();
+    let legacy_needed = serde_json::json!({
+        "type": "plan_approval_needed",
+        "approval_id": approval_id,
+        "plan": {"goal": "g", "steps": [], "current_step": 0},
+        "plan_id": "",
+        "plan_revision_id": "",
+        "revision": 0,
+        "offered_modes": ["ask"]
+    });
+    let mut needed: StreamEvent = serde_json::from_value(legacy_needed.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&needed).unwrap(), legacy_needed);
+    if let StreamEvent::PlanApprovalNeeded { actions, .. } = &mut needed {
+        *actions = PlanApprovalAction::shared_plan_actions();
+    }
+    let encoded_needed = serde_json::to_value(&needed).unwrap();
+    assert_eq!(
+        encoded_needed["actions"],
+        serde_json::json!(["approve", "revise", "end_discussion"])
+    );
+
+    let legacy_resolved = serde_json::json!({
+        "type": "plan_approval_resolved",
+        "approval_id": approval_id,
+        "approved_policy": "auto"
+    });
+    let mut resolved: StreamEvent = serde_json::from_value(legacy_resolved.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&resolved).unwrap(), legacy_resolved);
+    if let StreamEvent::PlanApprovalResolved { action, .. } = &mut resolved {
+        *action = Some(PlanApprovalAction::Approve);
+    }
+    assert_eq!(
+        serde_json::to_value(&resolved).unwrap()["action"],
+        "approve"
+    );
+
+    let mode = StreamEvent::PlanModeUpdated {
+        state: Box::new(PlanSessionState {
+            active: true,
+            submitted: true,
+            pending_approval_id: Some(approval_id),
+            previous_approval_policy: Some(ApprovalPolicy::Ask),
+            approved_policy: None,
+            plan_identity: Some(PlanIdentity::fresh()),
+            draft: Some(TaskPlan {
+                goal: "draft".to_string(),
+                steps: vec![PlanStep {
+                    id: "1".to_string(),
+                    title: "step".to_string(),
+                    done: false,
+                }],
+                current_step: 0,
+            }),
+            approved_plan: None,
+            approval_feedback: None,
+        }),
+    };
+    let wire = serde_json::to_value(&mode).unwrap();
+    assert_eq!(wire["type"], "plan_mode_updated");
+    let decoded: StreamEvent = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), wire);
 }

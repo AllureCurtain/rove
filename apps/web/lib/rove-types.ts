@@ -29,7 +29,11 @@ export type TaskPlan = Schema<"TaskPlan">;
 
 export type PlanStepComment = Schema<"PlanStepComment">;
 
+export type PlanApprovalAction = Schema<"PlanApprovalAction">;
+
 export type PlanApprovalFeedback = Schema<"PlanApprovalFeedback">;
+
+export type PlanSessionState = Schema<"PlanSessionState">;
 
 export type StepRecordStatus = Schema<"StepRecordStatus">;
 
@@ -556,6 +560,7 @@ export const STREAM_EVENT_NAMES = [
   "input_needed",
   "plan_approval_needed",
   "plan_approval_resolved",
+  "plan_mode_updated",
   "plan_created",
   "plan_step_started",
   "step_result",
@@ -590,7 +595,8 @@ export type StreamEventName = (typeof STREAM_EVENT_NAMES)[number];
  * The version is the newest `STREAM_EVENT_KINDS` entry version in
  * `crates/foundation/src/events.rs` that this bundle understands: version 1 is
  * every kind before `provider_retry`, version 2 is `provider_retry`, version 3
- * is `thinking_delta`, and version 4 is `subagent_event`. The transcript request declares it as
+ * is `thinking_delta`, version 4 is `subagent_event`, and version 5 is
+ * `plan_mode_updated`. The transcript request declares it as
  * `event_contract`, so a newer server withholds the rows this bundle cannot
  * decode and reports their durable positions instead of failing the restore.
  * Adding a kind here means adding its version there and bumping this constant
@@ -598,7 +604,7 @@ export type StreamEventName = (typeof STREAM_EVENT_NAMES)[number];
  * agreement.
  */
 
-export const STREAM_EVENT_CONTRACT_VERSION = 4;
+export const STREAM_EVENT_CONTRACT_VERSION = 5;
 
 /**
  * Product directory event kinds served by `GET /product/events`.

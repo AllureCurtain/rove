@@ -261,6 +261,7 @@ pub(crate) struct JobRecord {
     workspace: Workspace,
     config: AppConfig,
     message: String,
+    pub(crate) start_in_plan_mode: bool,
     /// The image content blocks the run's user message projects. Empty for
     /// every run whose message references no image, and never re-read on
     /// resume: a resumed run replays the blocks its trace already carries.

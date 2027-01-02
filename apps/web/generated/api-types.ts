@@ -3016,6 +3016,8 @@ export interface components {
             product_session_id?: null | components["schemas"]["ProductSessionId"];
             provider?: null | components["schemas"]["ProviderProfileRequest"];
             resume?: string | null;
+            /** @description Whether this run should enter shared-loop Plan Mode before Turn 1. */
+            start_in_plan_mode?: boolean;
             workspace?: null | components["schemas"]["CreateJobWorkspace"];
         };
         CreateJobResponse: {
@@ -4197,6 +4199,8 @@ export interface components {
         };
         /** @description A pending plan gate projected to the interface. */
         PendingPlanApprovalResponse: {
+            /** @description Actions accepted by this plan gate (`approve`, `revise`, `end_discussion`, or legacy `reject`). */
+            actions?: components["schemas"]["PlanApprovalAction"][];
             /**
              * Format: ulid
              * @description Pending-approval id the `/jobs/{job_id}/plan-approvals/{approval_id}`
@@ -4220,6 +4224,11 @@ export interface components {
          * @enum {string}
          */
         PlanAmbiguityKind: "remaining_work_may_be_unnecessary" | "plan_assumption_may_be_invalid" | "recoverable_alternative_may_exist" | "goal_may_be_partially_satisfied" | "remaining_dependencies_may_need_reordering";
+        /**
+         * @description Explicit action accepted by a plan-approval gate.
+         * @enum {string}
+         */
+        PlanApprovalAction: "approve" | "revise" | "end_discussion" | "reject";
         /**
          * @description Reviewer feedback carried on a rejected plan gate.
          *
@@ -4295,6 +4304,30 @@ export interface components {
             safe_reason_codes?: string[];
             superseded_remaining_step_ids?: string[];
             trigger_step_record_id?: string | null;
+        };
+        /** @description Persistent runtime state for shared-loop Plan Mode. */
+        PlanSessionState: {
+            /** @default false */
+            active: boolean;
+            /** @default null */
+            approval_feedback: null | components["schemas"]["PlanApprovalFeedback"];
+            /** @default null */
+            approved_plan: null | components["schemas"]["TaskPlan"];
+            /** @default null */
+            approved_policy: string | null;
+            /** @default null */
+            draft: null | components["schemas"]["TaskPlan"];
+            /**
+             * Format: ulid
+             * @default null
+             */
+            pending_approval_id: string | null;
+            /** @default null */
+            plan_identity: null | components["schemas"]["PlanIdentity"];
+            /** @default null */
+            previous_approval_policy: string | null;
+            /** @default false */
+            submitted: boolean;
         };
         PlanStep: {
             done: boolean;
@@ -6997,6 +7030,7 @@ export interface components {
             /** @enum {string} */
             type: "input_needed";
         } | (components["schemas"]["PlanIdentity"] & {
+            actions?: components["schemas"]["PlanApprovalAction"][];
             /** Format: ulid */
             approval_id: string;
             offered_modes: string[];
@@ -7005,6 +7039,7 @@ export interface components {
             /** @enum {string} */
             type: "plan_approval_needed";
         }) | {
+            action?: null | components["schemas"]["PlanApprovalAction"];
             /** Format: ulid */
             approval_id: string;
             /** @description The approval mode the run continues under, or `null` on reject. */
@@ -7012,6 +7047,10 @@ export interface components {
             feedback?: null | components["schemas"]["PlanApprovalFeedback"];
             /** @enum {string} */
             type: "plan_approval_resolved";
+        } | {
+            state: components["schemas"]["PlanSessionState"];
+            /** @enum {string} */
+            type: "plan_mode_updated";
         } | (components["schemas"]["PlanIdentity"] & {
             plan: components["schemas"]["TaskPlan"];
             plan_revision?: null | components["schemas"]["PlanRevision"];
@@ -7153,24 +7192,21 @@ export interface components {
         };
         /** @description Decision submitted to a pending plan gate. */
         SubmitPlanApprovalRequest: {
+            action?: null | components["schemas"]["PlanApprovalAction"];
             /**
-             * @description Optional free-text review on the plan as a whole. Only meaningful on
-             *     `mode: "reject"` — the server carries it onto the resolved event so the
-             *     rejection's review is recorded on the trace instead of dropped. Ignored
-             *     on an approve, where the mode itself is the whole answer.
+             * @description Optional free-text review on the plan as a whole. Preserved across
+             *     approve, revise, end_discussion, and reject decisions.
              */
             feedback?: string | null;
             /**
-             * @description `"reject"` refuses the plan outright. Any of the offered modes
-             *     (`"ask"`, `"auto"`) approves it and sets the run's approval policy for
-             *     the plan's steps — the approve-mode split.
+             * @description Approval mode (`ask`, `auto`, `never`) when approving, or a legacy
+             *     action alias (`reject`, `revise`, `end_discussion`) when `action` is omitted.
              * @example auto
              */
-            mode: string;
+            mode?: string | null;
             /**
-             * @description Optional per-step notes keyed by the drafted step's `id`. Rides the
-             *     same reject-only channel as `feedback`; each entry lands verbatim on
-             *     the resolved event.
+             * @description Optional per-step notes keyed by the drafted step's `id`. Preserved
+             *     across approve, revise, end_discussion, and reject decisions.
              */
             step_comments?: components["schemas"]["PlanStepComment"][] | null;
         };

@@ -24,6 +24,9 @@ use rove_tools::mcp_proxy::{
 use rove_tools::memory::{
     ReadMemoryTopicTool, SaveMemoryTool, SearchMemoryTool, UpdateMemoryIndexTool,
 };
+use rove_tools::plan_mode::{
+    EnterPlanModeTool, SubmitPlanTool, UpdatePlanDraftTool, UpdatePlanTodosTool,
+};
 use rove_tools::repository::RepositoryMapTool;
 use rove_tools::request_input::RequestInputTool;
 use rove_tools::search::SearchCodeTool;
@@ -91,6 +94,10 @@ fn tool_registry_with_policies(
     registry.register(Box::new(SessionReadTool));
     registry.register(Box::new(SaveMemoryTool::new()));
     registry.register(Box::new(UpdateMemoryIndexTool::new()));
+    registry.register(Box::new(EnterPlanModeTool));
+    registry.register(Box::new(UpdatePlanDraftTool));
+    registry.register(Box::new(UpdatePlanTodosTool));
+    registry.register(Box::new(SubmitPlanTool));
     registry.register(Box::new(RequestInputTool));
     registry.register(Box::new(DelegateTool::new()));
     registry.register(Box::new(CreateSubtaskGroupTool::new()));
@@ -355,5 +362,50 @@ mod tests {
 
         assert!(registry.has("read_file"));
         assert!(registry.has("run_shell"));
+    }
+
+    #[test]
+    fn normal_registry_exposes_planning_tools_and_review_registry_excludes_them() {
+        use std::sync::Arc;
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let workspace = Workspace::detect(temp.path()).unwrap();
+        let normal = super::tool_registry(&workspace);
+
+        for (name, capability) in [
+            ("enter_plan_mode", "planning.mode"),
+            ("update_plan_draft", "planning.draft"),
+            ("update_plan_todos", "planning.todos"),
+            ("submit_plan", "planning.submit"),
+        ] {
+            let descriptor = normal
+                .descriptor(name)
+                .unwrap_or_else(|err| panic!("missing {name} in normal registry: {err}"));
+            assert_eq!(descriptor.capability_id.as_deref(), Some(capability));
+        }
+
+        let snapshot = Arc::new(rove_review::ReviewTargetSnapshot {
+            schema_version: rove_review::REVIEW_RESULT_SCHEMA_VERSION,
+            spec: rove_review::ReviewTargetSpec::uncommitted(),
+            workspace_kind: rove_foundation::root::WorkspaceKind::Folder,
+            workspace_digest: "digest".to_string(),
+            resolved_base: None,
+            captured_at: "2027-01-01T00:00:00Z".to_string(),
+            entries: Vec::new(),
+            entries_truncated: 0,
+            digest: "target-digest".to_string(),
+        });
+        let (review, _) = super::review_tool_registry(snapshot, "rev-1");
+        for name in [
+            "enter_plan_mode",
+            "update_plan_draft",
+            "update_plan_todos",
+            "submit_plan",
+        ] {
+            assert!(
+                !review.has(name),
+                "review registry must exclude planning tool {name}"
+            );
+        }
     }
 }

@@ -198,6 +198,7 @@ async fn resume_rebuilds_model_context_from_the_trace_history_stream_alone() {
         user_message: "follow up".to_string(),
         content_blocks: Vec::new(),
         resume_state: Some(resume_state),
+        start_in_plan_mode: false,
     };
     let stream = resume_engine.run(request, None);
     futures::pin_mut!(stream);
@@ -307,6 +308,7 @@ async fn run_fork_child_seed(
             "edited question",
             history_pruned,
         )),
+        start_in_plan_mode: false,
     };
     let stream = engine.run(request, None);
     futures::pin_mut!(stream);

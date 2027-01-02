@@ -176,6 +176,7 @@ async fn run_tui(args: &Args) -> anyhow::Result<()> {
         CliRuntimeInteraction::Providers {
             input_provider: Some(interaction.input_provider),
             approval_provider: Some(interaction.approval_provider),
+            plan_approval_provider: Some(interaction.plan_approval_provider),
         },
     )
     .await?;

@@ -87,6 +87,9 @@ pub struct CreateJobRequest {
     /// its exact runtime run binding; product callers must not use `latest`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub product_session_id: Option<ProductSessionId>,
+    /// Whether this run should enter shared-loop Plan Mode before Turn 1.
+    #[serde(default)]
+    pub start_in_plan_mode: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -250,26 +253,30 @@ pub struct PendingPlanApprovalResponse {
     /// Approval modes the interface may offer (`ask`, `auto`).
     #[schema(value_type = Vec<String>)]
     pub offered_modes: Vec<rove_foundation::types::ApprovalPolicy>,
+    /// Actions accepted by this plan gate (`approve`, `revise`, `end_discussion`, or legacy `reject`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<rove_foundation::types::PlanApprovalAction>,
 }
 
 /// Decision submitted to a pending plan gate.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SubmitPlanApprovalRequest {
-    /// `"reject"` refuses the plan outright. Any of the offered modes
-    /// (`"ask"`, `"auto"`) approves it and sets the run's approval policy for
-    /// the plan's steps — the approve-mode split.
-    #[schema(value_type = String, example = "auto")]
-    pub mode: String,
-    /// Optional free-text review on the plan as a whole. Only meaningful on
-    /// `mode: "reject"` — the server carries it onto the resolved event so the
-    /// rejection's review is recorded on the trace instead of dropped. Ignored
-    /// on an approve, where the mode itself is the whole answer.
+    /// Explicit gate action (`approve`, `revise`, `end_discussion`, `reject`).
+    /// Optional for backward compatibility: when omitted, inferred from `mode`.
+    #[serde(default)]
+    pub action: Option<rove_foundation::types::PlanApprovalAction>,
+    /// Approval mode (`ask`, `auto`, `never`) when approving, or a legacy
+    /// action alias (`reject`, `revise`, `end_discussion`) when `action` is omitted.
+    #[serde(default)]
+    #[schema(value_type = Option<String>, example = "auto")]
+    pub mode: Option<String>,
+    /// Optional free-text review on the plan as a whole. Preserved across
+    /// approve, revise, end_discussion, and reject decisions.
     #[serde(default)]
     pub feedback: Option<String>,
-    /// Optional per-step notes keyed by the drafted step's `id`. Rides the
-    /// same reject-only channel as `feedback`; each entry lands verbatim on
-    /// the resolved event.
+    /// Optional per-step notes keyed by the drafted step's `id`. Preserved
+    /// across approve, revise, end_discussion, and reject decisions.
     #[serde(default)]
     pub step_comments: Option<Vec<rove_foundation::types::PlanStepComment>>,
 }

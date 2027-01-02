@@ -2,6 +2,42 @@
 
 use super::*;
 
+pub(crate) struct JobProviders {
+    pub(crate) approval_provider: Option<Arc<dyn ToolApprovalProvider>>,
+    pub(crate) plan_approval_provider: Option<Arc<dyn PlanApprovalProvider>>,
+}
+
+pub(crate) fn job_providers_for_record(
+    record: &Arc<JobRecord>,
+    index: &StateIndex,
+    approval_policy: ApprovalPolicy,
+) -> JobProviders {
+    // Product sessions can start in `Auto` or `Never`, enter `/plan`, and
+    // approve execution under `Ask`. Mount `ApiApprovalProvider` whenever the
+    // job belongs to a product session (or starts in `Ask`) so subsequent
+    // destructive tools open approval prompts instead of silently rejecting.
+    let approval_provider = (record.product_session_id.is_some()
+        || approval_policy == ApprovalPolicy::Ask)
+        .then(|| {
+            Arc::new(ApiApprovalProvider {
+                record: record.clone(),
+                index: index.clone(),
+            }) as Arc<dyn ToolApprovalProvider>
+        });
+    // Attach the plan gate for every product-session turn regardless of initial
+    // `approval_policy`: shared-loop Plan Mode works under `Ask`, `Auto`, and
+    // `Never`, whereas generic `/jobs` runs have no UI surface to answer it.
+    let plan_approval_provider = record.product_session_id.is_some().then(|| {
+        Arc::new(ApiPlanApprovalProvider {
+            record: record.clone(),
+        }) as Arc<dyn PlanApprovalProvider>
+    });
+    JobProviders {
+        approval_provider,
+        plan_approval_provider,
+    }
+}
+
 pub(crate) async fn assemble_job_engine(
     state: &ApiState,
     message: &str,
@@ -39,23 +75,10 @@ pub(crate) async fn assemble_job_engine(
         record: record.clone(),
         index: state_store.index.clone(),
     });
-    let approval_provider = (approval_policy == ApprovalPolicy::Ask).then(|| {
-        Arc::new(ApiApprovalProvider {
-            record: record.clone(),
-            index: state_store.index.clone(),
-        }) as Arc<dyn ToolApprovalProvider>
-    });
-    // The plan gate is attached only for product-session turns under `Ask`:
-    // those have a UI surface able to answer the gate. Generic `/jobs` runs
-    // keep the historical unconditional execution (no interface to resolve a
-    // pending gate), and `Auto`/`Never` leave no decision worth surfacing.
-    let plan_approval_provider = (approval_policy == ApprovalPolicy::Ask
-        && record.product_session_id.is_some())
-    .then(|| {
-        Arc::new(ApiPlanApprovalProvider {
-            record: record.clone(),
-        }) as Arc<dyn PlanApprovalProvider>
-    });
+    let JobProviders {
+        approval_provider,
+        plan_approval_provider,
+    } = job_providers_for_record(&record, &state_store.index, approval_policy);
 
     let collaboration_task = match record.product_session_id.as_ref() {
         Some(session_id) => match state.inner.collaboration.as_ref() {
@@ -200,6 +223,7 @@ pub(crate) async fn assemble_job_engine(
             approval_policy,
             input_provider: Some(input_provider),
             approval_provider,
+            plan_approval_provider,
             environment: None,
             run_model_snapshot: record.run_model_snapshot.clone(),
         },
@@ -299,9 +323,6 @@ pub(crate) async fn assemble_job_engine(
             )
         });
     }
-    if let Some(provider) = plan_approval_provider {
-        engine = engine.with_plan_approval_provider(provider);
-    }
     let mcp_config_path = config.workspace_bounded_mcp_config_path()?;
     state.inner.mcp_health.write().await.insert(
         mcp_config_path,
@@ -360,6 +381,7 @@ pub(crate) async fn assemble_compaction_engine(
         approval_policy: ApprovalPolicy::Never,
         input_provider: None,
         approval_provider: None,
+        plan_approval_provider: None,
         environment: None,
         run_model_snapshot: Some(run_model_snapshot.clone()),
     })

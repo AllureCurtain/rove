@@ -518,50 +518,79 @@ pub(crate) async fn submit_plan_approval(
         .await
         .remove(&approval_id)
         .ok_or_else(|| ApiError::not_found("pending plan approval not found"))?;
-    let mode = req.mode.trim().to_ascii_lowercase();
+    let mode_str = req
+        .mode
+        .as_deref()
+        .map(|mode| mode.trim().to_ascii_lowercase())
+        .filter(|mode| !mode.is_empty());
+    let action = match req.action {
+        Some(action) => Some(action),
+        None => match mode_str.as_deref() {
+            Some("reject") => Some(rove_foundation::types::PlanApprovalAction::Reject),
+            Some("revise") => Some(rove_foundation::types::PlanApprovalAction::Revise),
+            Some("end_discussion") => {
+                Some(rove_foundation::types::PlanApprovalAction::EndDiscussion)
+            }
+            Some(_) => Some(rove_foundation::types::PlanApprovalAction::Approve),
+            None => None,
+        },
+    };
+    let Some(action) = action else {
+        return Err(restore_unknown_plan_approval_mode(
+            &record,
+            approval_id,
+            pending,
+            "mode or action must be specified",
+        )
+        .await);
+    };
+    if !pending.request.actions.is_empty() && !pending.request.actions.contains(&action) {
+        return Err(restore_unknown_plan_approval_mode(
+            &record,
+            approval_id,
+            pending,
+            "plan approval action is not accepted by this gate",
+        )
+        .await);
+    }
     // A mode that was not offered would let a caller approve a plan into a
     // policy the gate never advertised — reject it rather than silently
     // widening the run's permissions.
-    let offered = pending
-        .request
-        .offered_modes
-        .iter()
-        .any(|policy| approval_policy_name(*policy) == mode);
-    // Feedback only rides a reject: an approve's whole answer is the mode, so
-    // any review text submitted alongside one is dropped rather than recorded
-    // against a decision it did not inform.
-    let decision = match mode.as_str() {
-        "reject" => {
-            PlanApprovalDecision::Reject(if req.feedback.is_none() && req.step_comments.is_none() {
-                None
-            } else {
-                Some(rove_foundation::types::PlanApprovalFeedback {
-                    feedback: req.feedback,
-                    step_comments: req.step_comments.unwrap_or_default(),
-                })
-            })
+    let decision = match action {
+        rove_foundation::types::PlanApprovalAction::Approve => {
+            let policy = mode_str.as_deref().and_then(|mode| {
+                pending
+                    .request
+                    .offered_modes
+                    .iter()
+                    .copied()
+                    .find(|policy| approval_policy_name(*policy) == mode)
+            });
+            let Some(policy) = policy else {
+                // Restore the pending entry so the caller can answer with a valid
+                // mode rather than losing the gate to a typo.
+                return Err(restore_unknown_plan_approval_mode(
+                    &record,
+                    approval_id,
+                    pending,
+                    "mode must be one of the offered modes",
+                )
+                .await);
+            };
+            let feedback = build_plan_feedback(req.feedback, req.step_comments);
+            PlanApprovalDecision::Approve(policy, feedback)
         }
-        m if offered => PlanApprovalDecision::Approve(
-            pending
-                .request
-                .offered_modes
-                .iter()
-                .copied()
-                .find(|policy| approval_policy_name(*policy) == m)
-                .expect("mode checked against offered_modes above"),
-        ),
-        _ => {
-            // Restore the pending entry so the caller can answer with a valid
-            // mode rather than losing the gate to a typo.
-            record
-                .pending_plan_approvals
-                .lock()
-                .await
-                .insert(approval_id, pending);
-            return Err(ApiError::not_found_with_code(
-                "unknown_plan_approval_mode",
-                "mode must be 'reject' or one of the offered modes",
-            ));
+        rove_foundation::types::PlanApprovalAction::Revise => {
+            let feedback = build_plan_feedback(req.feedback, req.step_comments);
+            PlanApprovalDecision::Revise(feedback)
+        }
+        rove_foundation::types::PlanApprovalAction::EndDiscussion => {
+            let feedback = build_plan_feedback(req.feedback, req.step_comments);
+            PlanApprovalDecision::EndDiscussion(feedback)
+        }
+        rove_foundation::types::PlanApprovalAction::Reject => {
+            let feedback = build_plan_feedback(req.feedback, req.step_comments);
+            PlanApprovalDecision::Reject(feedback)
         }
     };
     if pending.tx.send(decision).is_err() {
@@ -570,6 +599,39 @@ pub(crate) async fn submit_plan_approval(
         ));
     }
     Ok(Json(job_state_response(&record).await))
+}
+
+async fn restore_unknown_plan_approval_mode(
+    record: &JobRecord,
+    approval_id: CallId,
+    pending: PendingPlanApproval,
+    message: &str,
+) -> ApiError {
+    record
+        .pending_plan_approvals
+        .lock()
+        .await
+        .insert(approval_id, pending);
+    ApiError::not_found_with_code("unknown_plan_approval_mode", message)
+}
+
+fn build_plan_feedback(
+    feedback: Option<String>,
+    step_comments: Option<Vec<rove_foundation::types::PlanStepComment>>,
+) -> Option<rove_foundation::types::PlanApprovalFeedback> {
+    let feedback = feedback.and_then(|text| {
+        let trimmed = text.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    });
+    let step_comments = step_comments.unwrap_or_default();
+    if feedback.is_none() && step_comments.is_empty() {
+        None
+    } else {
+        Some(rove_foundation::types::PlanApprovalFeedback {
+            feedback,
+            step_comments,
+        })
+    }
 }
 
 fn approval_policy_name(policy: ApprovalPolicy) -> &'static str {

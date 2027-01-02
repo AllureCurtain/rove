@@ -522,6 +522,8 @@ mod tests {
                     "nested": {"api_token": "CANARY_TOKEN_VALUE"}
                 }),
                 reason: "password=CANARY_REASON_VALUE".to_string(),
+                feedback_mode: false,
+                feedback_draft: String::new(),
             }),
             ..TuiState::default()
         };
@@ -607,6 +609,8 @@ mod tests {
                 "content": "多语言内容"
             }),
             reason: "REASON_MARKER 修改工作区中的文件，需要明确确认。".to_string(),
+            feedback_mode: false,
+            feedback_draft: String::new(),
         };
         let area = modal_area(Rect::new(0, 0, 120, 40), &modal);
         let state = TuiState {
@@ -637,6 +641,8 @@ mod tests {
             name: "write_file".to_string(),
             args: serde_json::json!({"path":"out.txt"}),
             reason: "writes a file".to_string(),
+            feedback_mode: false,
+            feedback_draft: String::new(),
         };
         let state = TuiState {
             modal: Some(approval.clone()),
@@ -678,6 +684,8 @@ mod tests {
             name: "MODAL_ONLY_MARKER_删除工具".to_string(),
             args: serde_json::json!({"target": "临时文件", "recursive": true}),
             reason: format!("危险操作 REASON_TAIL {}", "理由很长 ".repeat(80)),
+            feedback_mode: false,
+            feedback_draft: String::new(),
         };
         let viewport = Rect::new(0, 0, 60, 20);
         let area = modal_area(viewport, &modal);
@@ -741,6 +749,8 @@ mod tests {
             name: "write_file".to_string(),
             args: serde_json::json!({"path": "out.txt"}),
             reason: "writes a file".to_string(),
+            feedback_mode: false,
+            feedback_draft: String::new(),
         };
         let input = InteractionModalView::Input {
             input_id: CallId::new(),
@@ -930,6 +940,40 @@ mod tests {
             let _ = draw(width, height, &empty_tools);
             let _ = draw(width, height, &help);
             let _ = draw(width, height, &models);
+        }
+
+        let plan_modal = TuiState {
+            modal: Some(InteractionModalView::PlanApproval {
+                approval_id: CallId::new(),
+                plan: TaskPlan {
+                    goal: "Wire CLI Plan Mode".to_string(),
+                    steps: vec![PlanStep {
+                        id: "s1".to_string(),
+                        title: "Update assembly".to_string(),
+                        done: false,
+                    }],
+                    current_step: 0,
+                },
+                offered_modes: vec![
+                    rove_foundation::types::ApprovalPolicy::Ask,
+                    rove_foundation::types::ApprovalPolicy::Auto,
+                ],
+                actions: rove_foundation::types::PlanApprovalAction::shared_plan_actions(),
+                feedback_draft: "focus on tests".to_string(),
+                editing_feedback: false,
+            }),
+            ..TuiState::default()
+        };
+        let rendered = buffer_text(&draw(120, 40, &plan_modal));
+        assert!(rendered.contains("Plan review"));
+        assert!(rendered.contains("Wire CLI Plan Mode"));
+        assert!(rendered.contains("1. Update assembly"));
+        assert!(rendered.contains("focus on tests"));
+        assert!(rendered.contains("[1/A] Approve (ask)"));
+        assert!(rendered.contains("[R/V] Revise"));
+        assert!(rendered.contains("[E/Esc] End"));
+        for (width, height) in [(1, 1), (18, 4)] {
+            let _ = draw(width, height, &plan_modal);
         }
     }
 }

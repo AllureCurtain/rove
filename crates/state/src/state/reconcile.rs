@@ -435,6 +435,10 @@ fn apply_event(state: &mut TaskState, event: &StreamEvent) -> bool {
             changed |= state.step_ledger != before;
             changed
         }
+        StreamEvent::PlanModeUpdated { state: plan_state } => {
+            let next = (!plan_state.is_empty()).then(|| (**plan_state).clone());
+            replace_if_changed(&mut state.execution_lifecycle.plan_session, next)
+        }
         StreamEvent::PlanStepStarted { attempt, .. } => {
             if !attempt.is_complete() {
                 false
@@ -1742,5 +1746,55 @@ mod tests {
             vec!["run_shell: denied by policy"]
         );
         assert_eq!(evidence.degradations, 1);
+    }
+
+    #[tokio::test]
+    async fn trace_reconciliation_reconstructs_plan_session_state() {
+        use rove_core::CallId;
+        use rove_foundation::execution::{PlanIdentity, PlanSessionState};
+        use rove_protocol::ApprovalPolicy;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let approval_id = CallId::new();
+        let identity = PlanIdentity::fresh();
+        let expected = PlanSessionState {
+            active: true,
+            submitted: true,
+            pending_approval_id: Some(approval_id),
+            previous_approval_policy: Some(ApprovalPolicy::Ask),
+            approved_policy: None,
+            plan_identity: Some(identity),
+            draft: Some(TaskPlan {
+                goal: "reconcile plan mode".to_string(),
+                steps: vec![PlanStep {
+                    id: "s1".to_string(),
+                    title: "inspect state".to_string(),
+                    done: false,
+                }],
+                current_step: 0,
+            }),
+            approved_plan: None,
+            approval_feedback: None,
+        };
+
+        write_trace(
+            tmp.path(),
+            &[StreamEvent::PlanModeUpdated {
+                state: Box::new(expected.clone()),
+            }],
+        )
+        .await;
+
+        let mut snapshot = state(None);
+        let outcome = reconcile_task_state_with_trace(tmp.path(), &mut snapshot)
+            .await
+            .unwrap();
+
+        assert!(outcome.changed);
+        assert_eq!(outcome.applied_event_count, 1);
+        assert_eq!(
+            snapshot.execution_lifecycle.plan_session.as_ref(),
+            Some(&expected)
+        );
     }
 }

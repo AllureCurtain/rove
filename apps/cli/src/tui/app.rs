@@ -43,7 +43,8 @@ use rove_engine::conversation::{
 use rove_engine::engine::RunControlHandle;
 use rove_foundation::events::StreamEvent;
 use rove_foundation::types::{
-    ApprovalDecision, CallId, JobId, RunId, SessionId, TerminationReason,
+    ApprovalDecision, ApprovalPolicy, CallId, JobId, PlanApprovalAction, PlanApprovalDecision,
+    PlanApprovalFeedback, RunId, SessionId, TerminationReason, ToolApprovalResolution,
 };
 use rove_state::state::index::{ResumeJobClaim, StrandedSuccessorClaim};
 use rove_state::state::resume::resolve_resume_state;
@@ -225,6 +226,8 @@ impl InteractionController {
                     name: name.clone(),
                     args: args.clone(),
                     reason: reason.clone(),
+                    feedback_mode: false,
+                    feedback_draft: String::new(),
                 },
                 state,
             ),
@@ -233,6 +236,22 @@ impl InteractionController {
                     input_id: *input_id,
                     prompt: prompt.clone(),
                     draft: String::new(),
+                },
+                state,
+            ),
+            RunViewUpdate::PlanApprovalNeeded {
+                approval_id,
+                plan,
+                offered_modes,
+                actions,
+            } => self.offer_view(
+                InteractionModalView::PlanApproval {
+                    approval_id: *approval_id,
+                    plan: plan.clone(),
+                    offered_modes: offered_modes.clone(),
+                    actions: actions.clone(),
+                    feedback_draft: String::new(),
+                    editing_feedback: false,
                 },
                 state,
             ),
@@ -292,28 +311,66 @@ impl InteractionController {
                         .as_ref()
                         .is_some_and(|grant| grant.grant(&choice).is_ok());
                 let _ = respond_to.send(if allowed {
-                    ApprovalDecision::Approve
+                    ApprovalDecision::Approve.into()
                 } else {
-                    ApprovalDecision::Reject
+                    ApprovalDecision::Reject.into()
                 });
             }
             (
                 TuiInteractionRequest::Approval { respond_to, .. },
                 TerminalAction::ApproveTool { .. },
             ) => {
-                let _ = respond_to.send(ApprovalDecision::Approve);
+                let _ = respond_to.send(ApprovalDecision::Approve.into());
             }
             (
                 TuiInteractionRequest::Approval { respond_to, .. },
-                TerminalAction::RejectTool { .. },
+                TerminalAction::RejectTool { feedback, .. },
             ) => {
-                let _ = respond_to.send(ApprovalDecision::Reject);
+                let _ = respond_to.send(ToolApprovalResolution {
+                    decision: ApprovalDecision::Reject,
+                    feedback: feedback.clone(),
+                });
             }
             (
                 TuiInteractionRequest::Input { respond_to, .. },
                 TerminalAction::SubmitInput { answer, .. },
             ) => {
                 let _ = respond_to.send(answer.clone());
+            }
+            (
+                TuiInteractionRequest::PlanApproval {
+                    request,
+                    respond_to,
+                },
+                TerminalAction::ResolvePlanApproval {
+                    action,
+                    policy,
+                    feedback,
+                    ..
+                },
+            ) => {
+                let feedback = feedback.as_ref().map(|text| PlanApprovalFeedback {
+                    feedback: Some(text.clone()),
+                    step_comments: Vec::new(),
+                });
+                let decision = match action {
+                    PlanApprovalAction::Approve => {
+                        let chosen = policy.unwrap_or_else(|| {
+                            request
+                                .offered_modes
+                                .first()
+                                .copied()
+                                .unwrap_or(ApprovalPolicy::Ask)
+                        });
+                        PlanApprovalDecision::Approve(chosen, feedback)
+                    }
+                    PlanApprovalAction::Revise => PlanApprovalDecision::Revise(feedback),
+                    PlanApprovalAction::EndDiscussion => {
+                        PlanApprovalDecision::EndDiscussion(feedback)
+                    }
+                    PlanApprovalAction::Reject => PlanApprovalDecision::Reject(feedback),
+                };
+                let _ = respond_to.send(decision);
             }
             _ => unreachable!("request/action type was checked above"),
         }
@@ -430,6 +487,7 @@ fn interaction_kind(request: &TuiInteractionRequest) -> InteractionModalKind {
     match request.kind() {
         TuiInteractionKind::Approval => InteractionModalKind::Approval,
         TuiInteractionKind::Input => InteractionModalKind::Input,
+        TuiInteractionKind::PlanApproval => InteractionModalKind::PlanApproval,
     }
 }
 
@@ -437,7 +495,7 @@ fn action_matches_request(action: &TerminalAction, request: &TuiInteractionReque
     match (action, request) {
         (
             TerminalAction::ApproveTool { call_id }
-            | TerminalAction::RejectTool { call_id }
+            | TerminalAction::RejectTool { call_id, .. }
             | TerminalAction::AllowScopedTool { call_id, .. },
             TuiInteractionRequest::Approval { request, .. },
         ) => *call_id == request.call_id,
@@ -448,6 +506,10 @@ fn action_matches_request(action: &TerminalAction, request: &TuiInteractionReque
                 ..
             },
         ) => input_id == request_id,
+        (
+            TerminalAction::ResolvePlanApproval { approval_id, .. },
+            TuiInteractionRequest::PlanApproval { request, .. },
+        ) => *approval_id == request.approval_id,
         _ => false,
     }
 }
@@ -723,7 +785,7 @@ where
         None => claim_next_tui_successor(runtime, &mut app).await,
     };
     if let Some(successor) = startup_successor {
-        let exit_requested = drive_tui_prompt_chain(
+        let exit_requested = Box::pin(drive_tui_prompt_chain(
             terminal,
             events,
             shutdown,
@@ -732,7 +794,7 @@ where
             &mut app,
             successor,
             interactions,
-        )
+        ))
         .await?;
         if exit_requested {
             return Ok(app);
@@ -757,7 +819,7 @@ where
                         std::mem::take(&mut app.pending_startup_events),
                         app.pending_run_id.take(),
                     );
-                    if drive_tui_prompt_chain(
+                    if Box::pin(drive_tui_prompt_chain(
                         terminal,
                         events,
                         shutdown,
@@ -766,7 +828,7 @@ where
                         &mut app,
                         first,
                         interactions,
-                    )
+                    ))
                     .await?
                     {
                         return Ok(app);
@@ -816,7 +878,7 @@ where
 {
     let mut next = Some(first);
     while let Some((message, startup_events, requested_run_id)) = next.take() {
-        let result = run_prompt(
+        let result = Box::pin(run_prompt(
             terminal,
             events,
             ShutdownInput {
@@ -829,7 +891,7 @@ where
             startup_events,
             requested_run_id,
             interactions,
-        )
+        ))
         .await?;
         tracing::debug!(
             run_id = %result.run_id,
@@ -2042,7 +2104,8 @@ async fn apply_active_effects(
                 action @ (TerminalAction::AllowScopedTool { .. }
                 | TerminalAction::ApproveTool { .. }
                 | TerminalAction::RejectTool { .. }
-                | TerminalAction::SubmitInput { .. }),
+                | TerminalAction::SubmitInput { .. }
+                | TerminalAction::ResolvePlanApproval { .. }),
             ) => {
                 // Core cannot enqueue the next legitimate request until this
                 // responder is released, so only pre-existing extras are drained.
@@ -2414,8 +2477,9 @@ mod tests {
     use rove_foundation::root::Workspace;
     use rove_foundation::types::{
         ApprovalDecision, ApprovalPolicy, CallId, JobId, Message, ModelToolSchema,
-        PendingToolApproval, PlanStep, RunId, SessionId, TaskPlan, TerminationReason,
-        ToolApprovalProvider, ToolApprovalRequest, Usage, UserInputRequest,
+        PendingToolApproval, PlanApprovalAction, PlanApprovalDecision, PlanApprovalFeedback,
+        PlanApprovalRequest, PlanStep, RunId, SessionId, TaskPlan, TerminationReason,
+        ToolApprovalProvider, ToolApprovalRequest, ToolApprovalResolution, Usage, UserInputRequest,
     };
     use rove_models::ModelError;
     use rove_models::fake::{FakeModelClient, FakeTurn};
@@ -2738,7 +2802,7 @@ mod tests {
         call_id: CallId,
     ) -> (
         TerminalInteractionRequest,
-        oneshot::Receiver<ApprovalDecision>,
+        oneshot::Receiver<ToolApprovalResolution>,
     ) {
         let (respond_to, response) = oneshot::channel();
         (
@@ -2779,6 +2843,8 @@ mod tests {
             name: "write_file".to_string(),
             args: serde_json::json!({"path":"out.txt"}),
             reason: "writes a file".to_string(),
+            feedback_mode: false,
+            feedback_draft: String::new(),
         }
     }
 
@@ -2952,7 +3018,7 @@ mod tests {
         };
         controller.resolve(&action);
         assert_eq!(
-            approval_response.try_recv().unwrap(),
+            approval_response.try_recv().unwrap().decision,
             ApprovalDecision::Approve
         );
         controller.resolve(&action);
@@ -3122,6 +3188,7 @@ mod tests {
                 user_message: "write a blocked file".to_string(),
                 content_blocks: Vec::new(),
                 resume_state: None,
+                start_in_plan_mode: false,
             },
             None,
             cancel,
@@ -4020,6 +4087,7 @@ mod tests {
             interaction: CliRuntimeInteraction::Providers {
                 input_provider: None,
                 approval_provider: None,
+                plan_approval_provider: None,
             },
         })
         .await
@@ -4095,6 +4163,7 @@ mod tests {
             interaction: CliRuntimeInteraction::Providers {
                 input_provider: None,
                 approval_provider: None,
+                plan_approval_provider: None,
             },
         })
         .await
@@ -4291,6 +4360,7 @@ mod tests {
             interaction: CliRuntimeInteraction::Providers {
                 input_provider: None,
                 approval_provider: None,
+                plan_approval_provider: None,
             },
         })
         .await
@@ -4766,6 +4836,7 @@ mod tests {
             interaction: CliRuntimeInteraction::Providers {
                 input_provider: None,
                 approval_provider: Some(Arc::new(approval_provider.clone())),
+                plan_approval_provider: None,
             },
         })
         .await?;
@@ -5025,6 +5096,7 @@ mod tests {
             interaction: CliRuntimeInteraction::Providers {
                 input_provider: None,
                 approval_provider: None,
+                plan_approval_provider: None,
             },
         })
         .await
@@ -5173,6 +5245,7 @@ mod tests {
             interaction: CliRuntimeInteraction::Providers {
                 input_provider: None,
                 approval_provider: None,
+                plan_approval_provider: None,
             },
         })
         .await
@@ -5765,5 +5838,98 @@ mod tests {
             "{:?}",
             app.state.message_error
         );
+    }
+
+    #[test]
+    fn controller_resolves_plan_approval_and_tool_rejection_feedback() {
+        let approval_id = CallId::new();
+        let (respond_to, mut plan_rx) = oneshot::channel();
+        let plan = TaskPlan {
+            goal: "Ship plan mode".to_string(),
+            steps: vec![PlanStep {
+                id: "s1".to_string(),
+                title: "Wire providers".to_string(),
+                done: false,
+            }],
+            current_step: 0,
+        };
+        let request = TerminalInteractionRequest::PlanApproval {
+            request: PlanApprovalRequest {
+                approval_id,
+                plan: plan.clone(),
+                offered_modes: vec![ApprovalPolicy::Ask, ApprovalPolicy::Auto],
+                actions: PlanApprovalAction::shared_plan_actions(),
+            },
+            respond_to,
+        };
+        let mut state = TuiState {
+            run_lifecycle: RunLifecycle::Running,
+            ..TuiState::default()
+        };
+        let mut controller = InteractionController::default();
+        controller.offer_request(request, &mut state);
+        controller.observe_update(
+            &RunViewUpdate::PlanApprovalNeeded {
+                approval_id,
+                plan,
+                offered_modes: vec![ApprovalPolicy::Ask, ApprovalPolicy::Auto],
+                actions: PlanApprovalAction::shared_plan_actions(),
+            },
+            &mut state,
+        );
+        assert!(matches!(
+            state.modal,
+            Some(InteractionModalView::PlanApproval {
+                approval_id: current,
+                ..
+            }) if current == approval_id
+        ));
+        arm_controller(&mut controller);
+        reduce(&mut state, TuiAction::StartPlanFeedback { approval_id });
+        for ch in "check edge cases".chars() {
+            reduce(&mut state, TuiAction::InsertChar(ch));
+        }
+        reduce(&mut state, TuiAction::StopPlanFeedback { approval_id });
+        let effect = reduce(
+            &mut state,
+            TuiAction::ResolvePlanApproval {
+                approval_id,
+                action: PlanApprovalAction::Revise,
+                policy: None,
+            },
+        )
+        .pop()
+        .unwrap();
+        let crate::tui::effect::TuiEffect::Dispatch(action) = effect else {
+            panic!("expected plan dispatch effect");
+        };
+        controller.resolve(&action);
+        assert_eq!(
+            plan_rx.try_recv().unwrap(),
+            PlanApprovalDecision::Revise(Some(PlanApprovalFeedback {
+                feedback: Some("check edge cases".to_string()),
+                step_comments: Vec::new(),
+            }))
+        );
+
+        let call_id = CallId::new();
+        let (tool_req, mut tool_rx) = approval_request(call_id);
+        controller.offer_request(tool_req, &mut state);
+        controller.offer_view(approval_view(call_id), &mut state);
+        arm_controller(&mut controller);
+        reduce(&mut state, TuiAction::StartApprovalFeedback { call_id });
+        for ch in "unsafe write".chars() {
+            reduce(&mut state, TuiAction::InsertChar(ch));
+        }
+        let effect = reduce(&mut state, TuiAction::RejectInteraction { call_id })
+            .pop()
+            .unwrap();
+        let crate::tui::effect::TuiEffect::Dispatch(action) = effect else {
+            panic!("expected rejection dispatch effect");
+        };
+        controller.resolve(&action);
+        let resolution = tool_rx.try_recv().unwrap();
+        assert_eq!(resolution.decision, ApprovalDecision::Reject);
+        assert_eq!(resolution.feedback.as_deref(), Some("unsafe write"));
     }
 }

@@ -18,6 +18,9 @@ impl TuiSlashCommand {
         }
         let mut parts = trimmed.split_whitespace();
         let command = parts.next().unwrap_or_default();
+        if command == "/plan" {
+            return None;
+        }
         if command == "/provider" {
             let tail = parts.collect::<Vec<_>>().join(" ");
             return Some(match tail.as_str() {
@@ -47,6 +50,12 @@ mod tests {
     #[test]
     fn parses_model_commands_and_never_treats_unknown_slashes_as_prompts() {
         assert_eq!(TuiSlashCommand::parse("hello"), None);
+        assert_eq!(TuiSlashCommand::parse("/plan"), None);
+        assert_eq!(TuiSlashCommand::parse("/plan refactor runtime"), None);
+        assert_eq!(
+            TuiSlashCommand::parse("/planning"),
+            Some(TuiSlashCommand::Unknown("/planning".to_string()))
+        );
         assert_eq!(
             TuiSlashCommand::parse(" /model "),
             Some(TuiSlashCommand::ModelPicker)

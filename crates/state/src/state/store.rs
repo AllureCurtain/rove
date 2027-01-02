@@ -687,6 +687,7 @@ impl RunHandle {
             user_message,
             content_blocks,
             resume_state,
+            start_in_plan_mode: false,
         }
     }
 }

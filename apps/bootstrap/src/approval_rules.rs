@@ -390,24 +390,24 @@ impl ToolApprovalProvider for RuleApprovalProvider {
         }));
         let pending = self.inner.begin_approval(request).await?;
         let store = self.store.clone();
-        Ok(PendingToolApproval::new(async move {
-            use rove_foundation::types::ApprovalDecision;
-            let decision = pending.resolve().await;
+        Ok(PendingToolApproval::with_feedback(async move {
+            use rove_foundation::types::{ApprovalDecision, ToolApprovalResolution};
+            let resolution = pending.resolution().await;
             // This future owns the only durable-grant authority. Dropping the
             // pending response (cancel, failed API persistence, closed UI) drops
             // its staged choice without touching disk. No await separates the
             // accepted response, rule commit, and returned approval.
             let staged = match choice.lock() {
                 Ok(mut staged) => staged.take(),
-                Err(_) => return ApprovalDecision::Reject,
+                Err(_) => return ToolApprovalResolution::from(ApprovalDecision::Reject),
             };
-            if decision == ApprovalDecision::Approve
+            if resolution.decision == ApprovalDecision::Approve
                 && let Some(staged) = staged
                 && store.grant(&original, &staged).is_err()
             {
-                return ApprovalDecision::Reject;
+                return ToolApprovalResolution::from(ApprovalDecision::Reject);
             }
-            decision
+            resolution
         }))
     }
 }
@@ -767,5 +767,41 @@ mod tests {
         let pending = provider.begin_approval(request).await.unwrap();
         assert!(pending.rule_id().is_some());
         assert_eq!(pending.resolve().await, ApprovalDecision::Approve);
+    }
+
+    #[tokio::test]
+    async fn rule_provider_preserves_rejection_feedback_from_inner_provider() {
+        struct RejectWithFeedback;
+        #[async_trait]
+        impl ToolApprovalProvider for RejectWithFeedback {
+            async fn begin_approval(
+                &self,
+                _request: ToolApprovalRequest,
+            ) -> Result<PendingToolApproval, ToolError> {
+                Ok(PendingToolApproval::with_feedback(async {
+                    rove_foundation::types::ToolApprovalResolution {
+                        decision: ApprovalDecision::Reject,
+                        feedback: Some("keep public API unchanged".to_string()),
+                    }
+                }))
+            }
+        }
+
+        let (_temp, _, store, request) = fixture();
+        let provider = RuleApprovalProvider {
+            store,
+            inner: Arc::new(RejectWithFeedback),
+        };
+        let resolution = provider
+            .begin_approval(request)
+            .await
+            .unwrap()
+            .resolution()
+            .await;
+        assert_eq!(resolution.decision, ApprovalDecision::Reject);
+        assert_eq!(
+            resolution.feedback.as_deref(),
+            Some("keep public API unchanged")
+        );
     }
 }

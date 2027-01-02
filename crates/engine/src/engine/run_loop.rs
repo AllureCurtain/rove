@@ -44,14 +44,16 @@ use rove_foundation::environment::ExecutionEnvironment;
 use rove_foundation::events::StreamEvent;
 use rove_foundation::execution::{
     ExecutionBudgetDimension, ExecutionBudgetTracker, ExecutionLifecycleState, ExecutionPhase,
-    ExecutionPolicy, ExecutionStrategy, FinalizationMode, PlanFinishReason,
+    ExecutionPolicy, ExecutionStrategy, FinalizationMode, PlanFinishReason, PlanIdentity,
+    PlanSessionState,
 };
 use rove_foundation::prompt_metadata::{
     PromptBuildMetadata, estimate_messages_tokens, tool_signature, workspace_fingerprint,
 };
 use rove_foundation::root::Workspace;
 use rove_foundation::types::{
-    ApprovalDecision, ApprovalPolicy, Message, PlanApprovalProvider, RunMode, SessionId,
+    ApprovalDecision, ApprovalPolicy, Message, PlanApprovalAction, PlanApprovalDecision,
+    PlanApprovalFeedback, PlanApprovalProvider, PlanApprovalRequest, RunMode, SessionId,
     TerminationReason, ToolApprovalProvider, ToolDescriptor, UserInputProvider,
 };
 use rove_models::{ModelClient, ModelError, ModelToolSchema};
@@ -59,6 +61,7 @@ use rove_state::memory::paths::MemoryPaths;
 use rove_state::memory::session::append_session_notes_to_dir_sync;
 use rove_state::state::tool_artifacts::ToolArtifactStore;
 use rove_tools::hooks::HookRegistry;
+use rove_tools::plan_mode::PlanModeRuntime;
 
 /// Shared receiver for in-flight steer messages. Wrapped in Arc<AsyncMutex> so
 /// it can be cloned into LoopContext and polled at each safe point without
@@ -137,6 +140,7 @@ pub(crate) struct LoopContext<'a> {
     /// `None` only in hand-built test contexts, which then skip enforcement
     /// exactly like a workspace without memory.
     pub memory_guard: Option<Arc<Mutex<crate::context::memory_invalidation::ActiveMemoryGuard>>>,
+    pub plan_mode: Option<Arc<PlanModeRuntime>>,
 }
 
 impl<'a> LoopContext<'a> {
@@ -168,6 +172,7 @@ impl<'a> LoopContext<'a> {
             retry_policy: self.provider_retry.clone(),
             deadline_cancel: self.deadline_cancel.clone(),
             subagents: self.subagents.clone(),
+            plan_mode: self.plan_mode.clone(),
         }
     }
 
@@ -531,6 +536,125 @@ pub(crate) struct RunLoopState {
     pub step: u32,
     pub resumes_execution: bool,
     pub execution_lifecycle: ExecutionLifecycleState,
+    pub start_in_plan_mode: bool,
+}
+
+const DEFAULT_PLAN_MODE_PROMPT: &str = "Inspect the workspace and draft an execution plan.";
+const PLAN_MODE_ENTER_NOTICE: &str = "Plan mode is active. Workspace mutations are blocked until a plan is approved. Explore using read-only tools, maintain your structured draft with update_plan_draft, and submit it for review with submit_plan.";
+
+fn strip_plan_slash_command(message: &str) -> Option<String> {
+    let trimmed = message.trim_start();
+    let rest = trimmed.strip_prefix("/plan")?;
+    if rest.is_empty() {
+        return Some(DEFAULT_PLAN_MODE_PROMPT.to_string());
+    }
+    if !rest
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_whitespace())
+    {
+        return None;
+    }
+    let clean = rest.trim_start();
+    if clean.is_empty() {
+        Some(DEFAULT_PLAN_MODE_PROMPT.to_string())
+    } else {
+        Some(clean.to_string())
+    }
+}
+
+fn offered_plan_modes_for_shared_plan(
+    ctx: &LoopContext<'_>,
+    previous: ApprovalPolicy,
+) -> Vec<ApprovalPolicy> {
+    if ctx.run_mode == RunMode::Review || !ctx.descriptors().iter().any(|d| d.destructive) {
+        return vec![ApprovalPolicy::Never];
+    }
+    match previous {
+        ApprovalPolicy::Ask => vec![
+            ApprovalPolicy::Ask,
+            ApprovalPolicy::Auto,
+            ApprovalPolicy::Never,
+        ],
+        ApprovalPolicy::Auto => vec![
+            ApprovalPolicy::Auto,
+            ApprovalPolicy::Ask,
+            ApprovalPolicy::Never,
+        ],
+        ApprovalPolicy::Never => vec![
+            ApprovalPolicy::Never,
+            ApprovalPolicy::Ask,
+            ApprovalPolicy::Auto,
+        ],
+    }
+}
+
+fn policy_label(policy: ApprovalPolicy) -> &'static str {
+    match policy {
+        ApprovalPolicy::Ask => "ask",
+        ApprovalPolicy::Auto => "auto",
+        ApprovalPolicy::Never => "never",
+    }
+}
+
+fn format_plan_feedback_message(
+    approved: bool,
+    policy: Option<ApprovalPolicy>,
+    feedback: Option<&PlanApprovalFeedback>,
+) -> String {
+    let mut notes = Vec::new();
+    if let Some(fb) = feedback {
+        if let Some(text) = fb
+            .feedback
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            notes.push(text.to_string());
+        }
+        for comment in &fb.step_comments {
+            let trimmed = comment.comment.trim();
+            if !trimmed.is_empty() {
+                notes.push(format!("- Step {}: {}", comment.step_id, trimmed));
+            }
+        }
+    }
+
+    if approved {
+        let policy_str = policy.map_or("auto", policy_label);
+        let mut msg = format!(
+            "Plan approved (execution policy: {policy_str}). Exit plan mode and execute the approved plan. You can update progress with update_plan_todos as you complete steps."
+        );
+        if !notes.is_empty() {
+            msg.push_str("\n\nReviewer notes to follow while executing:\n");
+            msg.push_str(&notes.join("\n"));
+            msg.push_str("\n\nIf any reviewer note conflicts with the approved plan and scope is ambiguous, clarify before mutating files.");
+        }
+        msg
+    } else {
+        let mut msg = "Plan revision requested. Plan mode remains active; revise the draft with update_plan_draft and resubmit with submit_plan addressing this feedback:".to_string();
+        if notes.is_empty() {
+            msg.push_str("\nRevise the draft plan to address the user's concerns.");
+        } else {
+            msg.push('\n');
+            msg.push_str(&notes.join("\n"));
+        }
+        msg
+    }
+}
+
+#[derive(Debug)]
+enum PendingPlanReviewEffect {
+    Approved {
+        policy: ApprovalPolicy,
+        feedback: Option<PlanApprovalFeedback>,
+    },
+    Revise {
+        feedback: Option<PlanApprovalFeedback>,
+    },
+    EndDiscussion,
+    UnattendedWaiting,
+    ProviderError(String),
 }
 
 #[derive(Debug)]
@@ -544,13 +668,12 @@ pub(crate) enum LoopItem {
 
 pub(crate) fn run_unplanned_loop<'a>(
     mut ctx: LoopContext<'a>,
-    state: RunLoopState,
+    mut state: RunLoopState,
     cancel_token: CancellationToken,
 ) -> BoxStream<'a, LoopItem> {
     Box::pin(stream! {
         let policy = ctx.execution_policy.clone();
         let finalizer = ctx.finalizer;
-        let original_goal = state.user_message.clone();
         let mut consumed = state.execution_lifecycle.budget_usage.clone();
         // Old snapshots recorded the React model-turn count only as `step`.
         // Migrate it once without inventing tool/token usage.
@@ -592,6 +715,351 @@ pub(crate) fn run_unplanned_loop<'a>(
             .max_model_repairs
             .map(|limit| limit.saturating_sub(budget.usage().model_repairs))
             .unwrap_or(remaining_turns);
+        let subagent_usage_ledger = Arc::clone(&ctx.subagent_usage_ledger);
+        let deadline = budget.wall_time_deadline().map(tokio::time::Instant::from_std);
+        let run_cancel = cancel_token.child_token();
+        let deadline_cancel = CancellationToken::new();
+        ctx.deadline_cancel = deadline_cancel.clone();
+        let mut timed_out_wall = budget.refresh_wall_time(ExecutionPhase::Run).is_err();
+        let mut timed_out_active = policy
+            .budgets
+            .max_active_time_ms
+            .is_some_and(|limit| shared.snapshot().active_execution_ms >= limit);
+        if timed_out_wall || timed_out_active {
+            deadline_cancel.cancel();
+            run_cancel.cancel();
+        }
+
+        let plan_mode = Arc::new(PlanModeRuntime::new(
+            state.execution_lifecycle.plan_session.clone(),
+        ));
+        ctx.plan_mode = Some(Arc::clone(&plan_mode));
+
+        macro_rules! emit_unplanned {
+            ($event:expr) => {{
+                let event = $event;
+                shared.observe(&event);
+                evidence.observe(&event);
+                observed_usage.observe_model_usage(&event);
+                yield LoopItem::Event(event);
+            }};
+        }
+
+        let mut pending_plan_notice: Option<String> = None;
+        if !state.resumes_execution && ctx.run_mode != RunMode::Review {
+            let stripped = strip_plan_slash_command(&state.user_message);
+            if state.start_in_plan_mode || stripped.is_some() {
+                if let Some(clean_prompt) = stripped {
+                    state.user_message = clean_prompt;
+                }
+                let snap = plan_mode.enter_by_user(ctx.approval_policy);
+                emit_unplanned!(StreamEvent::PlanModeUpdated {
+                    state: Box::new(snap),
+                });
+                pending_plan_notice = Some(PLAN_MODE_ENTER_NOTICE.to_string());
+            }
+        }
+        let original_goal = state.user_message.clone();
+
+        macro_rules! finish_unplanned {
+            (
+                $reason:expr,
+                $direct_output:expr,
+                $finish_reason:expr,
+                $model_turns:expr,
+                $repairs:expr,
+                $usage:expr
+            ) => {{
+                let mut reason = $reason;
+                let direct_output: Option<String> = $direct_output;
+                let mut finish_reason = $finish_reason;
+                if let Err(exhaustion) = budget.record_step_usage(
+                    $model_turns,
+                    tool_budget.consumed(),
+                    $repairs,
+                    &$usage,
+                ) {
+                    budget.mark_exhausted(exhaustion);
+                    reason = TerminationReason::TokenLimit;
+                    finish_reason = PlanFinishReason::BudgetExhausted;
+                }
+                for (model_turns, _tool_calls, repairs, usage) in subagent_usage_ledger
+                    .lock()
+                    .expect("the subagent usage ledger lock is poisoned")
+                    .drain()
+                {
+                    if let Err(exhaustion) =
+                        budget.record_step_usage(model_turns, 0, repairs, &usage)
+                    {
+                        budget.mark_exhausted(exhaustion);
+                        reason = TerminationReason::TokenLimit;
+                        finish_reason = PlanFinishReason::BudgetExhausted;
+                    }
+                }
+                budget.record_runtime_metrics(&shared.snapshot());
+                if timed_out_wall {
+                    let exhaustion = budget.exhaust_wall_time(ExecutionPhase::Run);
+                    budget.mark_exhausted(exhaustion);
+                    reason = TerminationReason::TimeLimit;
+                    finish_reason = PlanFinishReason::BudgetExhausted;
+                } else {
+                    let _ = budget.refresh_wall_time(ExecutionPhase::Run);
+                }
+                if timed_out_active {
+                    let exhaustion = budget.exhaust_active_time(ExecutionPhase::Run);
+                    budget.mark_exhausted(exhaustion);
+                    reason = TerminationReason::TimeLimit;
+                    finish_reason = PlanFinishReason::BudgetExhausted;
+                }
+                yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
+                    phase: ExecutionPhase::Run,
+                    snapshot: Box::new(budget.snapshot()),
+                });
+
+                let context = FinalizationContext {
+                    original_goal: &original_goal,
+                    strategy: ExecutionStrategy::React,
+                    finish_reason,
+                    revisions: &[],
+                    records: &[],
+                    budget: budget.usage(),
+                    direct_output: direct_output.as_deref(),
+                    evidence: (!evidence.is_empty()).then_some(&evidence),
+                };
+                let mode = if finish_reason == PlanFinishReason::Completed {
+                    FinalizationMode::Direct
+                } else {
+                    FinalizationMode::Deterministic
+                };
+                let started = finalizer.started_record(&context, mode);
+                yield LoopItem::Event(StreamEvent::FinalizationStarted {
+                    record: Box::new(started.clone()),
+                });
+                let finalized = if mode == FinalizationMode::Direct {
+                    finalizer.direct(&context, started, budget.usage().clone())
+                } else {
+                    finalizer.deterministic(&context, started, false, budget.usage().clone())
+                };
+                let output = finalized.record.output.clone();
+                yield LoopItem::Event(StreamEvent::FinalizationCompleted {
+                    record: Box::new(finalized.record),
+                });
+                yield LoopItem::Complete { reason, output };
+                return;
+            }};
+        }
+
+        if state.resumes_execution {
+            let restored = plan_mode.snapshot();
+            if restored.active && restored.submitted {
+                if let Some(draft) = restored.draft.clone() {
+                    if let Some(provider) = ctx.plan_approval_provider.clone() {
+                        if timed_out_wall || timed_out_active {
+                            finish_unplanned!(
+                                TerminationReason::TimeLimit,
+                                None,
+                                PlanFinishReason::BudgetExhausted,
+                                0,
+                                0,
+                                rove_models::Usage::default()
+                            );
+                        }
+                        if run_cancel.is_cancelled() {
+                            finish_unplanned!(
+                                TerminationReason::Cancelled,
+                                None,
+                                PlanFinishReason::Cancelled,
+                                0,
+                                0,
+                                rove_models::Usage::default()
+                            );
+                        }
+                        let approval_id = rove_core::CallId::new();
+                        let review_snap = plan_mode
+                            .begin_review(approval_id)
+                            .expect("active draft exists");
+                        emit_unplanned!(StreamEvent::PlanModeUpdated {
+                            state: Box::new(review_snap),
+                        });
+                        let offered_modes = offered_plan_modes_for_shared_plan(
+                            &ctx,
+                            restored
+                                .previous_approval_policy
+                                .unwrap_or(ctx.approval_policy),
+                        );
+                        let actions = PlanApprovalAction::shared_plan_actions();
+                        emit_unplanned!(StreamEvent::PlanApprovalNeeded {
+                            approval_id,
+                            plan: draft.clone(),
+                            identity: restored
+                                .plan_identity
+                                .clone()
+                                .unwrap_or_else(PlanIdentity::fresh),
+                            offered_modes: offered_modes.clone(),
+                            actions: actions.clone(),
+                        });
+                        let request = PlanApprovalRequest {
+                            approval_id,
+                            plan: draft,
+                            offered_modes,
+                            actions,
+                        };
+                        let decision_result = {
+                            let _wait = shared.waiting();
+                            tokio::select! {
+                                biased;
+                                _ = run_cancel.cancelled() => None,
+                                _ = async {
+                                    match deadline {
+                                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                                        None => std::future::pending().await,
+                                    }
+                                }, if !timed_out_wall => {
+                                    timed_out_wall = true;
+                                    deadline_cancel.cancel();
+                                    run_cancel.cancel();
+                                    None
+                                }
+                                _ = shared.active_deadline(), if !timed_out_active => {
+                                    timed_out_active = true;
+                                    deadline_cancel.cancel();
+                                    run_cancel.cancel();
+                                    None
+                                }
+                                res = async {
+                                    match provider.begin_plan_approval(request).await {
+                                        Ok(pending) => Ok(pending.resolve().await),
+                                        Err(err) => Err(err),
+                                    }
+                                } => Some(res),
+                            }
+                        };
+                        let Some(decision_result) = decision_result else {
+                            emit_unplanned!(StreamEvent::PlanApprovalResolved {
+                                approval_id,
+                                action: Some(PlanApprovalAction::Reject),
+                                approved_policy: None,
+                                feedback: None,
+                            });
+                            let (reason, finish_reason) = if timed_out_wall || timed_out_active {
+                                (TerminationReason::TimeLimit, PlanFinishReason::BudgetExhausted)
+                            } else {
+                                (TerminationReason::Cancelled, PlanFinishReason::Cancelled)
+                            };
+                            finish_unplanned!(
+                                reason,
+                                None,
+                                finish_reason,
+                                0,
+                                0,
+                                rove_models::Usage::default()
+                            );
+                        };
+                        match decision_result {
+                            Err(err) => {
+                                emit_unplanned!(StreamEvent::PlanApprovalResolved {
+                                    approval_id,
+                                    action: Some(PlanApprovalAction::Reject),
+                                    approved_policy: None,
+                                    feedback: None,
+                                });
+                                finish_unplanned!(
+                                    TerminationReason::Error,
+                                    Some(format!("Plan approval provider failed: {err}")),
+                                    PlanFinishReason::Failed,
+                                    0,
+                                    0,
+                                    rove_models::Usage::default()
+                                );
+                            }
+                            Ok(decision) => {
+                                let action = decision.action();
+                                match decision {
+                                    PlanApprovalDecision::Approve(policy, feedback) => {
+                                        ctx.approval_policy = policy;
+                                        let updated =
+                                            plan_mode.resolve_approved(policy, feedback.clone());
+                                        emit_unplanned!(StreamEvent::PlanApprovalResolved {
+                                            approval_id,
+                                            action: Some(PlanApprovalAction::Approve),
+                                            approved_policy: Some(policy),
+                                            feedback: feedback.clone().map(Box::new),
+                                        });
+                                        emit_unplanned!(StreamEvent::PlanModeUpdated {
+                                            state: Box::new(updated),
+                                        });
+                                        pending_plan_notice = Some(format_plan_feedback_message(
+                                            true,
+                                            Some(policy),
+                                            feedback.as_ref(),
+                                        ));
+                                    }
+                                    PlanApprovalDecision::Revise(feedback) => {
+                                        let updated = plan_mode.resolve_revise(feedback.clone());
+                                        emit_unplanned!(StreamEvent::PlanApprovalResolved {
+                                            approval_id,
+                                            action: Some(PlanApprovalAction::Revise),
+                                            approved_policy: None,
+                                            feedback: feedback.clone().map(Box::new),
+                                        });
+                                        emit_unplanned!(StreamEvent::PlanModeUpdated {
+                                            state: Box::new(updated),
+                                        });
+                                        pending_plan_notice = Some(format_plan_feedback_message(
+                                            false,
+                                            None,
+                                            feedback.as_ref(),
+                                        ));
+                                    }
+                                    PlanApprovalDecision::EndDiscussion(feedback)
+                                    | PlanApprovalDecision::Reject(feedback) => {
+                                        let updated = plan_mode.end_discussion(feedback.clone());
+                                        emit_unplanned!(StreamEvent::PlanApprovalResolved {
+                                            approval_id,
+                                            action: Some(action),
+                                            approved_policy: None,
+                                            feedback: feedback.map(Box::new),
+                                        });
+                                        emit_unplanned!(StreamEvent::PlanModeUpdated {
+                                            state: Box::new(updated),
+                                        });
+                                        finish_unplanned!(
+                                            TerminationReason::Final,
+                                            Some(
+                                                "Plan discussion ended. The draft plan has been preserved."
+                                                    .to_string(),
+                                            ),
+                                            PlanFinishReason::Completed,
+                                            0,
+                                            0,
+                                            rove_models::Usage::default()
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        emit_unplanned!(StreamEvent::ModelStatus {
+                            status: "plan_waiting".to_string(),
+                            message: "Draft plan saved and waiting for review.".to_string(),
+                        });
+                        finish_unplanned!(
+                            TerminationReason::Final,
+                            Some("Draft plan saved and awaiting review.".to_string()),
+                            PlanFinishReason::Completed,
+                            0,
+                            0,
+                            rove_models::Usage::default()
+                        );
+                    }
+                }
+            } else if !restored.active
+                && let Some(approved_policy) = restored.approved_policy
+            {
+                ctx.approval_policy = approved_policy;
+            }
+        }
+
         let inherited_history_len = state.history.len();
         let goal_position = if state.resumes_execution
             && state
@@ -607,13 +1075,9 @@ pub(crate) fn run_unplanned_loop<'a>(
         let kernel_state = KernelState::new(state.history);
         let mut working_memory = state.working_memory;
         working_memory.push(runtime_guidance(&ctx));
-        let subagent_usage_ledger = Arc::clone(&ctx.subagent_usage_ledger);
         let active_instruction_target =
             ActiveInstructionTarget::from_text(&ctx, &state.user_message, "user_task");
-        let deadline = budget.wall_time_deadline().map(tokio::time::Instant::from_std);
-        let run_cancel = cancel_token.child_token();
-        let deadline_cancel = CancellationToken::new();
-        ctx.deadline_cancel = deadline_cancel.clone();
+        let last_plan_snapshot = plan_mode.snapshot();
         let host = UnplannedKernelHost {
             window,
             ctx,
@@ -634,6 +1098,11 @@ pub(crate) fn run_unplanned_loop<'a>(
             observed_paths: Arc::new(Mutex::new(BTreeSet::new())),
             convergence: super::convergence::Convergence::default(),
             next_max_output_tokens: None,
+            plan_mode,
+            last_plan_snapshot,
+            pending_plan_notice,
+            pending_plan_review: None,
+            plan_unsubmitted_nudged: false,
         };
         let mut kernel = run_agent_kernel(
             host,
@@ -645,15 +1114,6 @@ pub(crate) fn run_unplanned_loop<'a>(
             },
             run_cancel.clone(),
         );
-        let mut timed_out_wall = budget.refresh_wall_time(ExecutionPhase::Run).is_err();
-        let mut timed_out_active = policy
-            .budgets
-            .max_active_time_ms
-            .is_some_and(|limit| shared.snapshot().active_execution_ms >= limit);
-        if timed_out_wall || timed_out_active {
-            deadline_cancel.cancel();
-            run_cancel.cancel();
-        }
 
         loop {
             let item = tokio::select! {
@@ -734,7 +1194,7 @@ pub(crate) fn run_unplanned_loop<'a>(
                     yield LoopItem::Event(event);
                 }
                 KernelItem::Finished(result) => {
-                    let (mut reason, direct_output, mut finish_reason) = match result.termination {
+                    let (reason, direct_output, finish_reason) = match result.termination {
                         KernelTermination::Final { output } => {
                             (TerminationReason::Final, Some(output), PlanFinishReason::Completed)
                         }
@@ -798,88 +1258,39 @@ pub(crate) fn run_unplanned_loop<'a>(
                             output,
                             PlanFinishReason::BudgetExhausted,
                         ),
+                        KernelTermination::Extension {
+                            reason: RuntimeKernelStop::PlanDiscussionEnded,
+                            output,
+                        } => (
+                            TerminationReason::Final,
+                            output,
+                            PlanFinishReason::Completed,
+                        ),
+                        KernelTermination::Extension {
+                            reason: RuntimeKernelStop::PlanWaiting,
+                            output,
+                        } => (
+                            TerminationReason::Final,
+                            output,
+                            PlanFinishReason::Completed,
+                        ),
+                        KernelTermination::Extension {
+                            reason: RuntimeKernelStop::PlanApprovalFailed,
+                            output,
+                        } => (
+                            TerminationReason::Error,
+                            output,
+                            PlanFinishReason::Failed,
+                        ),
                     };
-                    if let Err(exhaustion) = budget.record_step_usage(
-                        result.state.model_turns,
-                        tool_budget.consumed(),
-                        result.state.repairs,
-                        &result.state.usage,
-                    ) {
-                        budget.mark_exhausted(exhaustion);
-                        reason = TerminationReason::TokenLimit;
-                        finish_reason = PlanFinishReason::BudgetExhausted;
-                    }
-                    // Tool reservations above already include every child,
-                    // even if its future was dropped during cancellation.
-                    // Charge the other child counters exactly once.
-                    for (model_turns, _tool_calls, repairs, usage) in subagent_usage_ledger
-                        .lock()
-                        .expect("the subagent usage ledger lock is poisoned")
-                        .drain()
-                    {
-                        if let Err(exhaustion) =
-                            budget.record_step_usage(model_turns, 0, repairs, &usage)
-                        {
-                            budget.mark_exhausted(exhaustion);
-                            reason = TerminationReason::TokenLimit;
-                            finish_reason = PlanFinishReason::BudgetExhausted;
-                        }
-                    }
-                    budget.record_runtime_metrics(&shared.snapshot());
-                    if timed_out_wall {
-                        let exhaustion = budget.exhaust_wall_time(ExecutionPhase::Run);
-                        budget.mark_exhausted(exhaustion);
-                        reason = TerminationReason::TimeLimit;
-                        finish_reason = PlanFinishReason::BudgetExhausted;
-                    } else {
-                        let _ = budget.refresh_wall_time(ExecutionPhase::Run);
-                    }
-                    if timed_out_active {
-                        let exhaustion = budget.exhaust_active_time(ExecutionPhase::Run);
-                        budget.mark_exhausted(exhaustion);
-                        reason = TerminationReason::TimeLimit;
-                        finish_reason = PlanFinishReason::BudgetExhausted;
-                    }
-                    yield LoopItem::Event(StreamEvent::ExecutionBudgetUpdated {
-                        phase: ExecutionPhase::Run,
-                        snapshot: Box::new(budget.snapshot()),
-                    });
-
-                    let context = FinalizationContext {
-                        original_goal: &original_goal,
-                        strategy: ExecutionStrategy::React,
+                    finish_unplanned!(
+                        reason,
+                        direct_output,
                         finish_reason,
-                        revisions: &[],
-                        records: &[],
-                        budget: budget.usage(),
-                        direct_output: direct_output.as_deref(),
-                        evidence: (!evidence.is_empty()).then_some(&evidence),
-                    };
-                    let mode = if finish_reason == PlanFinishReason::Completed {
-                        FinalizationMode::Direct
-                    } else {
-                        FinalizationMode::Deterministic
-                    };
-                    let started = finalizer.started_record(&context, mode);
-                    yield LoopItem::Event(StreamEvent::FinalizationStarted {
-                        record: Box::new(started.clone()),
-                    });
-                    let finalized = if mode == FinalizationMode::Direct {
-                        finalizer.direct(&context, started, budget.usage().clone())
-                    } else {
-                        finalizer.deterministic(
-                            &context,
-                            started,
-                            false,
-                            budget.usage().clone(),
-                        )
-                    };
-                    let output = finalized.record.output.clone();
-                    yield LoopItem::Event(StreamEvent::FinalizationCompleted {
-                        record: Box::new(finalized.record),
-                    });
-                    yield LoopItem::Complete { reason, output };
-                    return;
+                        result.state.model_turns,
+                        result.state.repairs,
+                        result.state.usage
+                    );
                 }
             }
         }
@@ -896,6 +1307,9 @@ enum RuntimeKernelStop {
     Tokens,
     Time(ExecutionBudgetDimension),
     Turns,
+    PlanDiscussionEnded,
+    PlanWaiting,
+    PlanApprovalFailed,
 }
 
 fn map_budget_stop(dimension: ExecutionBudgetDimension) -> (RuntimeKernelStop, String) {
@@ -948,6 +1362,11 @@ struct UnplannedKernelHost<'a> {
     observed_paths: Arc<Mutex<BTreeSet<String>>>,
     convergence: super::convergence::Convergence,
     next_max_output_tokens: Option<u32>,
+    plan_mode: Arc<PlanModeRuntime>,
+    last_plan_snapshot: PlanSessionState,
+    pending_plan_notice: Option<String>,
+    pending_plan_review: Option<PendingPlanReviewEffect>,
+    plan_unsubmitted_nudged: bool,
 }
 
 impl AgentKernelHost for UnplannedKernelHost<'_> {
@@ -987,6 +1406,10 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                     yield KernelBeforeModelTurnItem::Event(steer_accepted_event(steer));
                     self.pending_steer_ids.push(accepted);
                 }
+            }
+
+            if let Some(notice) = self.pending_plan_notice.take() {
+                state.history.push(Message::user(notice));
             }
 
             let ptl_triggered = self.ptl_trimmed.swap(false, Ordering::AcqRel);
@@ -1419,17 +1842,24 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
             KernelToolAction::Call(call) => ToolAction::Call(call),
             KernelToolAction::Batch(calls) => ToolAction::Batch(calls),
         };
+        let ctx = &self.ctx;
+        let plan_mode = &self.plan_mode;
+        let last_plan_snapshot = &mut self.last_plan_snapshot;
+        let pending_plan_notice = &mut self.pending_plan_notice;
+        let pending_plan_review = &mut self.pending_plan_review;
+        let deadline_cancel = &self.deadline_cancel;
         let inner = crate::run_loop::scoped_tool_turn(
-            &self.ctx,
+            ctx,
             &mut self.active_instruction_target,
             action,
-            cancel_token,
+            cancel_token.clone(),
         );
         let silence = Arc::clone(&self.silence);
         let observed_paths = Arc::clone(&self.observed_paths);
         let convergence = &mut self.convergence;
         Box::pin(stream! {
             let mut inner = inner;
+            let mut finished_outcome = None;
             while let Some(item) = inner.next().await {
                 match item {
                     ToolTurnItem::Event(event) => {
@@ -1450,7 +1880,20 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                                 observed.insert(mutation.path.clone());
                             }
                         }
+                        let is_completed = matches!(&event, StreamEvent::ToolCallCompleted { .. });
                         yield KernelToolTurnItem::Event(event);
+                        if is_completed {
+                            let current = plan_mode.snapshot();
+                            if current != *last_plan_snapshot {
+                                if !last_plan_snapshot.active && current.active {
+                                    *pending_plan_notice = Some(PLAN_MODE_ENTER_NOTICE.to_string());
+                                }
+                                *last_plan_snapshot = current.clone();
+                                yield KernelToolTurnItem::Event(StreamEvent::PlanModeUpdated {
+                                    state: Box::new(current),
+                                });
+                            }
+                        }
                     }
                     ToolTurnItem::Finished(outcome) => {
                         {
@@ -1467,8 +1910,8 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                                 }
                             }
                         }
-                        yield KernelToolTurnItem::Finished(outcome);
-                        return;
+                        finished_outcome = Some(outcome);
+                        break;
                     }
                     ToolTurnItem::Cancelled => {
                         yield KernelToolTurnItem::Cancelled;
@@ -1476,6 +1919,174 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                     }
                 }
             }
+            drop(inner);
+
+            let Some(outcome) = finished_outcome else {
+                return;
+            };
+            let current = plan_mode.snapshot();
+            if current != *last_plan_snapshot {
+                if !last_plan_snapshot.active && current.active {
+                    *pending_plan_notice = Some(PLAN_MODE_ENTER_NOTICE.to_string());
+                }
+                *last_plan_snapshot = current.clone();
+                yield KernelToolTurnItem::Event(StreamEvent::PlanModeUpdated {
+                    state: Box::new(current),
+                });
+            }
+
+            if plan_mode.is_active() && plan_mode.is_submitted() {
+                let snapshot = plan_mode.snapshot();
+                if let Some(draft) = snapshot.draft.clone() {
+                    if let Some(provider) = ctx.plan_approval_provider.clone() {
+                        let approval_id = rove_core::CallId::new();
+                        let review_snap = plan_mode
+                            .begin_review(approval_id)
+                            .expect("active draft exists");
+                        *last_plan_snapshot = review_snap.clone();
+                        yield KernelToolTurnItem::Event(StreamEvent::PlanModeUpdated {
+                            state: Box::new(review_snap),
+                        });
+                        let offered_modes = offered_plan_modes_for_shared_plan(
+                            ctx,
+                            snapshot
+                                .previous_approval_policy
+                                .unwrap_or(ctx.approval_policy),
+                        );
+                        let actions = PlanApprovalAction::shared_plan_actions();
+                        yield KernelToolTurnItem::Event(StreamEvent::PlanApprovalNeeded {
+                            approval_id,
+                            plan: draft.clone(),
+                            identity: snapshot
+                                .plan_identity
+                                .clone()
+                                .unwrap_or_else(PlanIdentity::fresh),
+                            offered_modes: offered_modes.clone(),
+                            actions: actions.clone(),
+                        });
+                        let request = PlanApprovalRequest {
+                            approval_id,
+                            plan: draft,
+                            offered_modes,
+                            actions,
+                        };
+                        let decision_result = {
+                            let _wait = ctx.shared.waiting();
+                            tokio::select! {
+                                biased;
+                                _ = cancel_token.cancelled() => None,
+                                _ = deadline_cancel.cancelled() => None,
+                                res = async {
+                                    match provider.begin_plan_approval(request).await {
+                                        Ok(pending) => Ok(pending.resolve().await),
+                                        Err(err) => Err(err),
+                                    }
+                                } => Some(res),
+                            }
+                        };
+                        let Some(decision_result) = decision_result else {
+                            yield KernelToolTurnItem::Event(StreamEvent::PlanApprovalResolved {
+                                approval_id,
+                                action: Some(PlanApprovalAction::Reject),
+                                approved_policy: None,
+                                feedback: None,
+                            });
+                            yield KernelToolTurnItem::Cancelled;
+                            return;
+                        };
+                        match decision_result {
+                            Err(err) => {
+                                yield KernelToolTurnItem::Event(StreamEvent::PlanApprovalResolved {
+                                    approval_id,
+                                    action: Some(PlanApprovalAction::Reject),
+                                    approved_policy: None,
+                                    feedback: None,
+                                });
+                                *pending_plan_review =
+                                    Some(PendingPlanReviewEffect::ProviderError(err.to_string()));
+                            }
+                            Ok(decision) => {
+                                let action = decision.action();
+                                match decision {
+                                    PlanApprovalDecision::Approve(policy, feedback) => {
+                                        let updated =
+                                            plan_mode.resolve_approved(policy, feedback.clone());
+                                        *last_plan_snapshot = updated.clone();
+                                        *pending_plan_notice = None;
+                                        yield KernelToolTurnItem::Event(
+                                            StreamEvent::PlanApprovalResolved {
+                                                approval_id,
+                                                action: Some(PlanApprovalAction::Approve),
+                                                approved_policy: Some(policy),
+                                                feedback: feedback.clone().map(Box::new),
+                                            },
+                                        );
+                                        yield KernelToolTurnItem::Event(
+                                            StreamEvent::PlanModeUpdated {
+                                                state: Box::new(updated),
+                                            },
+                                        );
+                                        *pending_plan_review =
+                                            Some(PendingPlanReviewEffect::Approved {
+                                                policy,
+                                                feedback,
+                                            });
+                                    }
+                                    PlanApprovalDecision::Revise(feedback) => {
+                                        let updated = plan_mode.resolve_revise(feedback.clone());
+                                        *last_plan_snapshot = updated.clone();
+                                        yield KernelToolTurnItem::Event(
+                                            StreamEvent::PlanApprovalResolved {
+                                                approval_id,
+                                                action: Some(PlanApprovalAction::Revise),
+                                                approved_policy: None,
+                                                feedback: feedback.clone().map(Box::new),
+                                            },
+                                        );
+                                        yield KernelToolTurnItem::Event(
+                                            StreamEvent::PlanModeUpdated {
+                                                state: Box::new(updated),
+                                            },
+                                        );
+                                        *pending_plan_review =
+                                            Some(PendingPlanReviewEffect::Revise { feedback });
+                                    }
+                                    PlanApprovalDecision::EndDiscussion(feedback)
+                                    | PlanApprovalDecision::Reject(feedback) => {
+                                        let updated = plan_mode.end_discussion(feedback.clone());
+                                        *last_plan_snapshot = updated.clone();
+                                        *pending_plan_notice = None;
+                                        yield KernelToolTurnItem::Event(
+                                            StreamEvent::PlanApprovalResolved {
+                                                approval_id,
+                                                action: Some(action),
+                                                approved_policy: None,
+                                                feedback: feedback.map(Box::new),
+                                            },
+                                        );
+                                        yield KernelToolTurnItem::Event(
+                                            StreamEvent::PlanModeUpdated {
+                                                state: Box::new(updated),
+                                            },
+                                        );
+                                        *pending_plan_review =
+                                            Some(PendingPlanReviewEffect::EndDiscussion);
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        *pending_plan_notice = None;
+                        yield KernelToolTurnItem::Event(StreamEvent::ModelStatus {
+                            status: "plan_waiting".to_string(),
+                            message: "Draft plan saved and waiting for review.".to_string(),
+                        });
+                        *pending_plan_review = Some(PendingPlanReviewEffect::UnattendedWaiting);
+                    }
+                }
+            }
+
+            yield KernelToolTurnItem::Finished(outcome);
         })
     }
 
@@ -1495,6 +2106,61 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
         let limits = self.ctx.shared.limits();
         self.convergence
             .after_tools(state, outcome, &usage, &limits);
+        if let Some(effect) = self.pending_plan_review.take() {
+            match effect {
+                PendingPlanReviewEffect::Approved { policy, feedback } => {
+                    self.ctx.approval_policy = policy;
+                    state
+                        .history
+                        .push(Message::user(format_plan_feedback_message(
+                            true,
+                            Some(policy),
+                            feedback.as_ref(),
+                        )));
+                }
+                PendingPlanReviewEffect::Revise { feedback } => {
+                    state
+                        .history
+                        .push(Message::user(format_plan_feedback_message(
+                            false,
+                            None,
+                            feedback.as_ref(),
+                        )));
+                }
+                PendingPlanReviewEffect::EndDiscussion => {
+                    return Box::pin(async {
+                        KernelHook::stop(
+                            RuntimeKernelStop::PlanDiscussionEnded,
+                            Some(
+                                "Plan discussion ended. The draft plan has been preserved."
+                                    .to_string(),
+                            ),
+                        )
+                    });
+                }
+                PendingPlanReviewEffect::UnattendedWaiting => {
+                    return Box::pin(async {
+                        KernelHook::stop(
+                            RuntimeKernelStop::PlanWaiting,
+                            Some("Draft plan saved and awaiting review.".to_string()),
+                        )
+                    });
+                }
+                PendingPlanReviewEffect::ProviderError(reason) => {
+                    return Box::pin(async move {
+                        KernelHook::stop(
+                            RuntimeKernelStop::PlanApprovalFailed,
+                            Some(format!("Plan approval failed: {reason}")),
+                        )
+                    });
+                }
+            }
+        }
+        if let Some(notice) = self.pending_plan_notice.take()
+            && self.plan_mode.is_active()
+        {
+            state.history.push(Message::user(notice));
+        }
         Box::pin(async { KernelHook::continue_with(()) })
     }
 
@@ -1560,6 +2226,18 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                     ],
                 );
             }
+            if self.plan_mode.is_active()
+                && !self.plan_mode.is_submitted()
+                && !self.plan_unsubmitted_nudged
+                && self.ctx.shared.available()
+            {
+                self.plan_unsubmitted_nudged = true;
+                state.history.push(Message::user(
+                    "Plan mode is still active with no submitted plan. Call update_plan_draft and submit_plan to request review, or clearly conclude your response if no plan is required."
+                        .to_string(),
+                ));
+                return KernelHook::continue_with(KernelFinalAction::Continue);
+            }
             KernelHook::continue_with(KernelFinalAction::Complete)
         })
     }
@@ -1571,10 +2249,11 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
     ) -> BoxStream<'a, KernelToolTurnItem<Self::Event, KernelFinalAction>> {
         let ctx = &self.ctx;
         let convergence = &mut self.convergence;
+        let plan_mode_active = self.plan_mode.is_active();
         Box::pin(stream! {
             let mut prevented = false;
             {
-                let mut checks = convergence.stop_checks(ctx, state, false, cancel_token);
+                let mut checks = convergence.stop_checks(ctx, state, plan_mode_active, cancel_token);
                 while let Some(item) = checks.next().await {
                     match item {
                         KernelToolTurnItem::Event(event) => {
@@ -1694,6 +2373,48 @@ impl UnplannedKernelHost<'_> {
         if !paths.is_empty() {
             let bounded: Vec<String> = paths.into_iter().take(16).collect();
             sections.push(format!("Observed/modified files: {}", bounded.join(", ")));
+        }
+        let plan_snapshot = self.plan_mode.snapshot();
+        if plan_snapshot.active {
+            let mut plan_lines = vec![
+                "Plan mode: active (read-only exploration; workspace mutations blocked until plan approval)."
+                    .to_string(),
+            ];
+            if let Some(draft) = &plan_snapshot.draft {
+                plan_lines.push(format!("Draft plan goal: {}", draft.goal));
+                for step in &draft.steps {
+                    let mark = if step.done { "x" } else { " " };
+                    plan_lines.push(format!("  [{mark}] {}: {}", step.id, step.title));
+                }
+            }
+            sections.push(plan_lines.join("\n"));
+        } else if let Some(approved) = &plan_snapshot.approved_plan {
+            let policy_str = plan_snapshot.approved_policy.map_or("auto", policy_label);
+            let mut plan_lines = vec![format!(
+                "Approved plan (execution policy: {policy_str}): {}",
+                approved.goal
+            )];
+            for step in &approved.steps {
+                let mark = if step.done { "x" } else { " " };
+                plan_lines.push(format!("  [{mark}] {}: {}", step.id, step.title));
+            }
+            if let Some(feedback) = &plan_snapshot.approval_feedback {
+                if let Some(text) = feedback
+                    .feedback
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                {
+                    plan_lines.push(format!("Approval feedback: {text}"));
+                }
+                for comment in &feedback.step_comments {
+                    let trimmed = comment.comment.trim();
+                    if !trimmed.is_empty() {
+                        plan_lines.push(format!("  - Step {}: {}", comment.step_id, trimmed));
+                    }
+                }
+            }
+            sections.push(plan_lines.join("\n"));
         }
         if sections.is_empty() {
             String::new()

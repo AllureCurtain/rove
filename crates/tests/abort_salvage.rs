@@ -277,6 +277,7 @@ impl Harness {
                 user_message: GOAL.to_string(),
                 content_blocks: Vec::new(),
                 resume_state,
+                start_in_plan_mode: false,
             },
             Some(trace_writer),
         );

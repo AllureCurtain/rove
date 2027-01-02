@@ -32,6 +32,7 @@ pub(crate) async fn start_product_review_runtime(
         workspace: None,
         provider: None,
         product_session_id: None,
+        start_in_plan_mode: false,
     };
     let mut review_workspace = workspace.clone();
     review_workspace.state_dir = state_root.clone();
