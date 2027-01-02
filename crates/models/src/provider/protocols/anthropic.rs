@@ -84,16 +84,20 @@ impl WireProtocol for AnthropicMessagesProtocol {
         }
 
         if cache {
-            let ttl = match input.protocol_options.get("prompt_cache_ttl") {
-                None => "5m",
-                Some(value) => value
-                    .as_str()
-                    .filter(|ttl| matches!(*ttl, "5m" | "1h"))
-                    .ok_or_else(|| {
-                        ModelError::InvalidConfiguration("prompt_cache_ttl must be 5m or 1h".into())
-                    })?,
+            let marker = match input.protocol_options.get("prompt_cache_ttl") {
+                None => serde_json::json!({"type": "ephemeral"}),
+                Some(value) => {
+                    let ttl = value
+                        .as_str()
+                        .filter(|ttl| matches!(*ttl, "5m" | "1h"))
+                        .ok_or_else(|| {
+                            ModelError::InvalidConfiguration(
+                                "prompt_cache_ttl must be 5m or 1h".into(),
+                            )
+                        })?;
+                    serde_json::json!({"type": "ephemeral", "ttl": ttl})
+                }
             };
-            let marker = serde_json::json!({"type": "ephemeral", "ttl": ttl});
             let texts: Vec<_> = match input.turn {
                 Some(turn) if !turn.system_blocks.is_empty() => turn
                     .system_blocks
@@ -258,11 +262,18 @@ fn format_anthropic_message(message: &Message) -> serde_json::Value {
         }
         Role::Tool => {
             let block = if let Some(id) = &message.tool_call_id {
-                serde_json::json!({
+                let mut block = serde_json::json!({
                     "type": "tool_result",
                     "tool_use_id": id,
                     "content": message.content,
-                })
+                });
+                if matches!(
+                    message.tool_result_status,
+                    Some(crate::ToolResultStatus::Error | crate::ToolResultStatus::Rejected)
+                ) {
+                    block["is_error"] = serde_json::Value::Bool(true);
+                }
+                block
             } else {
                 serde_json::json!({
                     "type": "text",
@@ -868,6 +879,33 @@ mod tests {
                 protocol_options: &serde_json::json!({"prompt_cache_ttl":ttl}),
             })
         };
+        let default_body = protocol
+            .build_request(&WireRequestInput {
+                turn: Some(&turn),
+                model: "claude-test",
+                messages: &turn.messages,
+                tools: &turn.tools,
+                options: &ProviderOptions::default(),
+                protocol_options: &serde_json::json!({}),
+            })
+            .unwrap()
+            .body;
+        let expected_default = serde_json::json!({"type": "ephemeral"});
+        assert_eq!(default_body["max_tokens"], 16384);
+        assert_eq!(default_body["system"][1]["text"], "workspace");
+        assert_eq!(default_body["system"][1]["cache_control"], expected_default);
+        assert_eq!(default_body["tools"][0]["cache_control"], expected_default);
+        assert_eq!(
+            default_body["messages"][1]["content"][1]["cache_control"],
+            expected_default
+        );
+        assert!(
+            default_body["system"][1]["cache_control"]
+                .get("ttl")
+                .is_none()
+        );
+        assert_eq!(default_body.to_string().matches("cache_control").count(), 3);
+
         for ttl in ["5m", "1h"] {
             let body = build(ttl).unwrap().body;
             assert_eq!(body["max_tokens"], 16384);
@@ -881,6 +919,36 @@ mod tests {
             assert_eq!(body.to_string().matches("cache_control").count(), 3);
         }
         assert!(build("invalid").is_err());
+    }
+
+    #[test]
+    fn tool_result_sets_is_error_only_for_error_and_rejected() {
+        for (status, expect_is_error) in [
+            (Some(crate::ToolResultStatus::Error), true),
+            (Some(crate::ToolResultStatus::Rejected), true),
+            (Some(crate::ToolResultStatus::Ok), false),
+            (None, false),
+        ] {
+            let message = match status {
+                Some(status) => Message::tool_with_status(
+                    "output",
+                    Some("toolu_1".to_string()),
+                    None,
+                    None,
+                    status,
+                ),
+                None => Message::tool("output", Some("toolu_1".to_string())),
+            };
+            let formatted = format_anthropic_message(&message);
+            let block = &formatted["content"][0];
+            assert_eq!(block["type"], "tool_result");
+            assert_eq!(block["tool_use_id"], "toolu_1");
+            if expect_is_error {
+                assert_eq!(block.get("is_error"), Some(&serde_json::json!(true)));
+            } else {
+                assert!(block.get("is_error").is_none());
+            }
+        }
     }
 
     #[test]

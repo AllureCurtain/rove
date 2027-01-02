@@ -380,4 +380,94 @@ mod tests {
             ))
         ));
     }
+
+    #[tokio::test]
+    async fn session_affinity_header_is_preserved_when_continuation_is_disabled() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 4096];
+            let header_end = loop {
+                let read = socket.read(&mut buffer).await.unwrap();
+                if read == 0 {
+                    break request.len();
+                }
+                request.extend_from_slice(&buffer[..read]);
+                if let Some(pos) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            let content_length = String::from_utf8_lossy(&request[..header_end])
+                .lines()
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(str::to_string)
+                })
+                .and_then(|value| value.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            while request.len() < header_end + content_length {
+                let read = socket.read(&mut buffer).await.unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+            }
+            let _ = sender.send(request);
+            let body = "data: [DONE]\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        let client = ProviderClient::new(
+            ProviderClientConfig {
+                client_namespace: "openai-responses".to_string(),
+                base_url: format!("http://{address}/v1"),
+                model: "gpt-test".to_string(),
+                auth: ResolvedAuth::bearer("test-secret").unwrap(),
+                headers: Vec::new(),
+                options: ProviderOptions::default(),
+                protocol_options: serde_json::json!({ "session_affinity": true }),
+            },
+            Arc::new(crate::provider::protocols::OpenAiResponsesProtocol::new()),
+            Arc::new(Transport::new(Default::default()).unwrap()),
+        )
+        .unwrap();
+
+        let mut turn = crate::ModelTurnRequest::new(vec![Message::user("hello")], Vec::new());
+        turn.disable_continuation = true;
+        turn.session_affinity = Some("affinity-key".to_string());
+        turn.cache_key_anchor = Some("cache-anchor".to_string());
+
+        let events = client.stream_request(&turn).collect::<Vec<_>>().await;
+        server.await.unwrap();
+
+        assert!(events.iter().all(Result::is_ok), "{events:?}");
+        let raw_request = receiver.await.unwrap();
+        let header_end = raw_request
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .unwrap();
+        let headers_lower =
+            String::from_utf8_lossy(&raw_request[..header_end]).to_ascii_lowercase();
+        assert!(headers_lower.contains("x-session-affinity: affinity-key"));
+
+        let body: serde_json::Value =
+            serde_json::from_slice(&raw_request[header_end + 4..]).unwrap();
+        assert_eq!(body["store"], serde_json::Value::Bool(false));
+        assert!(body.get("previous_response_id").is_none());
+        assert_eq!(body["prompt_cache_key"], "cache-anchor");
+    }
 }

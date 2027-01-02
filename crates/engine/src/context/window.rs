@@ -6,13 +6,13 @@ use rove_models::{Message, ModelToolSchema};
 
 #[derive(Default)]
 pub(crate) struct TurnWindow {
-    pub goal_position: usize,
+    pub goal_position: Option<usize>,
     pub compacted: usize,
+    pub ratio: usize,
     schema_tokens: usize,
     sent: Option<SentPrompt>,
     anchor: Option<SentPrompt>,
     samples: Vec<usize>,
-    ratio: usize,
     lower_count: usize,
     last_response: Option<std::time::Instant>,
 }
@@ -26,7 +26,7 @@ struct SentPrompt {
 }
 
 impl TurnWindow {
-    pub fn new(goal_position: usize, tools: &[ModelToolSchema]) -> Self {
+    pub fn new(goal_position: Option<usize>, tools: &[ModelToolSchema]) -> Self {
         let schema_tokens = if tools.is_empty() {
             0
         } else {
@@ -73,15 +73,21 @@ impl TurnWindow {
 
     /// Collapse only durable older payloads. Changing the in-memory view freezes
     /// the projection for every later turn while leaving canonical history intact.
-    pub fn microcompact(&self, history: &mut [Message], soft: usize) -> Option<&'static str> {
-        let history = &mut history[self.compacted..];
+    pub fn microcompact(
+        &self,
+        history: &mut [Message],
+        prefix_tokens: usize,
+        soft: usize,
+    ) -> Option<&'static str> {
+        let start = self.compacted.min(history.len());
+        let history = &mut history[start..];
         let cold = self
             .last_response
             .is_none_or(|t| t.elapsed().as_secs() >= 300);
         let units = super::manager::replay_safe_history_suffix_units(history);
         let older = units.get(units.len().checked_sub(2)?)?.start;
         let mut candidates = Vec::new();
-        let mut saving = 0;
+        let mut saving = 0usize;
         for (i, msg) in history[..older].iter().enumerate() {
             if msg.role != rove_models::Role::Tool || msg.content.len() < 4096 {
                 continue;
@@ -109,11 +115,12 @@ impl TurnWindow {
                 estimate_text_tokens(&msg.content).saturating_sub(estimate_text_tokens(&text));
             candidates.push((i, text));
         }
+        let saving = saving.saturating_mul(self.ratio).div_ceil(100);
+        let unanchored = prefix_tokens + estimate_messages_tokens(history) + self.schema_tokens;
         let pressure = self
             .anchor
             .as_ref()
-            .map_or(0, |a| a.actual)
-            .max(estimate_messages_tokens(history) + self.schema_tokens);
+            .map_or(unanchored, |a| a.actual.max(unanchored));
         if candidates.is_empty()
             || (!cold
                 && (pressure < soft.saturating_mul(9) / 10
@@ -230,19 +237,61 @@ mod tests {
                 title: None,
             });
         let mut messages = vec![old.clone(), Message::assistant("recent"), old.clone()];
-        let mut window = TurnWindow::new(0, &[]);
+        let mut window = TurnWindow::new(Some(0), &[]);
         window.last_response = Some(std::time::Instant::now());
-        assert_eq!(window.microcompact(&mut messages, 100_000), None);
-        assert_eq!(window.microcompact(&mut messages, 6500), Some("micro_hot"));
+        assert_eq!(window.microcompact(&mut messages, 0, 100_000), None);
+        assert_eq!(
+            window.microcompact(&mut messages, 0, 6500),
+            Some("micro_hot")
+        );
         assert_eq!(messages[2], old);
         assert!(messages[0].content.contains("artifact-1"));
         messages[0] = old;
         window.last_response = None;
         assert_eq!(
-            window.microcompact(&mut messages, 100_000),
+            window.microcompact(&mut messages, 0, 100_000),
             Some("micro_cold")
         );
-        assert_eq!(window.microcompact(&mut messages, 100_000), None);
+        assert_eq!(window.microcompact(&mut messages, 0, 100_000), None);
+    }
+
+    #[test]
+    fn microcompaction_includes_prefix_tokens_and_scales_saving_by_ratio() {
+        let mut old = Message::tool_with_status(
+            "x".repeat(8_000),
+            None,
+            None,
+            Some("read_file".into()),
+            rove_models::ToolResultStatus::Ok,
+        );
+        old.content_blocks
+            .push(rove_models::ContentBlock::RichReference {
+                kind: "tool_artifact".into(),
+                reference: "artifact-2".into(),
+                mime_type: None,
+                title: None,
+            });
+        let mut messages = vec![old.clone(), Message::assistant("recent"), old.clone()];
+        let mut window = TurnWindow::new(Some(0), &[]);
+        window.last_response = Some(std::time::Instant::now());
+        // History alone (~4,000 tokens) is below 90% of soft=10,000 (9,000),
+        // but prefix_tokens=6,000 pushes pressure to ~10,000 >= 9,000 and the
+        // saving (~2,000 tokens >= 1,500) drops pressure below soft=10,000.
+        assert_eq!(window.microcompact(&mut messages, 0, 10_000), None);
+        assert_eq!(
+            window.microcompact(&mut messages, 6_000, 10_000),
+            Some("micro_hot")
+        );
+
+        // Reset and check ratio scaling: with ratio=200, saving doubles so
+        // pressure=12,000 drops below soft=10,000 even when raw saving (~2,000)
+        // would leave pressure >= 10,000.
+        messages[0] = old;
+        window.ratio = 200;
+        assert_eq!(
+            window.microcompact(&mut messages, 8_000, 10_000),
+            Some("micro_hot")
+        );
     }
 
     #[test]
@@ -276,7 +325,7 @@ mod tests {
 
     #[test]
     fn calibration_uses_exact_extensions_and_reacts_asymmetrically() {
-        let mut window = TurnWindow::new(0, &[]);
+        let mut window = TurnWindow::new(Some(0), &[]);
         let mut messages = vec![Message::user("中文注释".repeat(10))];
         assert_eq!(window.estimate(&messages), 44);
         let mut actual = 50;

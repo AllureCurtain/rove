@@ -52,6 +52,7 @@ pub struct TraceWriter {
     next_seq: Arc<AtomicU64>,
     failed: Arc<AtomicBool>,
     acknowledged_dispatch: Arc<Mutex<Option<CallId>>>,
+    history_projector: Arc<Mutex<super::history_projection::HistoryProjector>>,
 }
 
 /// Acknowledges a trace event only after append, flush and index persistence.
@@ -71,6 +72,28 @@ impl TraceFence<'_> {
                 .acknowledged_dispatch
                 .lock()
                 .expect("trace acknowledgement lock") = Some(call_id);
+        }
+        Ok(())
+    }
+
+    pub fn append_with_history(
+        self,
+        raw_event: &StreamEvent,
+        persisted_event: &StreamEvent,
+        project_history: bool,
+    ) -> std::io::Result<()> {
+        self.append(persisted_event)?;
+        if project_history {
+            let mut projector = self
+                .0
+                .history_projector
+                .lock()
+                .expect("history projector lock");
+            let items = projector.project(raw_event);
+            for item in items {
+                let seq = self.0.append_history_with_seq(&item)?;
+                projector.recorded(&item, seq);
+            }
         }
         Ok(())
     }
@@ -118,6 +141,9 @@ impl TraceWriter {
             next_seq: Arc::new(AtomicU64::new(1)),
             failed: Arc::new(AtomicBool::new(false)),
             acknowledged_dispatch: Arc::new(Mutex::new(None)),
+            history_projector: Arc::new(Mutex::new(
+                super::history_projection::HistoryProjector::new(),
+            )),
         })
     }
 
@@ -565,5 +591,116 @@ mod tests {
         let line: TraceLine = serde_json::from_str(written.trim())
             .unwrap_or_else(|error| panic!("{error}: {written}"));
         assert_eq!(line.seq, 1);
+    }
+
+    #[test]
+    fn fence_append_with_history_projects_ui_and_history_and_respects_flag() {
+        use crate::types::{JobId, PromptCompactionState, SessionId};
+        use rove_core::history::HistoryItem;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let writer = TraceWriter::new(dir.path()).unwrap();
+
+        let started = StreamEvent::RunStarted {
+            run_id: RunId::new(),
+            job_id: JobId::new(),
+            user_message: "first message".to_string(),
+            content_blocks: Vec::new(),
+        };
+        let assistant = StreamEvent::LlmMessage {
+            full: "reply one".to_string(),
+            usage: rove_models::Usage::default(),
+            tool_calls: Vec::new(),
+            assistant_turn: None,
+            aborted: false,
+        };
+        let steer_accepted = StreamEvent::SteerAccepted {
+            id: "s1".to_string(),
+            content: "second message".to_string(),
+        };
+        let steer_applied = StreamEvent::SteerApplied {
+            id: "s1".to_string(),
+            content_blocks: Vec::new(),
+        };
+        let compacted = StreamEvent::PromptCompacted {
+            summary: Some("summarized first turn".to_string()),
+            state: PromptCompactionState {
+                retained_history_messages: Some(1),
+                source_message_count: 2,
+                ..PromptCompactionState::default()
+            },
+            usage: None,
+        };
+
+        for event in [
+            &started,
+            &assistant,
+            &steer_accepted,
+            &steer_applied,
+            &compacted,
+        ] {
+            writer
+                .fence()
+                .append_with_history(event, event, true)
+                .unwrap();
+        }
+
+        let lines: Vec<TraceLine> = fs::read_to_string(writer.path())
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+
+        let ui_count = lines
+            .iter()
+            .filter(|line| matches!(line.event, TraceEntry::Ui(_)))
+            .count();
+        assert_eq!(ui_count, 5);
+
+        let history_records: Vec<(u64, HistoryItem)> = lines
+            .iter()
+            .filter_map(|line| match &line.event {
+                TraceEntry::History(item) => Some((line.seq, item.clone())),
+                _ => None,
+            })
+            .collect();
+        // RunStarted (1), LlmMessage (1), SteerApplied (1), PromptCompacted (1)
+        assert_eq!(history_records.len(), 4);
+        assert!(matches!(history_records[0].1, HistoryItem::Message(_)));
+        assert!(matches!(history_records[1].1, HistoryItem::Message(_)));
+        assert!(matches!(history_records[2].1, HistoryItem::Message(_)));
+        let expected_cutoff = history_records[1].0;
+        match &history_records[3].1 {
+            HistoryItem::Compacted(item) => {
+                assert_eq!(item.compacted_through_seq, Some(expected_cutoff));
+                assert_eq!(item.summary, "summarized first turn");
+                assert_eq!(item.covered_messages, 2);
+            }
+            other => panic!("expected compacted item, got {other:?}"),
+        }
+
+        // When project_history is false, only TraceEntry::Ui is written.
+        let disabled_dir = tempfile::TempDir::new().unwrap();
+        let disabled_writer = TraceWriter::new(disabled_dir.path()).unwrap();
+        let _ = SessionId::new();
+        disabled_writer
+            .fence()
+            .append_with_history(&started, &started, false)
+            .unwrap();
+        disabled_writer
+            .fence()
+            .append_with_history(&compacted, &compacted, false)
+            .unwrap();
+        let disabled_lines: Vec<TraceLine> = fs::read_to_string(disabled_writer.path())
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(disabled_lines.len(), 2);
+        assert!(
+            disabled_lines
+                .iter()
+                .all(|line| matches!(line.event, TraceEntry::Ui(_)))
+        );
     }
 }

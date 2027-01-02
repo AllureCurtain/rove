@@ -1,6 +1,7 @@
 //! Direct execution and shared runtime context for planned and delegated work.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -46,7 +47,7 @@ use rove_foundation::execution::{
     ExecutionStrategy, FinalizationMode, PlanFinishReason,
 };
 use rove_foundation::prompt_metadata::{
-    PromptBuildMetadata, tool_signature, workspace_fingerprint,
+    PromptBuildMetadata, estimate_messages_tokens, tool_signature, workspace_fingerprint,
 };
 use rove_foundation::root::Workspace;
 use rove_foundation::types::{
@@ -402,6 +403,9 @@ pub(crate) fn enrich_prompt_metadata(
         .prompt_cache_key
         .clone_from(&ctx.compaction.cache_key_anchor);
     metadata
+        .cache_key_anchor
+        .clone_from(&ctx.compaction.cache_key_anchor);
+    metadata
 }
 
 /// Observability text for one invalidation event. Counts and facts only —
@@ -518,6 +522,7 @@ pub(crate) struct RunLoopState {
     pub session_summary: Option<String>,
     pub history: Vec<Message>,
     pub step: u32,
+    pub resumes_execution: bool,
     pub execution_lifecycle: ExecutionLifecycleState,
 }
 
@@ -568,8 +573,21 @@ pub(crate) fn run_unplanned_loop<'a>(
             .map(|limit| limit.saturating_sub(budget.usage().model_repairs))
             .unwrap_or(remaining_turns);
         let initial_total_tokens = budget.usage().total_tokens;
-        let window = TurnWindow::new(state.history.len(), &ctx.model_schemas());
+        let inherited_history_len = state.history.len();
+        let goal_position = if state.resumes_execution
+            && state
+                .history
+                .iter()
+                .any(|message| message.role == rove_models::Role::User)
+        {
+            None
+        } else {
+            Some(inherited_history_len)
+        };
+        let window = TurnWindow::new(goal_position, &ctx.model_schemas());
         let kernel_state = KernelState::new(state.history);
+        let mut working_memory = state.working_memory;
+        working_memory.push(runtime_guidance(&ctx));
         let subagent_usage_ledger = Arc::clone(&ctx.subagent_usage_ledger);
         let active_instruction_target =
             ActiveInstructionTarget::from_text(&ctx, &state.user_message, "user_task");
@@ -581,7 +599,7 @@ pub(crate) fn run_unplanned_loop<'a>(
             ctx,
             user_message: state.user_message,
             content_blocks: state.content_blocks,
-            working_memory: state.working_memory,
+            working_memory,
             compact_summary: state.compact_summary,
             session_summary: state.session_summary,
             compaction: None,
@@ -593,6 +611,10 @@ pub(crate) fn run_unplanned_loop<'a>(
             silent_turn_attempts: 0,
             silence: Arc::new(Mutex::new(SilentTurnEvidence::default())),
             active_instruction_target,
+            inherited_history_len,
+            ptl_trimmed: Arc::new(AtomicBool::new(false)),
+            pending_cache_break_reason: None,
+            observed_paths: Arc::new(Mutex::new(BTreeSet::new())),
         };
         let mut kernel = run_agent_kernel(
             host,
@@ -807,6 +829,10 @@ struct UnplannedKernelHost<'a> {
     /// borrow that created them.
     silence: Arc<Mutex<SilentTurnEvidence>>,
     active_instruction_target: ActiveInstructionTarget,
+    inherited_history_len: usize,
+    ptl_trimmed: Arc<AtomicBool>,
+    pending_cache_break_reason: Option<String>,
+    observed_paths: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl AgentKernelHost for UnplannedKernelHost<'_> {
@@ -851,9 +877,18 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                 }
             }
 
-            if let Some(soft) = self.ctx.context_manager.soft_limit()
-                && let Some(mode) = self.window.microcompact(&mut state.history, soft) {
-                yield KernelBeforeModelTurnItem::Event(StreamEvent::ModelStatus {status: mode.into(), message:"Older tool output folded into durable artifact references".into()});
+            let ptl_triggered = self.ptl_trimmed.swap(false, Ordering::AcqRel);
+            let mut goal = Message::user(&self.user_message);
+            goal.content_blocks.clone_from(&self.content_blocks);
+            if let Some(soft) = self.ctx.context_manager.soft_limit() {
+                let prefix_tokens = self.prefix_tokens(&goal);
+                if let Some(mode) = self.window.microcompact(&mut state.history, prefix_tokens, soft) {
+                    self.pending_cache_break_reason = Some(mode.to_string());
+                    yield KernelBeforeModelTurnItem::Event(StreamEvent::ModelStatus {
+                        status: mode.into(),
+                        message: "Older tool output folded into durable artifact references".into(),
+                    });
+                }
             }
             let scoped = scoped_prompt_for_target(&self.ctx, &self.active_instruction_target);
             let overlays = scoped_prompt_events(&self.ctx, &self.active_instruction_target, &scoped);
@@ -882,6 +917,7 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
             let mut projected_summary = None;
             if let Some(application) = invalidation {
                 if application.repaired {
+                    self.pending_cache_break_reason = Some("memory_invalidation".to_string());
                     yield KernelBeforeModelTurnItem::Event(StreamEvent::ModelStatus {
                         status: "memory_invalidation".to_string(),
                         message: memory_invalidation_message(&application.report),
@@ -899,19 +935,17 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
             // verbatim copies of deleted memory redact out of what the model
             // sees while the trace event and checkpoint keep the original —
             // re-derivation replays the same input to the same redactions.
-            let mut turn_working_memory = self.working_memory.clone();
-            turn_working_memory.push(runtime_guidance(&self.ctx));
             let mut pruning = PruningFacts::default();
-            let mut goal = Message::user(&self.user_message);
-            goal.content_blocks.clone_from(&self.content_blocks);
             let mut context = self.ctx.context_manager.build_turn(
-                &self.window, goal.clone(),
-                &turn_working_memory,
+                &self.window,
+                goal.clone(),
+                &self.working_memory,
                 projected_summary.as_deref().or(self.compact_summary.as_deref()),
-                prompt_history, &[],
+                prompt_history,
+                &[],
             );
 
-            if context.over_hard_limit {
+            if context.over_hard_limit && !ptl_triggered {
                 yield KernelBeforeModelTurnItem::Stop {
                     reason: RuntimeKernelStop::TokenLimit,
                     output: Some("context exceeds configured hard token budget".to_string()),
@@ -919,27 +953,52 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                 return;
             }
 
-            if context.auto_compaction_needed && context.dropped_history_messages > 0 {
-                let compacted_count = context.dropped_history_messages.min(state.history.len());
-                // The compaction input projects through the erasure-shingle
-                // lens before the summary model ever reads it: structural
-                // projection withdraws memory tool results, but prose copies
-                // of deleted memory are plain text nothing structural
-                // recognizes, and a summary model reading them re-copies them
-                // into fresh prose every time the prefix drops. This is not
-                // live-context rewriting — the transcript is a one-shot
-                // serialization to a separate summarizer, and erased content
-                // must never reach any model. With no shingles outstanding
-                // the projection returns the input unchanged.
-                let mut compaction_input = self.ctx.memory_guard.as_ref().map_or_else(
-                    || prompt_history[self.window.compacted..self.window.compacted + compacted_count].to_vec(),
-                    |guard| {
-                        let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
-                        guard.project_compaction_input(&prompt_history[self.window.compacted..self.window.compacted + compacted_count])
-                    },
-                );
-                let mut flush_notes = Vec::new();
+            if (context.auto_compaction_needed && context.dropped_history_messages > 0)
+                || ptl_triggered
+            {
+                let remaining_len = prompt_history.len().saturating_sub(self.window.compacted);
+                let raw_compacted = if context.dropped_history_messages > 0 {
+                    context.dropped_history_messages.min(remaining_len)
+                } else {
+                    let remaining = &prompt_history[self.window.compacted.min(prompt_history.len())..];
+                    let units = crate::context::manager::replay_safe_history_suffix_units(remaining);
+                    if units.len() >= 2 {
+                        let drop_idx = units
+                            .len()
+                            .div_ceil(5)
+                            .saturating_sub(1)
+                            .min(units.len() - 2);
+                        units[drop_idx].end
+                    } else {
+                        0
+                    }
+                };
+                let mut target_end = self.window.compacted + raw_compacted;
+                if self.window.compacted < self.inherited_history_len
+                    && target_end < self.inherited_history_len
+                {
+                    target_end = self.inherited_history_len.min(prompt_history.len());
+                }
+                let compacted_count = target_end.saturating_sub(self.window.compacted);
                 if compacted_count > 0 {
+                    // The compaction input projects through the erasure-shingle
+                    // lens before the summary model ever reads it: structural
+                    // projection withdraws memory tool results, but prose copies
+                    // of deleted memory are plain text nothing structural
+                    // recognizes, and a summary model reading them re-copies them
+                    // into fresh prose every time the prefix drops. This is not
+                    // live-context rewriting — the transcript is a one-shot
+                    // serialization to a separate summarizer, and erased content
+                    // must never reach any model. With no shingles outstanding
+                    // the projection returns the input unchanged.
+                    let mut compaction_input = self.ctx.memory_guard.as_ref().map_or_else(
+                        || prompt_history[self.window.compacted..self.window.compacted + compacted_count].to_vec(),
+                        |guard| {
+                            let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
+                            guard.project_compaction_input(&prompt_history[self.window.compacted..self.window.compacted + compacted_count])
+                        },
+                    );
+                    let mut flush_notes = Vec::new();
                     // Notes extract from the PROJECTED compaction input, never
                     // the raw history: the session-notes file is a persistent
                     // copy no scan re-visits (the erasure scan is one-shot per
@@ -962,96 +1021,148 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                             notes: flush_notes.clone(),
                         });
                     }
-                }
 
-                let compaction = self
-                    .compaction
-                    .get_or_insert_with(|| self.ctx.compaction.clone());
-                if let Some(previous) = projected_summary.as_deref().or(self.compact_summary.as_deref()) {
-                    compaction_input.insert(0, crate::context::compact_summary_message(previous));
-                }
-                if compaction.enabled && compaction.cache_key_anchor.is_some() && self.ctx.context_manager.soft_limit().is_some()
-                    && self.ctx.model.capabilities().tool_calls && self.ctx.model.history_protocol() != "legacy" {
-                    let mut prefix = vec![Message::system(self.ctx.context_manager.system_prompt())];
-                    prefix.extend_from_slice(&turn_working_memory);
-                    let summary_count = usize::from(self.compact_summary.is_some());
-                    let position = self.window.goal_position.saturating_sub(self.window.compacted);
-                    if position < compacted_count { compaction_input.insert(summary_count + position, goal.clone()); }
-                    prefix.extend_from_slice(&compaction_input);
-                    compaction.fork = Some(rove_models::ModelTurnRequest::new(prefix, self.ctx.model_schemas()).with_cache_anchor(compaction.cache_key_anchor.clone()));
-                }
-                let update = match maybe_compact_history(
-                    compaction,
-                    self.ctx.model,
-                    &compaction_input,
-                    flush_notes,
-                    CompactionTrigger::Automatic,
-                    chrono::Utc::now(),
-                    cancel_token,
-                )
-                .await
-                {
-                    Ok(update) => Some(update),
-                    Err(CompactionDecline::Cancelled(usage)) => {
-                        state.usage.accumulate(&usage);
-                        return;
+                    let compaction = self
+                        .compaction
+                        .get_or_insert_with(|| self.ctx.compaction.clone());
+                    let summary_count = usize::from(
+                        projected_summary
+                            .as_deref()
+                            .or(self.compact_summary.as_deref())
+                            .is_some(),
+                    );
+                    if let Some(previous) = projected_summary.as_deref().or(self.compact_summary.as_deref()) {
+                        compaction_input.insert(0, crate::context::compact_summary_message(previous));
                     }
-                    Err(_) => None,
-                };
-                if let Some(mut update) = update {
-                    state.usage.accumulate(&update.usage);
-                    let usage = (update.usage != rove_models::Usage::default()).then_some(update.usage);
-                    pruning = update.pruning.clone();
-                    let summary_for_event = update.summary.clone();
-                    if let Some(summary) = update.summary {
+                    if compaction.enabled
+                        && compaction.cache_key_anchor.is_some()
+                        && self.ctx.context_manager.soft_limit().is_some()
+                        && self.ctx.model.capabilities().tool_calls
+                        && self.ctx.model.history_protocol() != "legacy"
+                    {
+                        let mut prefix = vec![Message::system(self.ctx.context_manager.system_prompt())];
+                        prefix.extend_from_slice(&self.working_memory);
+                        if let Some(goal_pos) = self.window.goal_position {
+                            let position = goal_pos.saturating_sub(self.window.compacted);
+                            if self.window.compacted <= goal_pos && position < compacted_count {
+                                compaction_input.insert(summary_count + position, goal.clone());
+                            }
+                        }
+                        prefix.extend_from_slice(&compaction_input);
+                        compaction.fork = Some(
+                            rove_models::ModelTurnRequest::new(prefix, self.ctx.model_schemas())
+                                .with_cache_anchor(compaction.cache_key_anchor.clone()),
+                        );
+                    }
+                    let update = match maybe_compact_history(
+                        compaction,
+                        self.ctx.model,
+                        &compaction_input,
+                        flush_notes,
+                        CompactionTrigger::Automatic,
+                        chrono::Utc::now(),
+                        cancel_token,
+                    )
+                    .await
+                    {
+                        Ok(update) => Some(update),
+                        Err(CompactionDecline::Cancelled(usage)) => {
+                            state.usage.accumulate(&usage);
+                            return;
+                        }
+                        Err(_) => None,
+                    };
+                    let mut compacted_with_summary = false;
+                    if let Some(mut update) = update {
+                        state.usage.accumulate(&update.usage);
+                        let usage = (update.usage != rove_models::Usage::default()).then_some(update.usage);
+                        pruning = update.pruning.clone();
+                        let summary_for_event = if let Some(mut summary) = update.summary {
+                            compacted_with_summary = true;
+                            self.window.compacted += compacted_count;
+                            let tail = prompt_history.len().saturating_sub(self.window.compacted);
+                            let keep_goal = usize::from(
+                                self.window
+                                    .goal_position
+                                    .is_some_and(|pos| self.window.compacted <= pos),
+                            );
+                            update.state.retained_history_messages = Some(
+                                (tail + keep_goal).saturating_sub(self.pending_steer_ids.len()),
+                            );
+                            let reinjection =
+                                self.state_reinjection_section(&summary, &compaction_input);
+                            if !reinjection.is_empty() {
+                                summary.push_str("\n\n");
+                                summary.push_str(&reinjection);
+                            }
+                            let summary = if let Some(guard) = self.ctx.memory_guard.as_ref() {
+                                let mut guard =
+                                    guard.lock().unwrap_or_else(|error| error.into_inner());
+                                guard.project_erasure_text(&summary)
+                            } else {
+                                summary
+                            };
+                            self.compact_summary = Some(summary.clone());
+                            self.pending_cache_break_reason = Some("compaction".to_string());
+                            Some(summary)
+                        } else {
+                            None
+                        };
+                        yield KernelBeforeModelTurnItem::Event(StreamEvent::PromptCompacted {
+                            usage,
+                            summary: summary_for_event,
+                            state: update.state,
+                        });
+                        if self.max_total_tokens.is_some_and(|limit| {
+                            self.initial_total_tokens.saturating_add(u64::from(state.usage.total_tokens)) >= limit
+                        }) {
+                            yield KernelBeforeModelTurnItem::Stop {
+                                reason: RuntimeKernelStop::TokenLimit,
+                                output: Some("global model token budget exhausted by compaction".to_string()),
+                            };
+                            return;
+                        }
+                    }
+                    if ptl_triggered && !compacted_with_summary {
                         self.window.compacted += compacted_count;
-                        let tail = (prompt_history.len()).saturating_sub(self.window.compacted);
-                        let keep_goal = usize::from(self.window.compacted <= self.window.goal_position);
-                        update.state.retained_history_messages = Some((tail + keep_goal).saturating_sub(self.pending_steer_ids.len()));
-                        self.compact_summary = Some(summary);
+                        self.pending_cache_break_reason = Some("ptl_truncate".to_string());
                     }
-                    yield KernelBeforeModelTurnItem::Event(StreamEvent::PromptCompacted {
-                        usage,
-                        summary: summary_for_event,
-                        state: update.state,
+
+                    // Rebuilt so the summary reaches the model on the turn that
+                    // dropped the history it stands for. Without this the turn goes
+                    // out with the history gone and nothing in its place, and the
+                    // summary only lands on the next one. PlanReact already
+                    // rebuilds here; the two loops now agree. The summary may be
+                    // brand new this turn, so it re-projects through the guard —
+                    // cheap on the cache-hit path, correct when it is fresh.
+                    let rebuilt_summary = self.ctx.memory_guard.as_ref().and_then(|guard| {
+                        let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
+                        self.compact_summary
+                            .as_deref()
+                            .map(|summary| guard.project_erasure_text(summary))
                     });
-                    if self.max_total_tokens.is_some_and(|limit| {
-                        self.initial_total_tokens.saturating_add(u64::from(state.usage.total_tokens)) >= limit
-                    }) {
+                    context = self.ctx.context_manager.build_turn(
+                        &self.window,
+                        goal,
+                        &self.working_memory,
+                        rebuilt_summary.as_deref().or(self.compact_summary.as_deref()),
+                        prompt_history,
+                        &[],
+                    );
+                    if context.over_hard_limit {
                         yield KernelBeforeModelTurnItem::Stop {
                             reason: RuntimeKernelStop::TokenLimit,
-                            output: Some("global model token budget exhausted by compaction".to_string()),
+                            output: Some(
+                                "context exceeds configured hard token budget after compaction"
+                                    .to_string(),
+                            ),
                         };
                         return;
                     }
-                }
-
-                // Rebuilt so the summary reaches the model on the turn that
-                // dropped the history it stands for. Without this the turn goes
-                // out with the history gone and nothing in its place, and the
-                // summary only lands on the next one. PlanReact already
-                // rebuilds here; the two loops now agree. The summary may be
-                // brand new this turn, so it re-projects through the guard —
-                // cheap on the cache-hit path, correct when it is fresh.
-                let rebuilt_summary = self.ctx.memory_guard.as_ref().and_then(|guard| {
-                    let mut guard = guard.lock().unwrap_or_else(|error| error.into_inner());
-                    self.compact_summary
-                        .as_deref()
-                        .map(|summary| guard.project_erasure_text(summary))
-                });
-                context = self.ctx.context_manager.build_turn(
-                    &self.window, goal,
-                    &turn_working_memory,
-                    rebuilt_summary.as_deref().or(self.compact_summary.as_deref()),
-                    prompt_history, &[],
-                );
-                if context.over_hard_limit {
+                } else if context.over_hard_limit {
                     yield KernelBeforeModelTurnItem::Stop {
                         reason: RuntimeKernelStop::TokenLimit,
-                        output: Some(
-                            "context exceeds configured hard token budget after compaction"
-                                .to_string(),
-                        ),
+                        output: Some("context exceeds configured hard token budget".to_string()),
                     };
                     return;
                 }
@@ -1059,10 +1170,13 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
 
             let tool_schemas = self.ctx.descriptors();
             self.window.sent(&context.messages, &context.metadata.prompt_hash);
-            let mut metadata = context.metadata.clone();
+            let mut metadata = enrich_prompt_metadata(&self.ctx, context.metadata.clone(), &tool_schemas);
             metadata.apply_pruning(&pruning);
+            metadata.cache_break_reason = self.pending_cache_break_reason.take();
+            metadata.compact_boundary_seq =
+                (self.window.compacted > 0).then_some(self.window.compacted as u64);
             yield KernelBeforeModelTurnItem::Event(StreamEvent::PromptBuilt {
-                metadata: Box::new(enrich_prompt_metadata(&self.ctx, metadata, &tool_schemas)),
+                metadata: Box::new(metadata),
             });
             yield KernelBeforeModelTurnItem::Ready(context.messages);
         })
@@ -1087,6 +1201,7 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                 run_mode: self.ctx.run_mode,
                 retry_policy: self.ctx.provider_retry.clone(),
                 deadline_cancel: self.deadline_cancel.clone(),
+                ptl_trimmed: Some(Arc::clone(&self.ptl_trimmed)),
             },
         );
         Box::pin(stream! {
@@ -1156,6 +1271,7 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
             cancel_token,
         );
         let silence = Arc::clone(&self.silence);
+        let observed_paths = Arc::clone(&self.observed_paths);
         Box::pin(stream! {
             let mut inner = inner;
             while let Some(item) = inner.next().await {
@@ -1167,9 +1283,33 @@ impl AgentKernelHost for UnplannedKernelHost<'_> {
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                                 .record_tool_call_started();
                         }
+                        if let StreamEvent::ToolCallCompleted { result, .. } = &event
+                            && !result.mutations.is_empty()
+                        {
+                            let mut observed = observed_paths
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            for mutation in &result.mutations {
+                                observed.insert(mutation.path.clone());
+                            }
+                        }
                         yield KernelToolTurnItem::Event(event);
                     }
                     ToolTurnItem::Finished(outcome) => {
+                        {
+                            let mut observed = observed_paths
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            for record in &outcome.records {
+                                if record.error_reason.is_none() {
+                                    for path in workspace_target_paths(&ToolAction::Call(
+                                        record.call.clone(),
+                                    )) {
+                                        observed.insert(path);
+                                    }
+                                }
+                            }
+                        }
                         yield KernelToolTurnItem::Finished(outcome);
                         return;
                     }
@@ -1266,6 +1406,83 @@ impl UnplannedKernelHost<'_> {
         });
         turns && tokens
     }
+
+    fn prefix_tokens(&self, goal: &Message) -> usize {
+        let mut prefix_messages = vec![Message::system(self.ctx.context_manager.system_prompt())];
+        prefix_messages.extend_from_slice(&self.working_memory);
+        if let Some(summary) = self.compact_summary.as_deref() {
+            prefix_messages.push(crate::context::compact_summary_message(summary));
+        }
+        if self
+            .window
+            .goal_position
+            .is_some_and(|pos| self.window.compacted <= pos)
+        {
+            prefix_messages.push(goal.clone());
+        }
+        estimate_messages_tokens(&prefix_messages)
+    }
+
+    fn state_reinjection_section(&self, summary: &str, compaction_input: &[Message]) -> String {
+        let mut sections = Vec::new();
+        if self
+            .window
+            .goal_position
+            .is_none_or(|pos| self.window.compacted > pos)
+            && self.window.compacted > 0
+            && !summary.contains("Goal:")
+        {
+            let goal = self.user_message.trim();
+            if !goal.is_empty() {
+                sections.push(format!("Active goal: {goal}"));
+            }
+        }
+        let scopes: Vec<String> = {
+            let seen = self
+                .ctx
+                .instruction_overlays_seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            seen.iter()
+                .map(|entry| entry.split('#').next().unwrap_or(entry).to_string())
+                .filter(|scope| !scope.is_empty())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        };
+        if !scopes.is_empty() {
+            sections.push(format!("Scoped instructions active: {}", scopes.join(", ")));
+        }
+        let mut paths: BTreeSet<String> = self
+            .observed_paths
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect();
+        for message in compaction_input {
+            for call in &message.tool_calls {
+                let action = ToolAction::Call(rove_foundation::types::ToolCallAction {
+                    call_id: rove_foundation::types::CallId::new(),
+                    tool_use_id: Some(call.id.clone()),
+                    name: call.name.clone(),
+                    args: call.args.clone(),
+                });
+                for path in workspace_target_paths(&action) {
+                    paths.insert(path);
+                }
+            }
+        }
+        if !paths.is_empty() {
+            let bounded: Vec<String> = paths.into_iter().take(16).collect();
+            sections.push(format!("Observed/modified files: {}", bounded.join(", ")));
+        }
+        if sections.is_empty() {
+            String::new()
+        } else {
+            format!("State reinjection:\n{}", sections.join("\n"))
+        }
+    }
 }
 
 /// Per-model-call options the host resolves before the call.
@@ -1279,6 +1496,7 @@ pub(crate) struct ModelTurnOptions {
     pub run_mode: RunMode,
     pub retry_policy: ProviderRetryPolicy,
     pub deadline_cancel: CancellationToken,
+    pub ptl_trimmed: Option<Arc<AtomicBool>>,
 }
 
 /// Decide whether a failed attempt may be retried, charging its class budget.
@@ -1326,7 +1544,13 @@ pub(crate) fn run_kernel_model_turn<'a>(
     options: ModelTurnOptions,
 ) -> BoxStream<'a, KernelModelTurnItem<StreamEvent>> {
     Box::pin(stream! {
-        let ModelTurnOptions { run_mode, retry_policy, deadline_cancel, cache_key_anchor } = options;
+        let ModelTurnOptions {
+            run_mode,
+            retry_policy,
+            deadline_cancel,
+            cache_key_anchor,
+            ptl_trimmed,
+        } = options;
         // Steer application is a per-call fact: the retried attempt is the same
         // model call, so an accepted steer is announced exactly once.
         let mut applied = false;
@@ -1360,7 +1584,13 @@ pub(crate) fn run_kernel_model_turn<'a>(
             let mut retry: Option<(u64, String, u32, u32)> = None;
 
             while let Some(item) = inner.next().await {
-                if !applied {
+                if matches!(
+                    item,
+                    ModelTurnItem::Event(_)
+                        | ModelTurnItem::Usage(_)
+                        | ModelTurnItem::Finished(_)
+                ) && !applied
+                {
                     for accepted in &accepted_steer_ids {
                         if let Some(lifecycle) = steer_lifecycle.as_ref() {
                             lifecycle.applied(&accepted.id).await;
@@ -1399,6 +1629,9 @@ pub(crate) fn run_kernel_model_turn<'a>(
                         if !output_started && matches!(error, rove_models::ModelError::ContextLengthExceeded { .. }) && truncations < 2
                             && crate::context::window::shrink_rejected_prompt(&mut retry_request.messages) {
                             truncations += 1;
+                            if let Some(flag) = &ptl_trimmed {
+                                flag.store(true, Ordering::Release);
+                            }
                             retry = Some((0, "ptl_truncate".into(), truncations+1, 3));
                             break;
                         }
@@ -1441,10 +1674,14 @@ pub(crate) fn run_kernel_model_turn<'a>(
                         yield KernelModelTurnItem::Cancelled(retry_usage);
                         return;
                     }
+                    _ = deadline_cancel.cancelled() => {
+                        yield KernelModelTurnItem::Cancelled(retry_usage);
+                        return;
+                    }
                     _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
                 }
             }
-            if cancel_token.is_cancelled() {
+            if cancel_token.is_cancelled() || deadline_cancel.is_cancelled() {
                 yield KernelModelTurnItem::Cancelled(retry_usage);
                 return;
             }
@@ -1495,6 +1732,7 @@ mod tests {
                 run_mode: RunMode::Normal,
                 retry_policy: retry_immediately(),
                 deadline_cancel: CancellationToken::new(),
+                ptl_trimmed: None,
             },
         );
 
@@ -1538,6 +1776,7 @@ mod tests {
                 run_mode: RunMode::Normal,
                 retry_policy: retry_immediately(),
                 deadline_cancel: CancellationToken::new(),
+                ptl_trimmed: None,
             },
         );
 
@@ -1630,6 +1869,106 @@ mod tests {
             )
             .is_none(),
             "output before the failure makes the same failure terminal"
+        );
+    }
+
+    #[tokio::test]
+    async fn local_validation_failure_emits_no_steer_applied_events() {
+        let model = FakeModelClient::new("unused".to_string());
+        let accepted = vec![AcceptedSteer {
+            content_blocks: Vec::new(),
+            id: "steer-invalid".to_string(),
+            unified_message: false,
+        }];
+        let invalid_tools = vec![ModelToolSchema {
+            name: String::new(),
+            description: "empty tool name fails validate_tools".to_string(),
+            parameters: serde_json::json!({}),
+        }];
+        let mut stream = run_kernel_model_turn(
+            &model,
+            invalid_tools,
+            vec![rove_foundation::types::Message::user("hello")],
+            CancellationToken::new(),
+            accepted,
+            None,
+            ModelTurnOptions {
+                cache_key_anchor: None,
+                run_mode: RunMode::Normal,
+                retry_policy: retry_immediately(),
+                deadline_cancel: CancellationToken::new(),
+                ptl_trimmed: None,
+            },
+        );
+
+        let mut applied = 0;
+        let mut failed = false;
+        while let Some(item) = stream.next().await {
+            match item {
+                KernelModelTurnItem::Event(StreamEvent::SteerApplied { .. }) => applied += 1,
+                KernelModelTurnItem::Failed(ModelError::InvalidConfiguration(_), _) => {
+                    failed = true;
+                }
+                _ => {}
+            }
+        }
+
+        assert!(failed, "invalid tool schema must fail locally");
+        assert_eq!(
+            applied, 0,
+            "local validation rejection must not emit SteerApplied"
+        );
+    }
+
+    #[tokio::test]
+    async fn retry_backoff_cancels_immediately_on_deadline_cancel() {
+        let model = FakeModelClient::with_turns(
+            "fallback".to_string(),
+            vec![FakeTurn::Fail(ModelError::RequestFailed(
+                "transient".to_string(),
+            ))],
+        );
+        let deadline_cancel = CancellationToken::new();
+        let policy = ProviderRetryPolicy {
+            backoff_base_ms: 5_000,
+            backoff_max_ms: 5_000,
+            jitter_ratio: 0.0,
+            ..ProviderRetryPolicy::default()
+        };
+        let mut stream = run_kernel_model_turn(
+            &model,
+            Vec::new(),
+            vec![rove_foundation::types::Message::user("hello")],
+            CancellationToken::new(),
+            Vec::new(),
+            None,
+            ModelTurnOptions {
+                cache_key_anchor: None,
+                run_mode: RunMode::Normal,
+                retry_policy: policy,
+                deadline_cancel: deadline_cancel.clone(),
+                ptl_trimmed: None,
+            },
+        );
+
+        let trigger = deadline_cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            trigger.cancel();
+        });
+
+        let start = tokio::time::Instant::now();
+        let mut cancelled = false;
+        while let Some(item) = stream.next().await {
+            if matches!(item, KernelModelTurnItem::Cancelled(_)) {
+                cancelled = true;
+            }
+        }
+
+        assert!(cancelled, "deadline_cancel must cancel the retry backoff");
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "retry backoff should abort promptly on deadline_cancel"
         );
     }
 }

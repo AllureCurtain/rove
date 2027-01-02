@@ -98,6 +98,9 @@ impl WireProtocol for OpenAiCompletionsProtocol {
                 serde_json::Value::String(effort.to_string()),
             );
         }
+        if input.turn.is_some_and(|t| t.disable_continuation) {
+            body.remove("store");
+        }
 
         Ok(WireRequest {
             method: Method::POST,
@@ -1240,5 +1243,24 @@ mod tests {
             event,
             ModelEvent::Usage { usage } if usage.cached_tokens == 768
         )));
+    }
+
+    #[test]
+    fn disable_continuation_never_enables_store() {
+        let mut turn = crate::ModelTurnRequest::new(vec![Message::user("hello")], Vec::new());
+        turn.disable_continuation = true;
+
+        let request = OpenAiCompletionsProtocol::new()
+            .build_request(&WireRequestInput {
+                turn: Some(&turn),
+                model: "gpt-test",
+                messages: &turn.messages,
+                tools: &turn.tools,
+                options: &ProviderOptions::default(),
+                protocol_options: &serde_json::json!({}),
+            })
+            .unwrap();
+
+        assert!(request.body.get("store").is_none());
     }
 }

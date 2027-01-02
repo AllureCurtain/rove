@@ -1009,17 +1009,10 @@ impl Engine {
                 let mut run_summary = RunSummary::new(user_message.clone());
                 let mut workspace_checkpoint: Option<CheckpointLease> = None;
 
-                // Derive model-visible history items
-                // once, at the durable write choke point. Every event that
-                // reaches the trace also yields its explicit history items so
-                // resume no longer reclassifies audit events heuristically.
-                let mut history_projector =
-                    crate::engine::history_projection::HistoryProjector::new();
-
                 macro_rules! persist_event {
                     ($event:expr) => {{
                         if !supervised_trace
-                            && let Err(error) = append_trace(&mut history_projector, &trace_writer, $event, review_mode)
+                            && let Err(error) = append_trace(&trace_writer, $event, review_mode)
                         {
                             tracing::error!(%run_id, %error, "runtime trace persistence failed");
                             stream_cancel.cancel();
@@ -1568,6 +1561,7 @@ impl Engine {
                             session_summary: pristine_session_summary,
                             history,
                             step: budget_step,
+                            resumes_execution,
                             execution_lifecycle,
                         },
                         stream_cancel.clone(),
@@ -1731,7 +1725,6 @@ fn composed_prompt(base: &str, slot: Option<&str>, role: &str) -> String {
 /// mode persists redacted events only; redaction is not history-safe, so no
 /// history items are derived from them.
 fn append_trace(
-    history_projector: &mut crate::engine::history_projection::HistoryProjector,
     trace_writer: &TraceWriter,
     event: &StreamEvent,
     review_mode: bool,
@@ -1741,14 +1734,9 @@ fn append_trace(
     } else {
         event.clone()
     };
-    trace_writer.fence().append(&persisted)?;
-    if !review_mode {
-        for item in history_projector.project(event) {
-            let seq = trace_writer.append_history_with_seq(&item)?;
-            history_projector.recorded(&item, seq);
-        }
-    }
-    Ok(())
+    trace_writer
+        .fence()
+        .append_with_history(event, &persisted, !review_mode)
 }
 
 fn trace_failure_event() -> StreamEvent {

@@ -321,7 +321,7 @@ impl Tool for MovePathTool {
                     "observation_id": { "type": "string", "minLength": 1, "maxLength": 256 },
                     "version": { "type": "string", "minLength": 1, "maxLength": 128 }
                 },
-                "required": ["from", "to", "observation_id", "version"],
+                "required": ["from", "to"],
                 "additionalProperties": false
             }),
             destructive: true,
@@ -335,8 +335,13 @@ impl Tool for MovePathTool {
     async fn execute(&self, args: Value, ctx: &ToolContext<'_>) -> Result<ToolOutput, ToolError> {
         let from = required_string(&args, "from")?;
         let to = required_string(&args, "to")?;
-        let observation_id = required_string(&args, "observation_id")?;
-        let version = required_string(&args, "version")?;
+        let has_observation_id = args.get("observation_id").is_some();
+        let has_version = args.get("version").is_some();
+        if has_observation_id != has_version {
+            return Err(ToolError::InvalidInput {
+                reason: "observation_id and version must be supplied together".to_string(),
+            });
+        }
         let services = writable_services(ctx)?;
         let normalized_from = normalize_tool_path(from)?;
         let normalized_to = normalize_tool_path(to)?;
@@ -361,7 +366,7 @@ impl Tool for MovePathTool {
             .ok_or_else(|| ToolError::ExecutionFailed {
                 reason: "workspace source was not found".to_string(),
             })?;
-        match kind {
+        let moved_file_state = match kind {
             WorkspaceEntryKind::File => {
                 let current = services
                     .environment
@@ -369,12 +374,34 @@ impl Tool for MovePathTool {
                     .read_versioned(from, MAX_VERSIONED_FILE_BYTES)
                     .await
                     .map_err(map_environment_error)?;
-                if let Some(reads) = ctx.extension::<crate::file_reads::FileReadState>() {
-                    reads.ranges(&normalized_from, &current.version)?;
+                let reads = ctx.extension::<crate::file_reads::FileReadState>();
+                let ranges = match reads {
+                    Some(state) => Some(state.ranges(&normalized_from, &current.version)?),
+                    None => None,
+                };
+                if has_observation_id {
+                    let observation_id = required_string(&args, "observation_id")?;
+                    let version = required_string(&args, "version")?;
+                    require_file_observation(services, from, observation_id, version, &current)
+                        .await?;
+                } else if reads.is_none() {
+                    return Err(ToolError::PreconditionRequired {
+                        reason: format!("read_file {normalized_from} before modifying it"),
+                    });
                 }
-                require_file_observation(services, from, observation_id, version, &current).await?;
+                let ranges =
+                    ranges.unwrap_or_else(|| std::iter::once(0..current.bytes.len()).collect());
+                Some((current.version, current.bytes.len(), ranges))
             }
             WorkspaceEntryKind::Directory => {
+                if !has_observation_id {
+                    return Err(ToolError::PreconditionRequired {
+                        reason: "directory move requires a complete current directory observation (observation_id and version)"
+                            .to_string(),
+                    });
+                }
+                let observation_id = required_string(&args, "observation_id")?;
+                let version = required_string(&args, "version")?;
                 let (current_entries, current_version) =
                     directory_entries_and_version(services, from, true, false, false).await?;
                 let observation = services
@@ -394,14 +421,18 @@ impl Tool for MovePathTool {
                             .to_string(),
                     });
                 }
+                None
             }
-        }
+        };
         services
             .environment
             .filesystem()
             .move_path(from, to, false)
             .await
             .map_err(map_environment_error)?;
+        if let Some((version, total_bytes, ranges)) = moved_file_state {
+            crate::file_reads::publish(ctx, &normalized_to, &version, total_bytes, ranges);
+        }
         Ok(ToolOutput {
             content: serde_json::json!({
                 "from": normalized_from,
@@ -1597,5 +1628,117 @@ mod productization_tests {
             compile_workspace_glob("\\\\server\\share\\*.rs"),
             Err(ToolError::PermissionDenied { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn move_path_uses_file_read_state_and_publishes_destination() {
+        use rove_core::CallId;
+        use rove_foundation::root::Workspace;
+        use rove_foundation::types::ApprovalPolicy;
+        use rove_state::memory::paths::MemoryPaths;
+        use std::sync::Arc;
+        use tokio_util::sync::CancellationToken;
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let workspace = Workspace::detect(temp.path()).unwrap();
+        std::fs::write(workspace.root.join("src.txt"), "hello world").unwrap();
+
+        let memory_paths = MemoryPaths::from_workspace(&workspace, 8);
+        let reads = Arc::new(crate::file_reads::FileReadState::default());
+        let ctx_with_reads = crate::runtime_context::runtime_tool_context(
+            CallId::new(),
+            &workspace,
+            memory_paths.clone(),
+            ApprovalPolicy::Auto,
+            None,
+            CancellationToken::new(),
+        )
+        .with_extension(Arc::clone(&reads));
+
+        let ctx_without_reads = crate::runtime_context::runtime_tool_context(
+            CallId::new(),
+            &workspace,
+            memory_paths,
+            ApprovalPolicy::Auto,
+            None,
+            CancellationToken::new(),
+        );
+
+        let move_tool = MovePathTool::new();
+        let read_tool = crate::fs::FsReadTool::new(workspace.root.clone());
+        let edit_tool = EditFileTool::new();
+
+        // Without FileReadState or observation_id/version, moving a file fails with PreconditionRequired.
+        let err = move_tool
+            .execute(
+                serde_json::json!({"from": "src.txt", "to": "dst.txt"}),
+                &ctx_without_reads,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::PreconditionRequired { .. }));
+
+        // With FileReadState but unread file, moving fails with PreconditionRequired.
+        let err = move_tool
+            .execute(
+                serde_json::json!({"from": "src.txt", "to": "dst.txt"}),
+                &ctx_with_reads,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::PreconditionRequired { .. }));
+
+        // Read the file into FileReadState, then mutate it on disk so the read is stale.
+        read_tool
+            .execute(serde_json::json!({"path": "src.txt"}), &ctx_with_reads)
+            .await
+            .unwrap();
+        std::fs::write(workspace.root.join("src.txt"), "changed on disk").unwrap();
+        let err = move_tool
+            .execute(
+                serde_json::json!({"from": "src.txt", "to": "dst.txt"}),
+                &ctx_with_reads,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ToolError::InvalidInput { ref reason } if reason.contains("stale")),
+            "expected stale observation error, got {err:?}"
+        );
+
+        // Re-read the updated file, then move without observation_id/version.
+        read_tool
+            .execute(serde_json::json!({"path": "src.txt"}), &ctx_with_reads)
+            .await
+            .unwrap();
+        move_tool
+            .execute(
+                serde_json::json!({"from": "src.txt", "to": "dst.txt"}),
+                &ctx_with_reads,
+            )
+            .await
+            .unwrap();
+        assert!(!workspace.root.join("src.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(workspace.root.join("dst.txt")).unwrap(),
+            "changed on disk"
+        );
+
+        // The moved observation was published at dst.txt, so edit_file succeeds immediately.
+        edit_tool
+            .execute(
+                serde_json::json!({
+                    "path": "dst.txt",
+                    "old_text": "changed",
+                    "new_text": "moved"
+                }),
+                &ctx_with_reads,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(workspace.root.join("dst.txt")).unwrap(),
+            "moved on disk"
+        );
     }
 }
